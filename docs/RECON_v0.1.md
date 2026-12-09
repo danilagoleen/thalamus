@@ -1,0 +1,187 @@
+# THALAMUS β v0.1 — recon and design
+
+- **Task:** `tb_1796803740_89029_1`, project `THALAMUS-BETA`
+- **Author:** Zeta (Harness Engineer / Infrastructure), 09.12.2026
+- **Result class:** `out_of_tree` — the result lives in this repository:
+  `/Users/danilagulin/Documents/VETKA_Project/thalamus-beta`
+- **Sign:** THALAMUS β · Zeta edition. This is Zeta's alternative branch:
+  it shares ideas and documents with the main THALAMUS line, not code.
+  Work flows between branches by the operator's word; neither branch
+  depends on the other.
+
+## 0. In one page
+
+v0.1 is a **read-only desktop viewer** for a `task_board.db`:
+
+1. task hierarchy as a tree (parent → child, plus the board's named edges);
+2. the full record of any task on click;
+3. search and filters;
+4. a status map that makes the state of a board readable at a glance.
+
+Stack: **React + Vite + Tauri v2**. Rust owns SQLite and the filesystem; the
+webview only draws. It opens a database file the user picks, never writes to
+it, and never imports VETKA code.
+
+The film is cut by taking only what is needed: the proven schema, the proven
+tree semantics, the proven Y-time layout discipline. The monolith, the MCP
+stack, the VETKA memory services and the VETKA gates stay out.
+
+## 1. Boundary with the live VETKA board
+
+Contract, enforced by design and by tests:
+
+- The app opens a SQLite file **read-only** (`SQLITE_OPEN_READ_ONLY`).
+- If the database is in WAL mode and the read-only connection cannot see the
+  `-wal` file, the app copies `db`, `-wal`, `-shm` into a temp snapshot and
+  reads the copy. The original is never opened for writing, never checkpointed.
+- No imports from the VETKA repository; no MCP bridge; no letters, no task
+  writes, no merge requests. β is not a second writer.
+- The only contact is a file path the user chooses.
+
+## 2. What is taken from the proven work
+
+Measured 09.12.2026 in the VETKA main checkout.
+
+| Taken | Source | Why it is proven |
+|---|---|---|
+| Data model | `data/task_board.db`: `tasks`, `task_edges`, `task_pins`, `task_pin_versions`, `notifications`, `debriefs`, `memories`, `roles`, `audit_log`, FTS tables | 6 150 live tasks, 513 edges, 34 active pins, 20 437 notifications |
+| Tree semantics | `tasks.extra` JSON `parent_task_id` (1 658 tasks have a parent) + `task_edges` (`related_to`, `depends_on`, `duplicate_of`, `supersedes`, `regression_of`, `next_after`) | The board has built lineage on it for months |
+| Field meaning and answer shapes | `src/mcp/tools/task_board_tools.py` (8 707 lines), `src/orchestration/task_board.py` (13 286 lines) | Read as a specification, never imported |
+| Core ideas | `src/thalamus/core/` (134 files, 38 310 lines) | Pins, letters, statuses, tree — the part of THALAMUS that is already the product |
+- The standalone boundary and load measurements: `THALAMUS_STANDALONE_RECON_2026-12-08.md`
+  (130 modules / 37 439 lines in core; 73 imports of the monolith; one
+  `task_board_tools` import pulls 151 VETKA files / 72 145 lines).
+- The UI discipline: `cut-player-mcp/ui/index_ui/index.html` (44 KB) — **Y is
+  time only**, X is a rank step inside one link kind, canvas for the spine and
+  DOM cards for detail, zoom in pixels-per-second. The operator named it as
+  the reference; β keeps that discipline for tasks.
+- UI lineage and its contradictions: `RECON_THALAMUS_UI_LINEAGE.md`.
+  v0.1 answers each contradiction once instead of carrying all of them.
+
+Full list with what each document gives: `docs/REFERENCES.md`.
+
+## 3. What is cut
+
+- The board monolith (`task_board.py`) and the MCP door as dependencies.
+- The MCP server/bridge stack, session tooling, role memory service,
+  embeddings, REFLEX, gates, merge station, worktrees.
+- Classic Sugiyama as the primary layout. The operator's verdict: what was
+  built on it looked ugly. It may return later as an optional view, not as
+  the spine.
+- Any write path. v0.1 has no "edit", no "claim", no "complete".
+
+## 4. v0.1 product
+
+### 4.1 Layout: Y is time
+
+Adapted from `index_ui`:
+
+- **Y axis = time** (`created_at`, newest at the bottom; a toggle can flip to
+  `updated_at` or `completed_at`).
+- **X axis = depth column**: a task sits one column right of its parent.
+- Edges are elbow lines parent → child; named edges (`depends_on`,
+  `duplicate_of`, …) are drawn thinner and labelled on hover.
+- Zoom changes pixels-per-day; pan is vertical. Only the visible time window
+  is rendered (6 150 tasks are fine, but the window keeps it fast).
+- Collapse a subtree by clicking its node; the collapsed node shows
+  `+ N` descendants.
+- The left rail carries date ticks; the right side is the details panel.
+
+### 4.2 Screens
+
+1. **Board** (default): tree + details panel + search + filters + status legend.
+2. **List**: a flat, sortable table (id, title, status, priority, project,
+   role, dates) for when the tree is too much.
+3. **Details** (panel, not a separate screen): the complete record.
+
+Details panel shows, grouped:
+
+- identity: `id`, title, status pill, priority, phase type, complexity, project;
+- people: `assigned_to`, `agent_type`, `created_by`, `domain`;
+- description and completion contract (from `extra` when present);
+- dates: created / assigned / started / completed / closed / updated;
+- landing: `commit_hash`, `commit_message`;
+- the rest of `extra` as a key/value table (lineage, modes, budget, proof,
+  acceptance, docs);
+- subtree summary (children count, closed/open);
+- pin (active pin of the role), recent notifications and the debrief row.
+
+### 4.3 Data access
+
+Rust commands (Tauri `invoke`):
+
+| Command | Answer |
+|---|---|
+| `open_board(path)` | board info: path, mtime, size, counts, projects, schema version |
+| `list_projects()` | project ids with counts |
+| `get_tree(filter)` | nodes for the visible window + edge list |
+| `list_tasks(filter, sort, limit)` | flat rows |
+| `get_task(id)` | full record + pin + notifications + debrief |
+| `search(query, filter)` | FTS hits (with a safe fallback to LIKE when FTS is absent) |
+| `get_pins()` / `get_notifications(unread_only)` | the handoff layer |
+
+All SQL is parameterized. FTS input is quoted the way the board's own search
+quotes it (read from `task_board_tools.py`, reimplemented, not imported).
+
+### 4.4 Demo board
+
+`scripts/make_demo_db.py` (or a Rust test fixture) builds
+`demo/task_board_demo.db` from the real schema with ~40 synthetic tasks, edges,
+pins and notifications. It ships so the friend sees the product immediately;
+it contains no VETKA rows. The friend can open his own board instead.
+
+## 5. Versions
+
+`v0.1` today. Minor versions advance in tenths (0.1 → 0.2 → … → 0.9), major
+versions are whole numbers (1.0). A version is a product statement, not a
+commit count. Hotfixes may add a patch digit, but the tenths are the rhythm.
+
+## 6. Packaging and CI
+
+- **Now, on this machine (Apple Silicon):** `bun run tauri build` → `.app` and
+  `.dmg` (aarch64).
+- **CI (GitHub Actions):** matrix `macos-13` (Intel) and `windows-latest`
+  (x86_64) → dmg / msi+exe. The friend has a Mac Intel and Windows.
+- Binaries are unsigned: macOS opens them with right-click → Open (one
+  Gatekeeper warning); Windows shows SmartScreen once.
+- Repo is private; CI runs on push to `main` and on tags `v*`.
+
+## 7. Tests (light, TDD-labelled)
+
+The operator's rule for β: contract tests in solo with a TDD label are enough;
+the big VETKA gate is deliberately absent.
+
+- **Rust:** opening a fixture DB read-only; a write attempt through the opened
+  connection fails; WAL snapshot fallback; tree query returns the expected
+  parent/child pairs; FTS quoting.
+- **TypeScript (vitest):** pure functions only — `buildTree(rows)`,
+  `timeScale(zoom, pan)`, filters, status mapping.
+- Every test is written before the code and named by the contract it proves.
+
+## 8. Work plan for v0.1
+
+1. Scaffold: `package.json`, Vite + React + TS, `src-tauri` (Cargo, Tauri v2),
+   `.gitignore`, CI file.
+2. Rust DB layer: read-only open, snapshot fallback, schema introspection.
+3. Rust queries + commands from §4.3.
+4. Tree layout Y=time, edges, collapse, zoom/pan.
+5. Details panel and list view.
+6. Search, filters, status legend.
+7. Demo DB.
+8. Tests (§7) and a short user guide for the friend.
+9. Build the dmg here; push, let CI produce Intel dmg and Windows exe.
+
+## 9. Open questions
+
+- **Interface language:** Russian labels by default (the friend and the
+  operator speak Russian), all strings in one file so English is a switch.
+- **Friend's own board:** the app opens any `task_board.db`; with none, the
+  demo board is the first screen.
+- **Dark/light:** follow the system theme; one palette file.
+- **Signing/notarisation:** out of v0.1; the friend's two warnings are
+  documented in the user guide.
+
+---
+
+*v0.1 is Zeta's version. It lives its own life; ideas may cross branches, code
+does not.*
