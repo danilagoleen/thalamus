@@ -1,0 +1,61 @@
+mod db;
+
+use db::BoardState;
+use serde_json::Value;
+use std::sync::Mutex;
+use tauri::State;
+
+fn with_board<T>(
+    state: &State<'_, BoardState>,
+    f: impl FnOnce(&db::Board) -> Result<T, String>,
+) -> Result<T, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    let board = guard.as_ref().ok_or("no board open")?;
+    f(board)
+}
+
+fn install(board: db::Board, state: &State<'_, BoardState>) -> Result<Value, String> {
+    let info = db::info(&board)?;
+    *state.0.lock().map_err(|e| e.to_string())? = Some(board);
+    Ok(info)
+}
+
+#[tauri::command]
+fn open_board(path: String, state: State<'_, BoardState>) -> Result<Value, String> {
+    install(db::open(&path)?, &state)
+}
+
+#[tauri::command]
+fn open_demo_board(state: State<'_, BoardState>) -> Result<Value, String> {
+    install(db::open_demo()?, &state)
+}
+
+#[tauri::command]
+fn get_tree(state: State<'_, BoardState>) -> Result<Value, String> {
+    with_board(&state, db::tree)
+}
+
+#[tauri::command]
+fn get_task(id: String, state: State<'_, BoardState>) -> Result<Value, String> {
+    with_board(&state, |board| db::task(board, &id))
+}
+
+#[tauri::command]
+fn search(query: String, state: State<'_, BoardState>) -> Result<Value, String> {
+    with_board(&state, |board| db::search(board, &query))
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(BoardState(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![
+            open_board,
+            open_demo_board,
+            get_tree,
+            get_task,
+            search
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -125,10 +125,11 @@ quotes it (read from `task_board_tools.py`, reimplemented, not imported).
 
 ### 4.4 Demo board
 
-`scripts/make_demo_db.py` (or a Rust test fixture) builds
-`demo/task_board_demo.db` from the real schema with ~40 synthetic tasks, edges,
-pins and notifications. It ships so the friend sees the product immediately;
-it contains no VETKA rows. The friend can open his own board instead.
+`scripts/make_demo_db.py` builds `src-tauri/resources/task_board_demo.db` from
+the real schema with synthetic tasks, edges, pins, letters and debriefs. It is
+compiled into the binary (`include_bytes!`) and opened on first launch, so the
+friend sees the product immediately; it contains no VETKA rows. The friend can
+open his own board instead.
 
 ## 5. Versions
 
