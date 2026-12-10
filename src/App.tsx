@@ -1,30 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./api";
+import Hierarchy from "./Hierarchy";
+import { colorOf } from "./status";
 import type { BoardInfo, TaskDetail, TaskNode } from "./types";
-import { visibleRows } from "./tree";
-
-const STATUS_COLOR: Record<string, string> = {
-  pending: "#8b93a7",
-  recon_done: "#6aa9ff",
-  scout_recon: "#5c8dbf",
-  queued: "#a78bfa",
-  claimed: "#fbbf24",
-  in_progress: "#fbbf24",
-  running: "#fbbf24",
-  hold: "#94a3b8",
-  blocked: "#f87171",
-  needs_fix: "#fb7185",
-  verified: "#34d399",
-  done_worktree: "#2dd4bf",
-  done_main: "#22c55e",
-  done: "#22c55e",
-  cancelled: "#64748b",
-  superseded: "#64748b",
-  failed: "#ef4444",
-};
-
-const colorOf = (status: string) => STATUS_COLOR[status] ?? "#8b93a7";
 
 const fmt = (value: unknown): string => {
   if (value === null || value === undefined || value === "") return "—";
@@ -143,6 +122,7 @@ export default function App() {
       setInfo(board);
       const tree = await api.getTree();
       setNodes(tree.nodes);
+      setCollapsed(new Set());
       setSelected(null);
       localStorage.setItem("thalamus-beta:last-board", path);
     } catch (e) {
@@ -160,6 +140,7 @@ export default function App() {
       setInfo(board);
       const tree = await api.getTree();
       setNodes(tree.nodes);
+      setCollapsed(new Set());
       setSelected(null);
     } catch (e) {
       setError(String(e));
@@ -181,11 +162,6 @@ export default function App() {
     });
     if (typeof path === "string") await loadBoard(path);
   };
-
-  const rows = useMemo(
-    () => visibleRows(nodes, collapsed, query, status),
-    [nodes, collapsed, query, status],
-  );
 
   const toggle = (id: string) =>
     setCollapsed((prev) => {
@@ -245,40 +221,25 @@ export default function App() {
       </div>
 
       <main>
-        <section className="tree">
-          {!info && (
-            <div className="empty">
-              <p>Open a task_board.db to see its task hierarchy.</p>
-              <div className="actions">
-                <button onClick={pickBoard}>Open board…</button>
-                <button onClick={loadDemo}>Open demo board</button>
-              </div>
+        {info ? (
+          <Hierarchy
+            nodes={nodes}
+            collapsed={collapsed}
+            onToggle={toggle}
+            onSelect={select}
+            selectedId={selected ? fmt(selected.task.id) : null}
+            query={query}
+            status={status}
+          />
+        ) : (
+          <div className="empty">
+            <p>Open a task_board.db to see its task hierarchy.</p>
+            <div className="actions">
+              <button onClick={pickBoard}>Open board…</button>
+              <button onClick={loadDemo}>Open demo board</button>
             </div>
-          )}
-          {rows.map(({ node, depth, hasChildren }) => (
-            <div
-              key={node.id}
-              className={"row" + (selected && fmt(selected.task.id) === node.id ? " active" : "")}
-              style={{ paddingLeft: 8 + depth * 16 }}
-              onClick={() => select(node.id)}
-            >
-              <span
-                className={"chev" + (hasChildren ? "" : " ghost")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (hasChildren) toggle(node.id);
-                }}
-              >
-                {hasChildren ? (collapsed.has(node.id) ? "▸" : "▾") : "·"}
-              </span>
-              <span className="dot" style={{ background: colorOf(node.status) }} />
-              <span className="row-title">{node.title}</span>
-              <span className="row-meta">
-                {node.project_id} · {node.created_at.slice(0, 10)}
-              </span>
-            </div>
-          ))}
-        </section>
+          </div>
+        )}
 
         <aside className="details">
           {selected ? (
