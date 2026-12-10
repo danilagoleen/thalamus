@@ -22,7 +22,7 @@ describe("layoutRows", () => {
   it("links each row to the nearest row one level above", () => {
     const placed = layoutRows(
       [row("a", 0, "2026-01-01"), row("b", 1, "2026-01-02"), row("c", 2, "2026-01-03"), row("d", 1, "2026-01-04")],
-      "compact",
+      "tree",
       4,
     );
     expect(placed.map((p) => [p.id, p.parentId])).toEqual([
@@ -31,6 +31,16 @@ describe("layoutRows", () => {
       ["c", "b"],
       ["d", "a"],
     ]);
+  });
+
+  it("tree mode is the row index, so the hierarchy never inverts", () => {
+    const placed = layoutRows(
+      [row("a", 0, "2026-01-01"), row("late-child", 1, "2026-12-01"), row("other-root", 0, "2026-02-01")],
+      "tree",
+      4,
+    );
+    expect(placed[1].y - placed[0].y).toBe(SIZES.CARD_H + SIZES.Y_GAP);
+    expect(placed[2].y).toBeGreaterThan(placed[1].y);
   });
 
   it("never overlaps rows in time mode", () => {
@@ -53,14 +63,15 @@ describe("layoutRows", () => {
     expect(placed[1].y - placed[0].y).toBe(10 * 10);
   });
 
-  it("compact mode is the row index", () => {
-    const placed = layoutRows([row("a", 0, "2026-01-01"), row("b", 3, "2026-01-02")], "compact", 4);
-    expect(placed[1].y - placed[0].y).toBe(SIZES.CARD_H + SIZES.Y_GAP);
-    expect(placed[1].x - placed[0].x).toBe(3 * (SIZES.CARD_W + SIZES.X_GAP));
+  it("keeps X as the depth column in both modes", () => {
+    for (const mode of ["tree", "time"] as const) {
+      const placed = layoutRows([row("a", 0, "2026-01-01"), row("b", 3, "2026-01-02")], mode, 4);
+      expect(placed[1].x - placed[0].x).toBe(3 * (SIZES.CARD_W + SIZES.X_GAP));
+    }
   });
 
   it("reports a content size that contains every card", () => {
-    const placed = layoutRows([row("a", 0, "2026-01-01"), row("b", 2, "2026-01-02")], "compact", 4);
+    const placed = layoutRows([row("a", 0, "2026-01-01"), row("b", 2, "2026-01-02")], "tree", 4);
     const size = contentSize(placed);
     const last = placed[1];
     expect(size.width).toBeGreaterThan(last.x + SIZES.CARD_W);

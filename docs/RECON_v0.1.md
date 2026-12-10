@@ -72,20 +72,29 @@ Full list with what each document gives: `docs/REFERENCES.md`.
 
 ## 4. v0.1 product
 
-### 4.1 Layout: Y is time
+### 4.1 Layout: hierarchy first, time second
 
-Adapted from `index_ui`:
+The operator's verdict on the first cut: Y = time mixed the projects, because
+time and hierarchy are two different orders on one axis (a project root is
+older than its children, so a later subtree's children push into the next
+project's root). Hierarchy wins the main axis:
 
-- **Y axis = time** (`created_at`, newest at the bottom; a toggle can flip to
-  `updated_at` or `completed_at`).
-- **X axis = depth column**: a task sits one column right of its parent.
-- Edges are elbow lines parent → child; named edges (`depends_on`,
-  `duplicate_of`, …) are drawn thinner and labelled on hover.
-- Zoom changes pixels-per-day; pan is vertical. Only the visible time window
-  is rendered (6 150 tasks are fine, but the window keeps it fast).
-- Collapse a subtree by clicking its node; the collapsed node shows
-  `+ N` descendants.
-- The left rail carries date ticks; the right side is the details panel.
+- **Y = tree order** (depth-first): a child is always below and to the right
+  of its parent. This is the default mode.
+- **X = depth column.**
+- Edges are elbows parent-bottom → child-top.
+- Collapsing a node hides its subtree and shows `+N` descendants.
+- **Time is a second mode** (toggle `time`): Y = created_at with a zoom in
+  px/day, edges may cross unrelated rows - that is stated in the axis legend.
+- Every card carries its status colour, project and date; the details panel
+  carries the full record.
+- Only cards near the viewport are mounted (a 6 000-task board scrolls like a
+  40-task one).
+
+The UI discipline is still the one the operator named from
+`cut-player-mcp/ui/index_ui`: Y is a single meaning, X is the branch step,
+cards are DOM, the spine is drawn. What β refuses is putting two meanings
+(time and hierarchy) on the same Y.
 
 ### 4.2 Screens
 

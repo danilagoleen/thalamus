@@ -94,6 +94,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; min-height: 0
 }
 
 .chev { width: 12px; color: var(--muted); text-align: center; flex: none; }
+.bud { margin-left: 6px; border: 1px solid var(--line); border-radius: 999px; padding: 0 5px; color: var(--muted); }
+.axis { margin-left: auto; }
 
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 

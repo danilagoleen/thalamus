@@ -223,6 +223,7 @@ export default function App() {
       <main>
         {info ? (
           <Hierarchy
+            key={info.path}
             nodes={nodes}
             collapsed={collapsed}
             onToggle={toggle}

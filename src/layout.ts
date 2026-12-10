@@ -8,6 +8,8 @@ export type Placed = {
   y: number;
 };
 
+export type LayoutMode = "tree" | "time";
+
 export const SIZES = { CARD_W: 240, CARD_H: 42, X_GAP: 56, Y_GAP: 8, TOP: 16, LEFT: 24 };
 
 const DAY_MS = 86_400_000;
@@ -15,15 +17,15 @@ const DAY_MS = 86_400_000;
 /**
  * Place the visible rows on the canvas.
  *
- * `time` mode: Y follows created_at, scaled by pxPerDay, but a row never
- * overlaps the one above it (monotonic sweep). `compact` mode: Y is the row
- * index. X is always the depth column.
+ * `tree` (default): Y is the depth-first order and X is the depth column, so
+ * a child is always below and to the right of its parent. This is the only
+ * mode where the hierarchy is guaranteed to be readable.
+ *
+ * `time`: Y follows created_at (scaled by pxPerDay) and a row never overlaps
+ * the one above it. Chronology wins over tree order here, so parent edges may
+ * cross unrelated rows - that is the price of putting time on the same axis.
  */
-export function layoutRows(
-  rows: Row[],
-  mode: "time" | "compact",
-  pxPerDay: number,
-): Placed[] {
+export function layoutRows(rows: Row[], mode: LayoutMode, pxPerDay: number): Placed[] {
   const { CARD_W, CARD_H, X_GAP, Y_GAP, TOP, LEFT } = SIZES;
   let t0 = Infinity;
   for (const row of rows) {
