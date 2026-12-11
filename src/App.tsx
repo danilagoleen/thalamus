@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./api";
-import MaceCanvas from "./components/MaceCanvas";
+import MaceCanvas, { MAX_ZOOM, MIN_ZOOM } from "./components/MaceCanvas";
 import PulseWindow from "./components/PulseWindow";
 import TableView from "./components/TableView";
 import TaskWindow, { type OpenWindowState } from "./components/TaskWindow";
-import { buildMaceLayout, type ZoomTier } from "./engine/maceLayout";
+import {
+  buildMaceLayout,
+  collectLineageTimestamps,
+  tierLabel,
+  type SelectedEdge,
+  type ZoomTier,
+} from "./engine/maceLayout";
 import type { TimeDirection } from "./engine/time";
-import { colorOf, glyphOf } from "./status";
+import { colorOf, glyphOf, priorityMeta } from "./status";
 import type {
   BoardInfo,
   Edge,
@@ -15,6 +21,19 @@ import type {
   PinRecord,
   TaskNode,
 } from "./types";
+
+const LOG_MIN_ZOOM = Math.log(MIN_ZOOM);
+const LOG_MAX_ZOOM = Math.log(MAX_ZOOM);
+
+function zoomToSlider(z: number): number {
+  const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
+  return Math.round(((Math.log(clamped) - LOG_MIN_ZOOM) / (LOG_MAX_ZOOM - LOG_MIN_ZOOM)) * 1000);
+}
+
+function sliderToZoom(val: number): number {
+  const t = Math.max(0, Math.min(1, val / 1000));
+  return Math.exp(LOG_MIN_ZOOM + t * (LOG_MAX_ZOOM - LOG_MIN_ZOOM));
+}
 
 export default function App() {
   const [info, setInfo] = useState<BoardInfo | null>(null);
@@ -29,10 +48,14 @@ export default function App() {
   const [viewMode, setViewMode] = useState<"map" | "table">("map");
   const [direction, setDirection] = useState<TimeDirection>("up");
   const [foldGaps, setFoldGaps] = useState(true);
+  const [focusFold, setFocusFold] = useState(false);
+  const [showEdges, setShowEdges] = useState(true);
   const [tier, setTier] = useState<ZoomTier>("countries");
+  const [zoomVal, setZoomVal] = useState(0.35);
   const [pxPerDay, setPxPerDay] = useState(24);
   const [resetSeq, setResetSeq] = useState(0);
-  const [jumpTierReq, setJumpTierReq] = useState<{ tier: ZoomTier; seq: number } | null>(null);
+  const [zoomReq, setZoomReq] = useState<{ zoom: number; seq: number } | null>(null);
+  const [fitLineageSeq, setFitLineageSeq] = useState(0);
 
   // Filters & search
   const [query, setQuery] = useState("");
@@ -41,8 +64,9 @@ export default function App() {
   const [visibleProjects, setVisibleProjects] = useState<Set<string> | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Focus, Matryoshka unfold/fold state, and navigation trail
+  // Focus (node OR edge), Matryoshka unfold/fold state, and navigation trail
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedEdge, setSelectedEdge] = useState<SelectedEdge | null>(null);
   const [trail, setTrail] = useState<string[]>([]);
   const [focusReq, setFocusReq] = useState<{ id: string; seq: number } | null>(null);
   const [unfoldedIds, setUnfoldedIds] = useState<Set<string>>(new Set());
@@ -68,6 +92,8 @@ export default function App() {
     setPins(pinRows);
     setNotifications(notifRows);
     setSelectedId(null);
+    setSelectedEdge(null);
+    setFocusFold(false);
     setTrail([]);
     setWindows([]);
     setUnfoldedIds(new Set());
@@ -121,11 +147,49 @@ export default function App() {
     if (typeof path === "string") await loadBoard(path);
   };
 
-  // Build pure MACE x Y=Time layout
+  // Focus IDs driving Focus Gap-Fold when active
+  const activeFocusIds = useMemo(() => {
+    if (selectedEdge) {
+      return selectedEdge.kind === "parent"
+        ? [selectedEdge.parentId, selectedEdge.childId]
+        : [selectedEdge.edge.source_id, selectedEdge.edge.target_id];
+    }
+    return selectedId ? [selectedId] : [];
+  }, [selectedId, selectedEdge]);
+
+  const hasSelection = activeFocusIds.length > 0;
+
+  // Automatically disable Focus Fold when selection clears
+  useEffect(() => {
+    if (!hasSelection && focusFold) setFocusFold(false);
+  }, [hasSelection, focusFold]);
+
+  const focusFoldTimestampsMs = useMemo(() => {
+    if (!focusFold || activeFocusIds.length === 0) return undefined;
+    return collectLineageTimestamps(nodes, edges, activeFocusIds);
+  }, [focusFold, activeFocusIds, nodes, edges]);
+
+  // Build 2-Pass Weighted MACE x Y=Time layout (with optional Focus Gap-Fold)
   const layout = useMemo(
-    () => buildMaceLayout(nodes, edges, { direction, foldGaps }),
-    [nodes, edges, direction, foldGaps],
+    () =>
+      buildMaceLayout(nodes, edges, {
+        direction,
+        foldGaps,
+        focusFoldTimestampsMs,
+      }),
+    [nodes, edges, direction, foldGaps, focusFoldTimestampsMs],
   );
+
+  // Trigger camera frame on the folded lineage whenever Focus Fold turns on or changes selection
+  const toggleFocusFold = useCallback(() => {
+    if (!hasSelection) return;
+    setFocusFold((prev) => {
+      const next = !prev;
+      if (next) setFitLineageSeq((s) => s + 1);
+      else setResetSeq((s) => s + 1);
+      return next;
+    });
+  }, [hasSelection]);
 
   // Search matches (live instant narrowing)
   const searchList = useMemo(() => {
@@ -172,6 +236,7 @@ export default function App() {
       if (selectedId && selectedId !== id) {
         setTrail((prev) => [...prev.slice(-19), selectedId]);
       }
+      setSelectedEdge(null);
       setSelectedId(id);
       setViewMode("map");
       setFocusReq((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
@@ -183,13 +248,14 @@ export default function App() {
     setTrail((prev) => {
       if (prev.length === 0) return prev;
       const target = prev[prev.length - 1];
+      setSelectedEdge(null);
       setSelectedId(target);
       setFocusReq((r) => ({ id: target, seq: (r?.seq ?? 0) + 1 }));
       return prev.slice(0, -1);
     });
   }, []);
 
-  // Floating draggable Task Windows (double-click to open, multiple allowed!)
+  // Floating draggable Task Windows (double-click to open, multiple allowed)
   const openTaskWindow = useCallback((id: string) => {
     const nextZ = ++zCounterRef.current;
     setWindows((prev) => {
@@ -230,7 +296,7 @@ export default function App() {
     setWindows((prev) => prev.filter((w) => w.id !== id));
   }, []);
 
-  // Global keyboard shortcuts (index_ui + Google Maps ergonomics)
+  // Global keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -261,26 +327,31 @@ export default function App() {
           setPulseOpen(false);
           return;
         }
+        setFocusFold(false);
         setSelectedId(null);
+        setSelectedEdge(null);
         return;
       }
       if (inInput) return;
 
       if (e.key === "0") {
+        setFocusFold(false);
         setResetSeq((s) => s + 1);
       } else if (e.key === "1") {
-        setJumpTierReq((r) => ({ tier: "countries", seq: (r?.seq ?? 0) + 1 }));
+        setZoomReq((r) => ({ zoom: 0.25, seq: (r?.seq ?? 0) + 1 }));
       } else if (e.key === "2") {
-        setJumpTierReq((r) => ({ tier: "cities", seq: (r?.seq ?? 0) + 1 }));
+        setZoomReq((r) => ({ zoom: 0.78, seq: (r?.seq ?? 0) + 1 }));
       } else if (e.key === "3") {
-        setJumpTierReq((r) => ({ tier: "streets", seq: (r?.seq ?? 0) + 1 }));
+        setZoomReq((r) => ({ zoom: 1.65, seq: (r?.seq ?? 0) + 1 }));
+      } else if (e.key.toLowerCase() === "f" && hasSelection) {
+        toggleFocusFold();
       } else if (e.key === "ArrowLeft" || e.key === "Backspace") {
         stepBackTrail();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [windows, pulseOpen, closeWindow, stepBackTrail]);
+  }, [windows, pulseOpen, closeWindow, stepBackTrail, hasSelection, toggleFocusFold]);
 
   const toggleProject = (proj: string) => {
     setVisibleProjects((prev) => {
@@ -294,6 +365,12 @@ export default function App() {
 
   const topProjects = useMemo(() => (info?.projects ?? []).slice(0, 7), [info]);
 
+  const handleSliderChange = (raw: number) => {
+    const z = sliderToZoom(raw);
+    setZoomVal(z);
+    setZoomReq((r) => ({ zoom: z, seq: (r?.seq ?? 0) + 1 }));
+  };
+
   return (
     <div className="app-root">
       {/* Full-bleed 100% Canvas or Table */}
@@ -301,21 +378,26 @@ export default function App() {
         <MaceCanvas
           layout={layout}
           selectedId={selectedId}
+          selectedEdge={selectedEdge}
           searchMatches={searchMatches}
           visibleProjects={visibleProjects}
           statusFilter={statusFilter}
+          showEdges={showEdges}
           unfoldedIds={unfoldedIds}
           foldedIds={foldedIds}
           onSelectNode={setSelectedId}
+          onSelectEdge={setSelectedEdge}
           onToggleMatryoshka={toggleMatryoshka}
           onOpenWindow={openTaskWindow}
-          onTierChange={(t, ppd) => {
+          onCameraChange={(t, z, ppd) => {
             setTier(t);
+            setZoomVal(z);
             setPxPerDay(ppd);
           }}
           focusRequest={focusReq}
           resetSeq={resetSeq}
-          jumpTierRequest={jumpTierReq}
+          zoomRequest={zoomReq}
+          fitLineageSeq={fitLineageSeq}
         />
       ) : (
         <TableView
@@ -328,7 +410,7 @@ export default function App() {
         />
       )}
 
-      {/* Minimal Floating Top Glass HUD Pills (never a heavy opaque bar!) */}
+      {/* Minimal Floating Top Glass HUD Pills (100% English) */}
       <div className="hud-top">
         <div className="hud-pill brand-pill">
           <span className="brand-dot" />
@@ -336,7 +418,7 @@ export default function App() {
           <span className="hud-sep">·</span>
           <span className="hud-dim">read-only</span>
           {api.isDesktopRuntime() && (
-            <button className="hud-btn" onClick={pickBoard} title="Открыть task_board.db">
+            <button className="hud-btn" onClick={pickBoard} title="Open task_board.db">
               Open…
             </button>
           )}
@@ -356,7 +438,7 @@ export default function App() {
                 setSearchFocused(false);
               }
             }}
-            placeholder="⌘K Поиск задач, ID, агентов…"
+            placeholder="⌘K Search tasks, ID, role…"
           />
           {query && (
             <span className="hud-dim mono-sm" style={{ paddingRight: 4 }}>
@@ -372,7 +454,7 @@ export default function App() {
           {searchFocused && query.trim() && (
             <div className="search-drop">
               {searchList.length === 0 ? (
-                <div className="drop-empty">Ничего не найдено</div>
+                <div className="drop-empty">No matches</div>
               ) : (
                 searchList.slice(0, 9).map((ln) => (
                   <button
@@ -388,6 +470,9 @@ export default function App() {
                     <span className="drop-glyph" style={{ color: colorOf(ln.node.status) }}>
                       {glyphOf(ln.node.status)}
                     </span>
+                    <span className="drop-prio" style={{ color: priorityMeta(ln.node.priority).text }}>
+                      P{ln.node.priority}
+                    </span>
                     <span className="drop-title">{ln.node.title}</span>
                     <span className="drop-meta">{ln.project}</span>
                   </button>
@@ -397,52 +482,83 @@ export default function App() {
           )}
         </div>
 
-        {/* Google Maps Semantic Tier Pill */}
+        {/* Smooth Zoom Slider Pill */}
         {viewMode === "map" && (
-          <div className="hud-pill seg-pill">
-            {(
-              [
-                ["countries", "Страны"],
-                ["cities", "Города"],
-                ["streets", "Улицы"],
-              ] as const
-            ).map(([tKey, lbl]) => (
-              <button
-                key={tKey}
-                className={"hud-seg" + (tier === tKey ? " on" : "")}
-                onClick={() =>
-                  setJumpTierReq((r) => ({ tier: tKey, seq: (r?.seq ?? 0) + 1 }))
-                }
-              >
-                {lbl}
-              </button>
-            ))}
+          <div className="hud-pill zoom-pill" title="Zoom scale (1 Countries · 2 Cities · 3 Streets)">
+            <button
+              className="hud-icon-btn"
+              onClick={() => handleSliderChange(Math.max(0, zoomToSlider(zoomVal) - 140))}
+              aria-label="Zoom out"
+            >
+              −
+            </button>
+            <input
+              type="range"
+              className="zoom-slider"
+              min={0}
+              max={1000}
+              value={zoomToSlider(zoomVal)}
+              onChange={(e) => handleSliderChange(Number(e.target.value))}
+              aria-label="Map zoom"
+            />
+            <button
+              className="hud-icon-btn"
+              onClick={() => handleSliderChange(Math.min(1000, zoomToSlider(zoomVal) + 140))}
+              aria-label="Zoom in"
+            >
+              +
+            </button>
+            <span className="tier-badge">{tierLabel(tier)}</span>
           </div>
         )}
 
-        {/* Y = Time Direction & Gap Fold Pill */}
+        {/* Y = Time Controls: Arrow-Only ↑/↓ + Gaps + Focus Fold + Edges + Fit */}
         {viewMode === "map" && (
           <div className="hud-pill">
             <button
-              className="hud-btn"
+              className="hud-btn arrow-btn"
               onClick={() => setDirection((d) => (d === "up" ? "down" : "up"))}
-              title="Перевернуть ось времени (старое внизу ↔ старое вверху)"
+              title={
+                direction === "up"
+                  ? "Time flows UP (oldest at bottom) — click to invert"
+                  : "Time flows DOWN (oldest at top) — click to invert"
+              }
+              aria-label="Invert time direction"
             >
-              {direction === "up" ? "↑ Дерево" : "↓ Река"}
+              {direction === "up" ? "↑" : "↓"}
             </button>
             <button
               className={"hud-btn" + (foldGaps ? " on" : "")}
               onClick={() => setFoldGaps((f) => !f)}
-              title="Складывать пустые паузы между спринтами"
+              title="Fold empty time gaps between sprints"
             >
-              Паузы
+              Gaps
             </button>
             <button
-              className="hud-btn"
-              onClick={() => setResetSeq((s) => s + 1)}
-              title="Общий обзор (0)"
+              className={"hud-btn" + (showEdges ? " on" : "")}
+              onClick={() => setShowEdges((v) => !v)}
+              title="Show task_edges relations across the map"
             >
-              Обзор
+              Edges
+            </button>
+            {hasSelection && (
+              <button
+                className={"hud-btn focus-fold-btn" + (focusFold ? " on" : "")}
+                onClick={toggleFocusFold}
+                title="Collapse unrelated time gaps to view this task/edge full lineage on one screen (F)"
+              >
+                {focusFold ? "◆ Focus Fold" : "◇ Focus Fold"}
+              </button>
+            )}
+            <button
+              className="hud-btn"
+              onClick={() => {
+                setFocusFold(false);
+                setResetSeq((s) => s + 1);
+              }}
+              title="Fit all projects (0)"
+            >
+              Fit
             </button>
             <span className="hud-dim mono-sm">{Math.round(pxPerDay)} px/d</span>
           </div>
@@ -451,7 +567,7 @@ export default function App() {
         {/* Trail back, Pulse toggle, Map/Table toggle */}
         <div className="hud-pill hud-right">
           {trail.length > 0 && (
-            <button className="hud-btn" onClick={stepBackTrail} title="Назад по тропе (←)">
+            <button className="hud-btn" onClick={stepBackTrail} title="Back in trail (←)">
               ← {trail.length}
             </button>
           )}
@@ -467,25 +583,81 @@ export default function App() {
               setPulseOpen((v) => !v);
             }}
           >
-            Пульс · {pins.length}
+            Pulse · {pins.length}
           </button>
           <button
             className={"hud-btn" + (viewMode === "table" ? " on" : "")}
             onClick={() => setViewMode((m) => (m === "map" ? "table" : "map"))}
           >
-            {viewMode === "map" ? "Таблица" : "Карта"}
+            {viewMode === "map" ? "Table" : "Map"}
           </button>
         </div>
       </div>
 
-      {/* Bottom subtle floating Country filter chips + status hint */}
+      {/* Floating Edge Inspector Pill when an Edge is clicked */}
+      {selectedEdge && viewMode === "map" && (
+        <div className="edge-bar">
+          <span className="edge-pred">
+            {selectedEdge.kind === "parent" ? "parent → child" : selectedEdge.edge.predicate}
+          </span>
+          <button
+            className="lk-chip"
+            onClick={() =>
+              openTaskWindow(
+                selectedEdge.kind === "parent" ? selectedEdge.parentId : selectedEdge.edge.source_id,
+              )
+            }
+          >
+            {layout.byId.get(
+              selectedEdge.kind === "parent" ? selectedEdge.parentId : selectedEdge.edge.source_id,
+            )?.node.title ?? "Source"}
+          </button>
+          <span className="hud-dim">→</span>
+          <button
+            className="lk-chip"
+            onClick={() =>
+              openTaskWindow(
+                selectedEdge.kind === "parent" ? selectedEdge.childId : selectedEdge.edge.target_id,
+              )
+            }
+          >
+            {layout.byId.get(
+              selectedEdge.kind === "parent" ? selectedEdge.childId : selectedEdge.edge.target_id,
+            )?.node.title ?? "Target"}
+          </button>
+          {selectedEdge.kind === "edge" && selectedEdge.edge.note && (
+            <span className="edge-note" title={selectedEdge.edge.note}>
+              “{selectedEdge.edge.note.slice(0, 64)}”
+            </span>
+          )}
+          <button
+            className={"hud-btn" + (focusFold ? " on" : "")}
+            onClick={toggleFocusFold}
+            title="Fold unrelated gaps around this edge (F)"
+          >
+            Focus Fold
+          </button>
+          <button
+            className="hud-x"
+            onClick={() => {
+              setSelectedEdge(null);
+              setFocusFold(false);
+            }}
+            aria-label="Clear selected edge"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* Bottom subtle floating Country filter chips + English hint */}
       <div className="hud-bottom">
         <div className="hud-pill chips-pill">
           <button
             className={"chip" + (!visibleProjects ? " on" : "")}
             onClick={() => setVisibleProjects(null)}
           >
-            Все ({info?.tasks ?? 0})
+            All ({info?.tasks ?? 0})
           </button>
           {topProjects.map((p) => {
             const on = visibleProjects?.has(p.project_id) ?? false;
@@ -508,10 +680,10 @@ export default function App() {
 
         <div className="hud-hint">
           {loading
-            ? "Загрузка…"
+            ? "Loading…"
             : error
               ? error
-              : "колёсико — зум · тяни шкалу слева / Shift+скролл — масштаб Y · клик — матрёшка · 2× клик — окно задачи"}
+              : "wheel: zoom · drag left ruler / Shift+scroll: Y scale · click node or edge: lineage · F: focus fold · 2× click: task window"}
         </div>
       </div>
 
@@ -534,7 +706,7 @@ export default function App() {
         />
       )}
 
-      {/* Floating Draggable Task Windows (double-click to open, multiple supported!) */}
+      {/* Floating Draggable Task Windows (double-click to open, multiple supported) */}
       {windows.map((win) => (
         <TaskWindow
           key={win.id}

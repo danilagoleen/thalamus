@@ -35,6 +35,7 @@ export type TimeScale = {
   worldHeight: number;
   basePxPerDay: number;
   direction: TimeDirection;
+  focusMode: boolean;
   segments: TimeSegment[];
   folds: TimeFold[];
   timeToY: (ms: number) => number;
@@ -83,11 +84,16 @@ export function buildTimeScale(
     basePxPerDay?: number;
     minGapDays?: number;
     foldVisualDays?: number;
+    focusTimestampsMs?: number[];
   },
 ): TimeScale {
   const basePxPerDay = opts.basePxPerDay ?? 36;
-  const minGapDays = opts.minGapDays ?? 2.2;
-  const foldVisualDays = opts.foldVisualDays ?? 0.55;
+  const focusValid = (opts.focusTimestampsMs ?? [])
+    .filter((t) => Number.isFinite(t))
+    .sort((a, b) => a - b);
+  const focusMode = focusValid.length >= 2;
+  const minGapDays = focusMode ? 0.45 : (opts.minGapDays ?? 2.2);
+  const foldVisualDays = focusMode ? 0.68 : (opts.foldVisualDays ?? 0.55);
   const valid = timestampsMs.filter((t) => Number.isFinite(t)).sort((a, b) => a - b);
 
   const minMs = valid.length ? valid[0] : Date.now() - 7 * DAY_MS;
@@ -96,19 +102,24 @@ export function buildTimeScale(
   const segments: TimeSegment[] = [];
   let uCursor = 0;
 
-  if (!opts.foldGaps || valid.length < 2) {
+  // In focusMode, fold every gap between focus-lineage anchors (> ~11h) so the entire connected
+  // tree + edge chain gathers into a single screen while preserving strict chronological order.
+  const anchors = focusMode ? [minMs, ...focusValid, maxMs] : valid;
+  const shouldFold = (opts.foldGaps || focusMode) && anchors.length >= 2;
+
+  if (!shouldFold) {
     const days = Math.max(1, (maxMs - minMs) / DAY_MS);
     segments.push({ startMs: minMs, endMs: maxMs, uStart: 0, uEnd: days, folded: false });
     uCursor = days;
   } else {
     const minGapMs = minGapDays * DAY_MS;
-    const padMs = 4 * HOUR_MS;
+    const padMs = focusMode ? 1.5 * HOUR_MS : 4 * HOUR_MS;
     let segStart = minMs;
-    for (let i = 1; i < valid.length; i++) {
-      const gap = valid[i] - valid[i - 1];
+    for (let i = 1; i < anchors.length; i++) {
+      const gap = anchors[i] - anchors[i - 1];
       if (gap >= minGapMs) {
-        const activeEnd = valid[i - 1] + padMs;
-        const nextStart = valid[i] - padMs;
+        const activeEnd = anchors[i - 1] + padMs;
+        const nextStart = anchors[i] - padMs;
         if (nextStart > activeEnd) {
           const activeDays = Math.max(0.02, (activeEnd - segStart) / DAY_MS);
           segments.push({
@@ -217,6 +228,7 @@ export function buildTimeScale(
     worldHeight,
     basePxPerDay,
     direction: opts.direction,
+    focusMode,
     segments,
     folds,
     timeToY,

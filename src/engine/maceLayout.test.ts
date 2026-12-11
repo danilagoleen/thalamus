@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildMaceLayout, computeLineage, tierOf } from "./maceLayout";
+import {
+  buildMaceLayout,
+  collectLineageTimestamps,
+  computeEdgeLineage,
+  computeLineage,
+  tierOf,
+} from "./maceLayout";
 import { buildTimeScale, DAY_MS, parseTaskTime } from "./time";
 import type { Edge, TaskNode } from "../types";
 
@@ -110,5 +116,113 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
     expect(tierOf(0.25)).toBe("countries");
     expect(tierOf(0.75)).toBe("cities");
     expect(tierOf(1.6)).toBe("streets");
+  });
+
+  it("anchors each project origin root at its own earliest task (or Recon 0), never a shared bottom", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "old_a", project_id: "ALPHA", created_at: "2026-10-01T00:00:00Z" }),
+      makeNode({ id: "mid_a", project_id: "ALPHA", created_at: "2026-11-10T00:00:00Z" }),
+      makeNode({ id: "new_b", project_id: "BETA", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "r0_c", project_id: "GAMMA", title: "Recon 0: Gamma foundation", created_at: "2026-11-15T00:00:00Z" }),
+      makeNode({ id: "pre_c", project_id: "GAMMA", title: "Earlier note", created_at: "2026-11-10T00:00:00Z" }),
+    ];
+    const layout = buildMaceLayout(nodes, [], { direction: "up", foldGaps: false });
+    const regA = layout.countryByProject.get("ALPHA")!;
+    const regB = layout.countryByProject.get("BETA")!;
+    const regC = layout.countryByProject.get("GAMMA")!;
+
+    expect(regA.originTaskId).toBe("old_a");
+    expect(regB.originTaskId).toBe("new_b");
+    expect(regC.originTaskId).toBe("r0_c"); // Recon 0 wins as explicit project root
+    // Distinct real origin Y positions (BETA started much later than ALPHA -> smaller Y in "up" mode)
+    expect(regB.originY).toBeLessThan(regA.originY);
+  });
+
+  it("scales node hub ringRadius strictly by direct children count (and 0 for leaves)", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "leaf", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "small_hub", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "s1", parent_id: "small_hub", created_at: "2026-12-02T00:00:00Z" }),
+      makeNode({ id: "big_hub", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "b1", parent_id: "big_hub", created_at: "2026-12-02T00:00:00Z" }),
+      makeNode({ id: "b2", parent_id: "big_hub", created_at: "2026-12-02T01:00:00Z" }),
+      makeNode({ id: "b3", parent_id: "big_hub", created_at: "2026-12-02T02:00:00Z" }),
+      makeNode({ id: "b4", parent_id: "big_hub", created_at: "2026-12-02T03:00:00Z" }),
+      makeNode({ id: "b5", parent_id: "big_hub", created_at: "2026-12-02T04:00:00Z" }),
+    ];
+    const layout = buildMaceLayout(nodes, [], { direction: "up", foldGaps: false });
+    const leaf = layout.byId.get("leaf")!;
+    const small = layout.byId.get("small_hub")!;
+    const big = layout.byId.get("big_hub")!;
+
+    expect(leaf.directChildrenCount).toBe(0);
+    expect(leaf.ringRadius).toBe(0);
+    expect(small.directChildrenCount).toBe(1);
+    expect(big.directChildrenCount).toBe(5);
+    expect(big.ringRadius).toBeGreaterThan(small.ringRadius);
+  });
+
+  it("pulls strongly edge-linked projects adjacent along X and brings linked standalones closer", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "p1_a", project_id: "P1", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "p1_b", project_id: "P1", created_at: "2026-12-02T00:00:00Z" }),
+      makeNode({ id: "p1_c", project_id: "P1", created_at: "2026-12-03T00:00:00Z" }),
+      makeNode({ id: "p2_a", project_id: "P2", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "p3_a", project_id: "P3", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "p4_a", project_id: "P4", created_at: "2026-12-01T00:00:00Z" }),
+    ];
+    // Strong affinity between P1 and P4 via multiple depends_on edges
+    const edges: Edge[] = [
+      { source_id: "p1_a", target_id: "p4_a", predicate: "depends_on" },
+      { source_id: "p1_b", target_id: "p4_a", predicate: "depends_on" },
+      { source_id: "p1_c", target_id: "p4_a", predicate: "next_after" },
+    ];
+    const layout = buildMaceLayout(nodes, edges, { direction: "up", foldGaps: false });
+    const order = layout.countries.map((c) => c.project);
+    const idx1 = order.indexOf("P1");
+    const idx4 = order.indexOf("P4");
+    expect(Math.abs(idx1 - idx4)).toBe(1);
+  });
+
+  it("Focus Gap-Fold collapses irrelevant gaps around a focused lineage while preserving Y order", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "anc", created_at: "2026-10-01T00:00:00Z" }),
+      // Dense unrelated background tasks across 25 days that normally prevent global gap folding
+      ...Array.from({ length: 25 }, (_, i) =>
+        makeNode({
+          id: `bg_${i}`,
+          created_at: new Date(Date.parse("2026-10-02T00:00:00Z") + i * DAY_MS).toISOString(),
+        }),
+      ),
+      makeNode({ id: "child", parent_id: "anc", created_at: "2026-10-28T00:00:00Z" }),
+    ];
+    const normal = buildMaceLayout(nodes, [], { direction: "up", foldGaps: true });
+    const focusTs = collectLineageTimestamps(nodes, [], ["child"]);
+    const focused = buildMaceLayout(nodes, [], {
+      direction: "up",
+      foldGaps: true,
+      focusFoldTimestampsMs: focusTs,
+    });
+
+    const normalSpanY = Math.abs(normal.byId.get("anc")!.y - normal.byId.get("child")!.y);
+    const focusedSpanY = Math.abs(focused.byId.get("anc")!.y - focused.byId.get("child")!.y);
+    expect(focused.timeScale.focusMode).toBe(true);
+    expect(focusedSpanY).toBeLessThan(normalSpanY * 0.35);
+    expect(focused.byId.get("child")!.y).toBeLessThan(focused.byId.get("anc")!.y);
+  });
+
+  it("computeEdgeLineage combines both endpoints and marks the selected edge", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "r1", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "a", parent_id: "r1", created_at: "2026-12-02T00:00:00Z" }),
+      makeNode({ id: "b", project_id: "CUT", created_at: "2026-12-03T00:00:00Z" }),
+    ];
+    const edge: Edge = { source_id: "a", target_id: "b", predicate: "depends_on", note: "needs b" };
+    const layout = buildMaceLayout(nodes, [edge], { direction: "up", foldGaps: false });
+    const lin = computeEdgeLineage(layout, { kind: "edge", edge });
+    expect(lin.allHighlighted.has("r1")).toBe(true);
+    expect(lin.allHighlighted.has("a")).toBe(true);
+    expect(lin.allHighlighted.has("b")).toBe(true);
+    expect(lin.selectedEdge?.kind).toBe("edge");
   });
 });

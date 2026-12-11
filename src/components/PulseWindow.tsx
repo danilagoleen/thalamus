@@ -68,16 +68,16 @@ export default function PulseWindow({
         }}
       >
         <span className="grab-dots">⋮⋮</span>
-        <span className="pulse-title">Пульс доски</span>
+        <span className="pulse-title">Board Pulse</span>
         <div className="mini-tabs">
           <button className={tab === "pins" ? "on" : ""} onClick={() => setTab("pins")}>
-            Пины ({pins.length})
+            Pins ({pins.length})
           </button>
           <button className={tab === "letters" ? "on" : ""} onClick={() => setTab("letters")}>
-            Письма ({notifications.length})
+            Letters ({notifications.length})
           </button>
           <button className={tab === "status" ? "on" : ""} onClick={() => setTab("status")}>
-            Статусы
+            Statuses
           </button>
         </div>
         <button className="win-btn close" onClick={onClose} aria-label="Close pulse">
@@ -89,7 +89,7 @@ export default function PulseWindow({
         {tab === "pins" && (
           <div className="pulse-list">
             {pins.length === 0 ? (
-              <div className="muted pad-sm">Активных пинов нет.</div>
+              <div className="muted pad-sm">No active pins.</div>
             ) : (
               pins.map((p) => {
                 const isTask = p.task_id && !p.task_id.startsWith("session:");
@@ -125,7 +125,7 @@ export default function PulseWindow({
         {tab === "letters" && (
           <div className="pulse-list">
             {notifications.length === 0 ? (
-              <div className="muted pad-sm">Писем нет.</div>
+              <div className="muted pad-sm">No letters.</div>
             ) : (
               notifications.slice(0, 40).map((n) => (
                 <div key={n.id} className="letter-item">

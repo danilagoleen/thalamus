@@ -117,6 +117,7 @@ body,
   padding: 2px 7px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
   transition: color 0.14s, border-color 0.14s, background 0.14s;
 }
 
@@ -138,6 +139,132 @@ body,
 .seg-pill {
   gap: 2px;
   padding: 3px 4px;
+}
+
+/* Smooth Zoom Slider Pill */
+.zoom-pill {
+  gap: 5px;
+  padding: 3px 8px;
+}
+
+.hud-icon-btn {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.hud-icon-btn:hover {
+  color: var(--ink);
+  background: rgba(210, 226, 238, 0.09);
+}
+
+.zoom-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 96px;
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(186, 206, 220, 0.22);
+  outline: none;
+  cursor: pointer;
+}
+
+.zoom-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #dce8f2;
+  border: 1px solid rgba(10, 14, 22, 0.8);
+  box-shadow: 0 0 6px rgba(210, 228, 240, 0.45);
+  cursor: pointer;
+}
+
+.tier-badge {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #b7c6d4;
+  min-width: 62px;
+  text-align: center;
+  letter-spacing: 0.02em;
+}
+
+.arrow-btn {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 1px 8px;
+}
+
+.focus-fold-btn.on {
+  border-color: rgba(235, 245, 255, 0.65);
+  background: rgba(220, 236, 248, 0.16);
+}
+
+.drop-prio {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.hover-preview {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: rgba(190, 206, 220, 0.78);
+}
+
+/* Floating Edge Inspector Pill when an Edge is clicked */
+.edge-bar {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 160px);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  background: var(--glass-strong);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--line-hi);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  z-index: 15;
+}
+
+.edge-bar .lk-chip {
+  max-width: 210px;
+}
+
+.edge-pred {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #dce8f2;
+  background: rgba(210, 226, 238, 0.1);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1.5px 6px;
+}
+
+.edge-note {
+  font-size: 11px;
+  color: var(--muted);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Search Pill + Instant Dropdown */

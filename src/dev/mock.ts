@@ -36,7 +36,14 @@ async function getData(): Promise<MockDataset> {
       // Fallback to demo board below
     }
   }
-  cached = demoPayload as unknown as MockDataset;
+  const fallback = demoPayload as unknown as MockDataset;
+  for (const n of fallback.tree.nodes) {
+    if (!n.preview) {
+      const desc = String(fallback.details[n.id]?.task?.description ?? "").trim();
+      if (desc) n.preview = desc.replace(/\s+/g, " ").slice(0, 140);
+    }
+  }
+  cached = fallback;
   return cached;
 }
 

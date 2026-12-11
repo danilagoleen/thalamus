@@ -106,23 +106,23 @@ export default function TaskWindow({
         onPointerMove={onHeaderMove}
         onPointerUp={onHeaderUp}
       >
-        <span className="grab-dots" title="Перетащить окно">
+        <span className="grab-dots" title="Drag window">
           ⋮⋮
         </span>
-        <button className="id-chip" onClick={copyId} title="Скопировать ID">
+        <button className="id-chip" onClick={copyId} title="Copy task ID">
           {copied ? "copied" : win.id}
         </button>
         <button
           className="win-btn"
           onClick={() => onJumpToNode(win.id)}
-          title="Показать на карте"
+          title="Locate on map"
         >
           ◎
         </button>
         <button
           className="win-btn close"
           onClick={() => onClose(win.id)}
-          title="Закрыть (Esc)"
+          title="Close (Esc)"
           aria-label="Close window"
         >
           ×
@@ -131,7 +131,7 @@ export default function TaskWindow({
 
       <div className="float-body">
         {win.loading ? (
-          <div className="muted pad-sm">Загрузка записи…</div>
+          <div className="muted pad-sm">Loading record…</div>
         ) : win.error ? (
           <div className="error pad-sm">{win.error}</div>
         ) : (
@@ -163,7 +163,7 @@ export default function TaskWindow({
 
             {(parentNode || childNodes.length > 0 || edges.length > 0) && (
               <section className="win-sec">
-                <div className="sec-h">Связи (клик — на карту · 2× — окно)</div>
+                <div className="sec-h">Relations (click: map · 2×: window)</div>
                 {parentNode && (
                   <div className="link-group">
                     <span className="lk-lbl">↑ parent</span>
@@ -194,7 +194,7 @@ export default function TaskWindow({
                         </button>
                       ))}
                       {childNodes.length > 14 && (
-                        <span className="muted">+{childNodes.length - 14} ещё</span>
+                        <span className="muted">+{childNodes.length - 14} more</span>
                       )}
                     </div>
                   </div>
@@ -228,14 +228,14 @@ export default function TaskWindow({
 
             {Boolean(t.description) && (
               <section className="win-sec">
-                <div className="sec-h">Описание</div>
+                <div className="sec-h">Description</div>
                 <div className="win-desc">{fmt(t.description)}</div>
               </section>
             )}
 
             {contract.length > 0 && (
               <section className="win-sec">
-                <div className="sec-h">Контракт закрытия</div>
+                <div className="sec-h">Completion contract</div>
                 <ul className="win-list">
                   {contract.map((item, i) => (
                     <li key={i}>{item}</li>
@@ -246,7 +246,7 @@ export default function TaskWindow({
 
             {handoff && (
               <section className="win-sec">
-                <div className="sec-h">Handoff / опыт</div>
+                <div className="sec-h">Handoff notes</div>
                 <div className="win-desc mono-sm">{handoff}</div>
               </section>
             )}
@@ -274,7 +274,7 @@ export default function TaskWindow({
 
             {win.detail && win.detail.notifications.length > 0 && (
               <section className="win-sec">
-                <div className="sec-h">Письма ({win.detail.notifications.length})</div>
+                <div className="sec-h">Letters ({win.detail.notifications.length})</div>
                 {win.detail.notifications.slice(0, 6).map((n, i) => (
                   <div className="letter-item" key={i}>
                     <div className="letter-meta">
@@ -304,7 +304,7 @@ export default function TaskWindow({
             {Object.keys(extra).length > 0 && (
               <section className="win-sec">
                 <button className="toggle-link" onClick={() => setShowExtra((s) => !s)}>
-                  {showExtra ? "▾ Скрыть сырые поля extra" : `▸ Показать extra (${Object.keys(extra).length})`}
+                  {showExtra ? "▾ Hide raw extra" : `▸ Show extra (${Object.keys(extra).length})`}
                 </button>
                 {showExtra && <pre className="extra-pre">{JSON.stringify(extra, null, 2)}</pre>}
               </section>

@@ -1,9 +1,12 @@
 /**
- * Hybrid Sugiyama-X + Continuous Y=Time + Google Maps Semantic Zoom layout engine.
+ * Hybrid 2-Pass Weighted Sugiyama-X + Continuous Y=Time + Google Maps Semantic Zoom engine.
  *
- * - Y = pure continuous time (optionally gap-folded, invertible Up / Down).
- * - X = organic Country territories + Sugiyama barycenter-ordered sibling fans.
- * - Never collapses into a closed circular network ball; always an open-ended vertical DAG.
+ * v0.3a Map Grammar:
+ * - Y = pure continuous time (optionally gap-folded OR Focus Gap-Folded around a lineage, invertible ↑ / ↓).
+ * - X = affinity-ordered Country territories + 2-pass weighted barycenter placement
+ *   (pulls cross-project peers, siblings, and edge-linked standalones close along X).
+ * - Real per-project Origin Roots at each project's earliest task (or Recon 0) — never a fake shared bottom bar.
+ * - Node hub ring radius strictly reflects direct children count (`directChildrenCount`).
  * - Pure TypeScript, zero DOM dependencies, 100% Vitest-testable.
  */
 import type { Edge, TaskNode } from "../types";
@@ -11,12 +14,17 @@ import { buildTimeScale, parseTaskTime, type TimeDirection, type TimeScale } fro
 
 export type ZoomTier = "countries" | "cities" | "streets";
 
+export type SelectedEdge =
+  | { kind: "parent"; parentId: string; childId: string }
+  | { kind: "edge"; edge: Edge };
+
 export type LayoutNode = {
   id: string;
   node: TaskNode;
   project: string;
   parentId: string | null;
   childrenIds: string[];
+  directChildrenCount: number;
   depth: number;
   subtreeSize: number; // 1 + total descendants
   createdMs: number;
@@ -24,9 +32,9 @@ export type LayoutNode = {
   x: number; // world X
   y: number; // world Y (= timeScale.timeToY(createdMs))
   endY: number | null; // world Y of completed_at / closed_at
-  ringRadius: number; // MACE concentric mass ring radius (world px)
-  isHub: boolean; // subtreeSize >= 2
-  isMajor: boolean; // subtreeSize >= 5 || has_pin || priority === 1 || active/alert
+  ringRadius: number; // strictly reflects directChildrenCount (0 for leaves)
+  isHub: boolean; // directChildrenCount > 0
+  isMajor: boolean; // directChildrenCount >= 3 || subtreeSize >= 5 || has_pin || priority <= 1 || active/alert
   edgeCount: number;
   rootId: string;
 };
@@ -38,7 +46,11 @@ export type CountryRegion = {
   cx: number;
   yMin: number;
   yMax: number;
-  trunkBaseY: number;
+  originTaskId: string | null; // Recon 0 if present, else earliest task of project
+  originMs: number;
+  originY: number;
+  latestMs: number;
+  latestY: number;
   count: number;
   doneCount: number;
   activeCount: number;
@@ -60,6 +72,8 @@ export type MaceLayout = {
 
 export type LineageHighlight = {
   focusId: string;
+  focusIds: Set<string>;
+  selectedEdge: SelectedEdge | null;
   ancestors: Set<string>;
   descendants: Set<string>;
   edgeNeighbors: Set<string>;
@@ -76,17 +90,35 @@ export function tierOf(zoom: number): ZoomTier {
 export function tierLabel(tier: ZoomTier): string {
   switch (tier) {
     case "countries":
-      return "Страны · Проекты";
+      return "Countries";
     case "cities":
-      return "Города · Эпики";
+      return "Cities";
     case "streets":
-      return "Улицы · Задачи";
+      return "Streets";
   }
 }
 
+export function edgeWeight(predicate: string): number {
+  switch (predicate) {
+    case "depends_on":
+    case "next_after":
+    case "regression_of":
+    case "supersedes":
+      return 6;
+    case "duplicate_of":
+      return 5;
+    case "related_to":
+      return 2;
+    default:
+      return 3;
+  }
+}
+
+const PARENT_WEIGHT = 10;
 const ACTIVE_STATUSES = new Set(["claimed", "in_progress", "running"]);
 const ALERT_STATUSES = new Set(["needs_fix", "blocked", "failed"]);
 const DONE_STATUSES = new Set(["done_main", "done", "verified", "done_worktree"]);
+const RECON0_RE = /\b(recon\s*0|recon0|рекон\s*0)\b/i;
 
 function normProject(p: string | null | undefined): string {
   const s = (p ?? "").trim();
@@ -94,7 +126,152 @@ function normProject(p: string | null | undefined): string {
 }
 
 /**
- * Compute full MACE x Y=Time layout for all given tasks and edges.
+ * Pure helper to gather all timestamps belonging to the connected lineage (ancestors + descendants +
+ * incident task_edges) of one or more focus task IDs. Used to drive Focus Gap-Fold before layout.
+ */
+export function collectLineageTimestamps(
+  rawNodes: TaskNode[],
+  rawEdges: Edge[],
+  focusIds: string[],
+): number[] {
+  if (focusIds.length === 0) return [];
+  const byId = new Map<string, TaskNode>();
+  const childrenOf = new Map<string, string[]>();
+  const idSet = new Set<string>();
+  for (const n of rawNodes) {
+    byId.set(n.id, n);
+    idSet.add(n.id);
+    childrenOf.set(n.id, []);
+  }
+  for (const n of rawNodes) {
+    if (n.parent_id && n.parent_id !== n.id && idSet.has(n.parent_id)) {
+      childrenOf.get(n.parent_id)!.push(n.id);
+    }
+  }
+  const visited = new Set<string>();
+  for (const fid of focusIds) {
+    if (!idSet.has(fid)) continue;
+    visited.add(fid);
+    // Ancestors
+    let cur = byId.get(fid)?.parent_id ?? null;
+    let guard = 0;
+    while (cur && idSet.has(cur) && !visited.has(cur) && guard++ < 64) {
+      visited.add(cur);
+      cur = byId.get(cur)?.parent_id ?? null;
+    }
+    // Descendants
+    const stack = [...(childrenOf.get(fid) ?? [])];
+    while (stack.length) {
+      const cid = stack.pop()!;
+      if (visited.has(cid)) continue;
+      visited.add(cid);
+      for (const gc of childrenOf.get(cid) ?? []) stack.push(gc);
+    }
+  }
+  // Incident task_edges from any focusId
+  const focusSet = new Set(focusIds);
+  for (const e of rawEdges) {
+    if (focusSet.has(e.source_id) && idSet.has(e.target_id)) visited.add(e.target_id);
+    if (focusSet.has(e.target_id) && idSet.has(e.source_id)) visited.add(e.source_id);
+  }
+  const ts: number[] = [];
+  for (const id of visited) {
+    const n = byId.get(id);
+    if (!n) continue;
+    const t = parseTaskTime(n.created_at, n.id);
+    if (t !== null) ts.push(t);
+  }
+  return ts;
+}
+
+/**
+ * Order projects along X to minimize weighted cross-project edge span (greedy center-out +
+ * adjacent pairwise swap refinement).
+ */
+function orderProjectsByAffinity(
+  projects: string[],
+  projectCounts: Map<string, number>,
+  affinity: Map<string, Map<string, number>>,
+): string[] {
+  if (projects.length <= 2) return projects.slice();
+
+  const bySize = [...projects].sort(
+    (a, b) => (projectCounts.get(b) ?? 0) - (projectCounts.get(a) ?? 0) || a.localeCompare(b),
+  );
+  const placed: string[] = [bySize[0]];
+  const remaining = new Set(bySize.slice(1));
+
+  const getAff = (a: string, b: string) => affinity.get(a)?.get(b) ?? 0;
+
+  while (remaining.size > 0) {
+    // Pick next project with highest affinity to already-placed projects (tie-break: largest count)
+    let bestP = "";
+    let bestTotalAff = -1;
+    let bestCount = -1;
+    for (const p of remaining) {
+      let tot = 0;
+      for (const q of placed) tot += getAff(p, q);
+      const cnt = projectCounts.get(p) ?? 0;
+      if (tot > bestTotalAff || (tot === bestTotalAff && cnt > bestCount)) {
+        bestTotalAff = tot;
+        bestCount = cnt;
+        bestP = p;
+      }
+    }
+    remaining.delete(bestP);
+
+    // Choose left or right end of `placed` that minimizes weighted distance
+    let leftCost = 0;
+    let rightCost = 0;
+    for (let i = 0; i < placed.length; i++) {
+      const w = getAff(bestP, placed[i]);
+      if (w <= 0) continue;
+      leftCost += w * (i + 1);
+      rightCost += w * (placed.length - i);
+    }
+    if (leftCost === rightCost) {
+      if (placed.length % 2 === 1) placed.push(bestP);
+      else placed.unshift(bestP);
+    } else if (leftCost < rightCost) {
+      placed.unshift(bestP);
+    } else {
+      placed.push(bestP);
+    }
+  }
+
+  // Local adjacent-swap refinement (2 passes)
+  const totalCost = (arr: string[]) => {
+    let cost = 0;
+    for (let i = 0; i < arr.length; i++) {
+      for (let j = i + 1; j < arr.length; j++) {
+        const w = getAff(arr[i], arr[j]);
+        if (w > 0) cost += w * (j - i);
+      }
+    }
+    return cost;
+  };
+
+  let curCost = totalCost(placed);
+  for (let pass = 0; pass < 3; pass++) {
+    let improved = false;
+    for (let i = 0; i < placed.length - 1; i++) {
+      [placed[i], placed[i + 1]] = [placed[i + 1], placed[i]];
+      const nextCost = totalCost(placed);
+      if (nextCost < curCost) {
+        curCost = nextCost;
+        improved = true;
+      } else {
+        [placed[i], placed[i + 1]] = [placed[i + 1], placed[i]];
+      }
+    }
+    if (!improved) break;
+  }
+
+  return placed;
+}
+
+/**
+ * Compute full 2-Pass Weighted MACE x Y=Time layout for all given tasks and edges.
  */
 export function buildMaceLayout(
   rawNodes: TaskNode[],
@@ -103,6 +280,7 @@ export function buildMaceLayout(
     direction: TimeDirection;
     foldGaps: boolean;
     basePxPerDay?: number;
+    focusFoldTimestampsMs?: number[];
   },
 ): MaceLayout {
   const idSet = new Set(rawNodes.map((n) => n.id));
@@ -127,6 +305,7 @@ export function buildMaceLayout(
     foldGaps: opts.foldGaps,
     direction: opts.direction,
     basePxPerDay: opts.basePxPerDay ?? 36,
+    focusTimestampsMs: opts.focusFoldTimestampsMs,
   });
 
   // 2. Build forest (cycle-safe parent -> children)
@@ -163,14 +342,30 @@ export function buildMaceLayout(
     if (p) childrenOf.get(p)!.push(n.id);
   }
 
-  // Filter edges to live endpoints & index by node
-  const edges = rawEdges.filter((e) => idSet.has(e.source_id) && idSet.has(e.target_id) && e.source_id !== e.target_id);
+  // Filter edges to live endpoints & build weighted neighbor map (edges + parent/child)
+  const edges = rawEdges.filter(
+    (e) => idSet.has(e.source_id) && idSet.has(e.target_id) && e.source_id !== e.target_id,
+  );
   const edgesByNode = new Map<string, Edge[]>();
+  const weightedNeighbors = new Map<string, { otherId: string; weight: number }[]>();
+
+  const addLink = (a: string, b: string, weight: number) => {
+    if (!weightedNeighbors.has(a)) weightedNeighbors.set(a, []);
+    if (!weightedNeighbors.has(b)) weightedNeighbors.set(b, []);
+    weightedNeighbors.get(a)!.push({ otherId: b, weight });
+    weightedNeighbors.get(b)!.push({ otherId: a, weight });
+  };
+
   for (const e of edges) {
     if (!edgesByNode.has(e.source_id)) edgesByNode.set(e.source_id, []);
     if (!edgesByNode.has(e.target_id)) edgesByNode.set(e.target_id, []);
     edgesByNode.get(e.source_id)!.push(e);
     edgesByNode.get(e.target_id)!.push(e);
+    addLink(e.source_id, e.target_id, edgeWeight(e.predicate));
+  }
+  for (const n of rawNodes) {
+    const p = parentOf.get(n.id);
+    if (p) addLink(p, n.id, PARENT_WEIGHT);
   }
 
   // 3. Compute subtree sizes, depths, rootIds
@@ -201,35 +396,56 @@ export function buildMaceLayout(
     }
   }
 
-  // 4. Group roots by Country (project_id) & order Countries so major/connected ones sit centrally
+  // 4. Build weighted cross-project affinity & order Countries to minimize edge length
   const rootsByProject = new Map<string, string[]>();
+  const nodesByProject = new Map<string, TaskNode[]>();
   const projectCounts = new Map<string, number>();
+  const projectAffinity = new Map<string, Map<string, number>>();
+
+  const addProjAff = (pa: string, pb: string, w: number) => {
+    if (pa === pb) return;
+    if (!projectAffinity.has(pa)) projectAffinity.set(pa, new Map());
+    if (!projectAffinity.has(pb)) projectAffinity.set(pb, new Map());
+    projectAffinity.get(pa)!.set(pb, (projectAffinity.get(pa)!.get(pb) ?? 0) + w);
+    projectAffinity.get(pb)!.set(pa, (projectAffinity.get(pb)!.get(pa) ?? 0) + w);
+  };
+
   for (const n of rawNodes) {
     const proj = normProject(n.project_id);
     projectCounts.set(proj, (projectCounts.get(proj) ?? 0) + 1);
+    if (!nodesByProject.has(proj)) nodesByProject.set(proj, []);
+    nodesByProject.get(proj)!.push(n);
+    const p = parentOf.get(n.id);
+    if (p) {
+      const pp = normProject(nodeById.get(p)?.project_id);
+      addProjAff(proj, pp, PARENT_WEIGHT);
+    }
+  }
+  for (const e of edges) {
+    const pa = normProject(nodeById.get(e.source_id)?.project_id);
+    const pb = normProject(nodeById.get(e.target_id)?.project_id);
+    addProjAff(pa, pb, edgeWeight(e.predicate));
   }
   for (const rid of roots) {
     const proj = normProject(nodeById.get(rid)!.project_id);
     if (!rootsByProject.has(proj)) rootsByProject.set(proj, []);
     rootsByProject.get(proj)!.push(rid);
   }
+  // Ensure projects whose tasks are all children of another project still get a CountryRegion
+  for (const proj of nodesByProject.keys()) {
+    if (!rootsByProject.has(proj)) rootsByProject.set(proj, []);
+  }
 
-  // Place largest projects toward the center (balanced Sugiyama-like canopy symmetry)
-  const sortedProjs = [...rootsByProject.keys()].sort(
-    (a, b) => (projectCounts.get(b) ?? 0) - (projectCounts.get(a) ?? 0) || a.localeCompare(b),
+  const orderedProjs = orderProjectsByAffinity(
+    [...rootsByProject.keys()],
+    projectCounts,
+    projectAffinity,
   );
-  const balancedProjs: string[] = [];
-  sortedProjs.forEach((p, idx) => {
-    if (idx % 2 === 0) balancedProjs.push(p);
-    else balancedProjs.unshift(p);
-  });
-
-  // Assign preliminary project rank for cross-project edge barycenter hints
   const projRank = new Map<string, number>();
-  balancedProjs.forEach((p, i) => projRank.set(p, i));
+  orderedProjs.forEach((p, i) => projRank.set(p, i));
 
-  // 5. Tidy sibling width calculation per tree node (capped so mega-trees stay graceful MACE fans)
-  const LEAF_STEP = 26;
+  // 5. Tidy sibling width calculation per tree node
+  const LEAF_STEP = 28;
   const widthMap = new Map<string, number>();
   const calcWidth = (id: string): number => {
     const kids = childrenOf.get(id) ?? [];
@@ -239,50 +455,74 @@ export function buildMaceLayout(
     }
     let total = 0;
     for (const c of kids) total += calcWidth(c);
-    // Gentle logarithmic compression for very wide fans (> 6 leaves) like MACE bundles
-    const capped = total > LEAF_STEP * 6 ? LEAF_STEP * (6 + Math.log2(total / (LEAF_STEP * 6)) * 2.6) : total;
-    widthMap.set(id, Math.max(LEAF_STEP * 1.35, capped));
+    const capped =
+      total > LEAF_STEP * 6
+        ? LEAF_STEP * (6 + Math.log2(total / (LEAF_STEP * 6)) * 2.6)
+        : total;
+    widthMap.set(id, Math.max(LEAF_STEP * 1.4, capped));
     return widthMap.get(id)!;
   };
   for (const rid of roots) calcWidth(rid);
 
-  // 6. Assign world X per Country, then per Root tree (Sugiyama barycenter sibling ordering), then standalone tasks
+  // 6. Pass 1: Initial X assignment per Country (epics + siblings + initial standalones)
   const xMap = new Map<string, number>();
-  const COUNTRY_GAP = 96;
-  const EPIC_GAP = 22;
+  const COUNTRY_GAP = 104;
+  const EPIC_GAP = 24;
   let xCursor = 100;
 
   const countryRegions: CountryRegion[] = [];
   const countryByProject = new Map<string, CountryRegion>();
+  const singlesByProject = new Map<string, string[]>();
 
-  const edgeBarycenterRank = (id: string, fallbackRank: number): number => {
-    const incident = edgesByNode.get(id);
-    if (!incident || incident.length === 0) return fallbackRank;
+  const weightedProjRank = (id: string, fallbackRank: number): number => {
+    const links = weightedNeighbors.get(id);
+    if (!links || links.length === 0) return fallbackRank;
     let sum = 0;
-    let cnt = 0;
-    for (const e of incident) {
-      const other = e.source_id === id ? e.target_id : e.source_id;
-      const op = normProject(nodeById.get(other)?.project_id);
+    let wSum = 0;
+    for (const { otherId, weight } of links) {
+      const op = normProject(nodeById.get(otherId)?.project_id);
       const r = projRank.get(op);
       if (r !== undefined) {
-        sum += r;
-        cnt++;
+        sum += r * weight;
+        wSum += weight;
       }
     }
-    return cnt > 0 ? sum / cnt : fallbackRank;
+    return wSum > 0 ? sum / wSum : fallbackRank;
   };
 
-  // Recursive sibling X assignment: children fan symmetrically around parent X,
-  // ordered by Sugiyama edge barycenter then creation time.
-  const placeSubtreeX = (id: string, centerX: number, availWidth: number, myProjRank: number) => {
+  // Weighted subtree barycenter using either project rank (Pass 1) or actual X (Pass 2)
+  const placeSubtreeX = (
+    id: string,
+    centerX: number,
+    availWidth: number,
+    myProjRank: number,
+    useLiveX: boolean,
+  ) => {
     xMap.set(id, centerX);
     const kids = (childrenOf.get(id) ?? []).slice();
     if (kids.length === 0) return;
 
+    const scoreKid = (kid: string): number => {
+      if (!useLiveX) return weightedProjRank(kid, myProjRank);
+      const links = weightedNeighbors.get(kid);
+      if (!links || links.length === 0) return centerX;
+      let sum = 0;
+      let wSum = 0;
+      for (const { otherId, weight } of links) {
+        if (otherId === id) continue;
+        const ox = xMap.get(otherId);
+        if (ox !== undefined) {
+          sum += ox * weight;
+          wSum += weight;
+        }
+      }
+      return wSum > 0 ? sum / wSum : centerX;
+    };
+
     kids.sort((a, b) => {
-      const ba = edgeBarycenterRank(a, myProjRank);
-      const bb = edgeBarycenterRank(b, myProjRank);
-      if (Math.abs(ba - bb) > 0.05) return ba - bb;
+      const sa = scoreKid(a);
+      const sb = scoreKid(b);
+      if (Math.abs(sa - sb) > (useLiveX ? 8 : 0.05)) return sa - sb;
       return (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0) || a.localeCompare(b);
     });
 
@@ -293,42 +533,67 @@ export function buildMaceLayout(
     let left = centerX - span / 2;
     for (const k of kids) {
       const kw = (widthMap.get(k) ?? LEAF_STEP) * scale;
-      placeSubtreeX(k, left + kw / 2, kw * 0.92, myProjRank);
+      placeSubtreeX(k, left + kw / 2, kw * 0.92, myProjRank, useLiveX);
       left += kw;
     }
   };
 
   const PHI = 0.618033988749895;
 
-  for (const proj of balancedProjs) {
+  for (const proj of orderedProjs) {
     const pRoots = rootsByProject.get(proj) ?? [];
+    const pNodes = nodesByProject.get(proj) ?? [];
     const myRank = projRank.get(proj) ?? 0;
 
-    // Separate branching epics (subtreeSize >= 2) from standalone tasks
+    // Determine true Project Origin Root: explicit Recon 0 if found, else earliest task of project
+    let originTaskId: string | null = null;
+    let originMs = Infinity;
+    let latestMs = -Infinity;
+    let recon0Id: string | null = null;
+    let recon0Ms = Infinity;
+
+    for (const n of pNodes) {
+      const t = parsedMs.get(n.id) ?? fallbackMs;
+      if (t < originMs) {
+        originMs = t;
+        originTaskId = n.id;
+      }
+      if (t > latestMs) latestMs = t;
+      if (RECON0_RE.test(n.title) && t < recon0Ms) {
+        recon0Ms = t;
+        recon0Id = n.id;
+      }
+    }
+    if (recon0Id) {
+      originTaskId = recon0Id;
+      originMs = recon0Ms;
+    }
+    if (!Number.isFinite(originMs)) originMs = fallbackMs;
+    if (!Number.isFinite(latestMs)) latestMs = originMs;
+
     const epics = pRoots
-      .filter((rid) => (subtreeSize.get(rid) ?? 1) >= 2)
+      .filter((rid) => (childrenOf.get(rid)?.length ?? 0) > 0)
       .sort((a, b) => {
-        const ba = edgeBarycenterRank(a, myRank);
-        const bb = edgeBarycenterRank(b, myRank);
-        if (Math.abs(ba - bb) > 0.15) return ba - bb;
+        const ba = weightedProjRank(a, myRank);
+        const bb = weightedProjRank(b, myRank);
+        if (Math.abs(ba - bb) > 0.1) return ba - bb;
         return (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0);
       });
     const singles = pRoots
-      .filter((rid) => (subtreeSize.get(rid) ?? 1) === 1)
+      .filter((rid) => (childrenOf.get(rid)?.length ?? 0) === 0)
       .sort((a, b) => (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0));
+    singlesByProject.set(proj, singles);
 
     const countryStartX = xCursor;
     let innerX = countryStartX;
 
-    // Place branching epic trees side-by-side along X
     for (const rid of epics) {
-      const w = Math.max(72, widthMap.get(rid) ?? 72);
-      placeSubtreeX(rid, innerX + w / 2, w, myRank);
+      const w = Math.max(76, widthMap.get(rid) ?? 76);
+      placeSubtreeX(rid, innerX + w / 2, w, myRank, false);
       innerX += w + EPIC_GAP;
     }
 
-    // Ensure standalone-only or dense countries have generous organic horizontal breathing room
-    const minCountryWidth = Math.max(150, Math.min(360, Math.sqrt(singles.length) * 44));
+    const minCountryWidth = Math.max(156, Math.min(360, Math.sqrt(singles.length) * 44));
     if (innerX - countryStartX < minCountryWidth) {
       innerX = countryStartX + minCountryWidth;
     }
@@ -336,15 +601,11 @@ export function buildMaceLayout(
     const countryWidth = innerX - countryStartX;
     const countryCenterX = countryStartX + countryWidth / 2;
 
-    // Distribute standalone tasks organically across the Country's X span using golden-ratio
-    // quasi-random spreading so same-hour bursts fan cleanly horizontally without colliding!
-    const padX = Math.min(36, countryWidth * 0.12);
+    const padX = Math.min(34, countryWidth * 0.12);
     const usableW = Math.max(40, countryWidth - padX * 2);
     singles.forEach((sid, idx) => {
-      // Quasi-random low-discrepancy position in [0, 1]
       const frac = (idx * PHI + 0.23) % 1;
-      // Pull slightly toward center for a natural botanical canopy bell distribution
-      const bell = 0.5 + (frac - 0.5) * 0.92;
+      const bell = 0.5 + (frac - 0.5) * 0.9;
       xMap.set(sid, countryStartX + padX + bell * usableW);
     });
 
@@ -355,7 +616,11 @@ export function buildMaceLayout(
       cx: countryCenterX,
       yMin: Infinity,
       yMax: -Infinity,
-      trunkBaseY: opts.direction === "up" ? timeScale.worldHeight + 48 : -48,
+      originTaskId,
+      originMs,
+      originY: timeScale.timeToY(originMs),
+      latestMs,
+      latestY: timeScale.timeToY(latestMs),
       count: 0,
       doneCount: 0,
       activeCount: 0,
@@ -368,7 +633,117 @@ export function buildMaceLayout(
     xCursor = innerX + COUNTRY_GAP;
   }
 
-  // 7. Assemble LayoutNode records & compute bounds
+  // 7. Pass 2: Weighted Sugiyama-X refinement using live world X of neighbors!
+  //    a) Re-order epics inside each Country by actual weighted neighbor X
+  //    b) Pull edge-linked standalone tasks toward weighted barycenter of their neighbors
+  //    c) Gently relax same-time horizontal overlaps among standalones
+  const collectSubtreeIds = (rootId: string): string[] => {
+    const out: string[] = [];
+    const stack = [rootId];
+    while (stack.length) {
+      const id = stack.pop()!;
+      out.push(id);
+      for (const c of childrenOf.get(id) ?? []) stack.push(c);
+    }
+    return out;
+  };
+
+  for (const reg of countryRegions) {
+    const myRank = projRank.get(reg.project) ?? 0;
+    if (reg.epicIds.length > 1) {
+      const epicScore = new Map<string, number>();
+      for (const eid of reg.epicIds) {
+        const members = new Set(collectSubtreeIds(eid));
+        let sum = 0;
+        let wSum = 0;
+        for (const mid of members) {
+          for (const { otherId, weight } of weightedNeighbors.get(mid) ?? []) {
+            if (members.has(otherId)) continue;
+            const ox = xMap.get(otherId);
+            if (ox !== undefined) {
+              sum += ox * weight;
+              wSum += weight;
+            }
+          }
+        }
+        epicScore.set(eid, wSum > 0 ? sum / wSum : (xMap.get(eid) ?? reg.cx));
+      }
+      reg.epicIds.sort((a, b) => {
+        const sa = epicScore.get(a) ?? reg.cx;
+        const sb = epicScore.get(b) ?? reg.cx;
+        if (Math.abs(sa - sb) > 10) return sa - sb;
+        return (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0);
+      });
+      let innerX = reg.x0;
+      for (const eid of reg.epicIds) {
+        const w = Math.max(76, widthMap.get(eid) ?? 76);
+        placeSubtreeX(eid, innerX + w / 2, w, myRank, true);
+        innerX += w + EPIC_GAP;
+      }
+    } else if (reg.epicIds.length === 1) {
+      const eid = reg.epicIds[0];
+      const w = Math.max(76, widthMap.get(eid) ?? 76);
+      placeSubtreeX(eid, xMap.get(eid) ?? reg.cx, w, myRank, true);
+    }
+  }
+
+  // Pull edge-linked standalones toward their weighted neighbor X (2 relaxation sweeps)
+  for (let sweep = 0; sweep < 2; sweep++) {
+    for (const reg of countryRegions) {
+      const singles = singlesByProject.get(reg.project) ?? [];
+      const pad = Math.min(24, (reg.x1 - reg.x0) * 0.1);
+      const loX = reg.x0 + pad;
+      const hiX = Math.max(loX + 20, reg.x1 - pad);
+      for (const sid of singles) {
+        const links = weightedNeighbors.get(sid);
+        if (!links || links.length === 0) continue;
+        let sum = 0;
+        let wSum = 0;
+        for (const { otherId, weight } of links) {
+          const ox = xMap.get(otherId);
+          if (ox !== undefined) {
+            sum += ox * weight;
+            wSum += weight;
+          }
+        }
+        if (wSum > 0) {
+          const targetX = Math.max(loX, Math.min(hiX, sum / wSum));
+          const curX = xMap.get(sid) ?? reg.cx;
+          xMap.set(sid, curX + (targetX - curX) * 0.82);
+        }
+      }
+    }
+  }
+
+  // Gentle horizontal collision relaxation for standalones at nearly identical timestamps
+  for (const reg of countryRegions) {
+    const singles = singlesByProject.get(reg.project) ?? [];
+    if (singles.length < 2) continue;
+    const loX = reg.x0 + 14;
+    const hiX = Math.max(loX + 20, reg.x1 - 14);
+    const items = singles.map((id) => ({
+      id,
+      y: timeScale.timeToY(parsedMs.get(id) ?? fallbackMs),
+    }));
+    items.sort((a, b) => a.y - b.y);
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i];
+      for (let j = i + 1; j < items.length && items[j].y - a.y < 16; j++) {
+        const b = items[j];
+        const xa = xMap.get(a.id) ?? reg.cx;
+        const xb = xMap.get(b.id) ?? reg.cx;
+        const dx = xb - xa;
+        if (Math.abs(dx) < 16) {
+          const push = (16 - Math.abs(dx)) * 0.52;
+          const dir = dx >= 0 ? 1 : -1;
+          xMap.set(a.id, Math.max(loX, Math.min(hiX, xa - dir * push)));
+          xMap.set(b.id, Math.max(loX, Math.min(hiX, xb + dir * push)));
+        }
+      }
+    }
+  }
+
+  // 8. Assemble LayoutNode records & compute bounds
   const layoutNodes: LayoutNode[] = [];
   const byId = new Map<string, LayoutNode>();
   let minX = Infinity;
@@ -383,30 +758,32 @@ export function buildMaceLayout(
     const y = timeScale.timeToY(createdMs);
     const endY = endMs !== null ? timeScale.timeToY(endMs) : null;
     const x = xMap.get(n.id) ?? 0;
+    const kids = childrenOf.get(n.id) ?? [];
+    const directChildrenCount = kids.length;
     const size = subtreeSize.get(n.id) ?? 1;
     const proj = normProject(n.project_id);
-    const isHub = size >= 2;
+    const isHub = directChildrenCount > 0;
     const isMajor =
+      directChildrenCount >= 3 ||
       size >= 5 ||
       Boolean(n.has_pin) ||
-      n.priority === 1 ||
+      n.priority <= 1 ||
       ACTIVE_STATUSES.has(n.status) ||
       ALERT_STATUSES.has(n.status);
 
-    const ringRadius = isHub
-      ? Math.min(44, 7 + Math.sqrt(size) * 4.2)
-      : n.has_pin
-        ? 9
-        : n.priority === 1
-          ? 6.5
-          : 3.6;
+    // Node ring radius strictly reflects direct children count
+    const ringRadius =
+      directChildrenCount > 0
+        ? Math.min(38, 6.5 + Math.sqrt(directChildrenCount) * 5.2)
+        : 0;
 
     const ln: LayoutNode = {
       id: n.id,
       node: n,
       project: proj,
       parentId: parentOf.get(n.id) ?? null,
-      childrenIds: childrenOf.get(n.id) ?? [],
+      childrenIds: kids,
+      directChildrenCount,
       depth: depthMap.get(n.id) ?? 0,
       subtreeSize: size,
       createdMs,
@@ -460,7 +837,7 @@ export function buildMaceLayout(
 }
 
 /**
- * Compute full lineage (ancestors + descendants + named task_edges) for X-ray focus.
+ * Compute full lineage (ancestors + descendants + named task_edges) for X-ray focus on a single node.
  */
 export function computeLineage(layout: MaceLayout, focusId: string): LineageHighlight {
   const ancestors = new Set<string>();
@@ -495,5 +872,51 @@ export function computeLineage(layout: MaceLayout, focusId: string): LineageHigh
     allHighlighted.add(other);
   }
 
-  return { focusId, ancestors, descendants, edgeNeighbors, relatedEdges, allHighlighted };
+  return {
+    focusId,
+    focusIds: new Set([focusId]),
+    selectedEdge: null,
+    ancestors,
+    descendants,
+    edgeNeighbors,
+    relatedEdges,
+    allHighlighted,
+  };
+}
+
+/**
+ * Compute combined lineage when the operator clicks directly on a parent-child branch or task_edge.
+ */
+export function computeEdgeLineage(layout: MaceLayout, sel: SelectedEdge): LineageHighlight {
+  const aId = sel.kind === "parent" ? sel.parentId : sel.edge.source_id;
+  const bId = sel.kind === "parent" ? sel.childId : sel.edge.target_id;
+  const la = computeLineage(layout, aId);
+  const lb = computeLineage(layout, bId);
+
+  const ancestors = new Set<string>([...la.ancestors, ...lb.ancestors]);
+  const descendants = new Set<string>([...la.descendants, ...lb.descendants]);
+  const edgeNeighbors = new Set<string>([...la.edgeNeighbors, ...lb.edgeNeighbors]);
+  const allHighlighted = new Set<string>([...la.allHighlighted, ...lb.allHighlighted, aId, bId]);
+
+  const edgeKey = (e: Edge) => `${e.source_id}|${e.target_id}|${e.predicate}`;
+  const seen = new Set<string>();
+  const relatedEdges: Edge[] = [];
+  for (const e of [...la.relatedEdges, ...lb.relatedEdges, ...(sel.kind === "edge" ? [sel.edge] : [])]) {
+    const k = edgeKey(e);
+    if (!seen.has(k)) {
+      seen.add(k);
+      relatedEdges.push(e);
+    }
+  }
+
+  return {
+    focusId: aId,
+    focusIds: new Set([aId, bId]),
+    selectedEdge: sel,
+    ancestors,
+    descendants,
+    edgeNeighbors,
+    relatedEdges,
+    allHighlighted,
+  };
 }

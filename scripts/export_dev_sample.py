@@ -94,6 +94,8 @@ def export_board(db_path: Path, out_path: Path, days: int) -> dict[str, int]:
         proj = (r.get("project_id") or "").strip() or "(none)"
         project_counts[proj] += 1
         status_counts[r.get("status") or "unknown"] += 1
+        desc_raw = (r.get("description") or "").strip()
+        preview = " ".join(desc_raw.split())[:150] if desc_raw else ""
         nodes.append(
             {
                 "id": r["id"],
@@ -115,6 +117,7 @@ def export_board(db_path: Path, out_path: Path, days: int) -> dict[str, int]:
                 "result_class": ex.get("result_class") or None,
                 "tags": ex.get("tags") if isinstance(ex.get("tags"), list) else [],
                 "has_pin": tid in pinned_ids,
+                "preview": preview,
             }
         )
 

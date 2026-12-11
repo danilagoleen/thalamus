@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { MaceLayout } from "../engine/maceLayout";
 import { formatShortDate } from "../engine/time";
-import { colorOf, glyphOf } from "../status";
+import { colorOf, glyphOf, priorityMeta } from "../status";
 
 type Props = {
   layout: MaceLayout;
@@ -12,7 +12,7 @@ type Props = {
   onJumpOnMap: (id: string) => void;
 };
 
-type SortKey = "createdMs" | "priority" | "status" | "project" | "subtreeSize";
+type SortKey = "createdMs" | "priority" | "status" | "project" | "role" | "children" | "pin";
 
 export default function TableView({
   layout,
@@ -54,8 +54,12 @@ export default function TableView({
           return a.node.status.localeCompare(b.node.status) * dir;
         case "project":
           return a.project.localeCompare(b.project) * dir;
-        case "subtreeSize":
-          return (a.subtreeSize - b.subtreeSize) * dir;
+        case "role":
+          return (a.node.assigned_to ?? "zzz").localeCompare(b.node.assigned_to ?? "zzz") * dir;
+        case "children":
+          return (a.directChildrenCount - b.directChildrenCount) * dir;
+        case "pin":
+          return ((a.node.has_pin ? 1 : 0) - (b.node.has_pin ? 1 : 0)) * dir;
       }
     });
     return list.slice(0, 500);
@@ -65,7 +69,7 @@ export default function TableView({
     if (sortKey === k) setAsc((v) => !v);
     else {
       setSortKey(k);
-      setAsc(k === "priority");
+      setAsc(k === "priority" || k === "role");
     }
   };
 
@@ -74,45 +78,51 @@ export default function TableView({
       <table className="board-table">
         <thead>
           <tr>
-            <th onClick={() => toggleSort("status")}>Статус</th>
+            <th onClick={() => toggleSort("status")}>Status</th>
             <th onClick={() => toggleSort("priority")}>P</th>
-            <th onClick={() => toggleSort("project")}>Проект</th>
-            <th>Задача (двойной клик — окно)</th>
-            <th>Агент</th>
-            <th onClick={() => toggleSort("subtreeSize")}>Ветка</th>
-            <th onClick={() => toggleSort("createdMs")}>Создана</th>
+            <th onClick={() => toggleSort("pin")}>Pin</th>
+            <th onClick={() => toggleSort("project")}>Project</th>
+            <th>Task (double-click to open)</th>
+            <th onClick={() => toggleSort("role")}>Role</th>
+            <th onClick={() => toggleSort("children")}>Children</th>
+            <th onClick={() => toggleSort("createdMs")}>Created</th>
             <th />
           </tr>
         </thead>
         <tbody>
-          {rows.map((ln) => (
-            <tr key={ln.id} onDoubleClick={() => onOpenWindow(ln.id)}>
-              <td className="mono-sm" style={{ color: colorOf(ln.node.status) }}>
-                {glyphOf(ln.node.status)} {ln.node.status}
-              </td>
-              <td className="mono-sm muted">P{ln.node.priority}</td>
-              <td className="mono-sm">{ln.project}</td>
-              <td className="tbl-title" title={ln.node.title}>
-                {ln.node.has_pin && <span className="muted">◈ </span>}
-                {ln.node.title}
-              </td>
-              <td className="mono-sm muted">{ln.node.assigned_to || "—"}</td>
-              <td className="mono-sm muted">
-                {ln.subtreeSize > 1 ? `↳${ln.subtreeSize - 1}` : "·"}
-                {ln.edgeCount > 0 ? ` ⇄${ln.edgeCount}` : ""}
-              </td>
-              <td className="mono-sm muted">{formatShortDate(ln.createdMs)}</td>
-              <td>
-                <button
-                  className="tbl-go"
-                  onClick={() => onJumpOnMap(ln.id)}
-                  title="Показать на карте"
-                >
-                  ◎
-                </button>
-              </td>
-            </tr>
-          ))}
+          {rows.map((ln) => {
+            const pm = priorityMeta(ln.node.priority);
+            return (
+              <tr key={ln.id} onDoubleClick={() => onOpenWindow(ln.id)}>
+                <td className="mono-sm" style={{ color: colorOf(ln.node.status) }}>
+                  {glyphOf(ln.node.status)} {ln.node.status}
+                </td>
+                <td className="mono-sm" style={{ color: pm.text }}>
+                  {pm.mark ? `${pm.mark}` : ""}P{ln.node.priority}
+                </td>
+                <td className="mono-sm muted">{ln.node.has_pin ? "◈" : ""}</td>
+                <td className="mono-sm">{ln.project}</td>
+                <td className="tbl-title" title={ln.node.title}>
+                  {ln.node.title}
+                </td>
+                <td className="mono-sm muted">{ln.node.assigned_to || "—"}</td>
+                <td className="mono-sm muted">
+                  {ln.directChildrenCount > 0 ? `↳${ln.directChildrenCount}` : "·"}
+                  {ln.edgeCount > 0 ? ` ⇄${ln.edgeCount}` : ""}
+                </td>
+                <td className="mono-sm muted">{formatShortDate(ln.createdMs)}</td>
+                <td>
+                  <button
+                    className="tbl-go"
+                    onClick={() => onJumpOnMap(ln.id)}
+                    title="Locate on map"
+                  >
+                    ◎
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

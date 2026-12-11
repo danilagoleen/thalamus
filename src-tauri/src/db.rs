@@ -154,7 +154,7 @@ pub fn tree(board: &Board) -> Result<Value, String> {
             format!("NULL AS {name}")
         }
     };
-    let select_cols = [
+    let mut select_parts: Vec<String> = [
         "id",
         "title",
         "status",
@@ -174,8 +174,13 @@ pub fn tree(board: &Board) -> Result<Value, String> {
     ]
     .iter()
     .map(|c| col_or_null(c))
-    .collect::<Vec<_>>()
-    .join(", ");
+    .collect();
+    if cols.contains("description") {
+        select_parts.push("substr(COALESCE(description, ''), 1, 160) AS preview".to_string());
+    } else {
+        select_parts.push("NULL AS preview".to_string());
+    }
+    let select_cols = select_parts.join(", ");
 
     let pinned_ids: HashSet<String> = query_maps(
         &board.conn,
@@ -347,17 +352,16 @@ pub fn search(board: &Board, query: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static FIXTURE_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn fixture() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("thalamus-beta-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!(
-            "t-{}.db",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let seq = FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("t-{seq}.db"));
+        let _ = fs::remove_file(&path);
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, description TEXT,
@@ -409,6 +413,7 @@ mod tests {
         assert_eq!(root["has_pin"], true);
         assert_eq!(root["assigned_to"], "Zeta");
         assert_eq!(root["result_class"], "commit");
+        assert_eq!(root["preview"], "d");
         let child = nodes.iter().find(|n| n["id"] == "b").unwrap();
         assert_eq!(child["parent_id"], "a");
         assert_eq!(child["closed_at"], "2026-01-02T15:00:00Z");

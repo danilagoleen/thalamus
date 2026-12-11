@@ -18,6 +18,7 @@ export type TaskNode = {
   result_class?: string | null;
   tags?: string[];
   has_pin?: boolean;
+  preview?: string | null;
 };
 
 export type Edge = {
