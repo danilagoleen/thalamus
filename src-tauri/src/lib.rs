@@ -41,6 +41,16 @@ fn get_task(id: String, state: State<'_, BoardState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn get_pins(state: State<'_, BoardState>) -> Result<Value, String> {
+    with_board(&state, db::pins)
+}
+
+#[tauri::command]
+fn get_notifications(limit: Option<i64>, state: State<'_, BoardState>) -> Result<Value, String> {
+    with_board(&state, |board| db::notifications(board, limit.unwrap_or(60)))
+}
+
+#[tauri::command]
 fn search(query: String, state: State<'_, BoardState>) -> Result<Value, String> {
     with_board(&state, |board| db::search(board, &query))
 }
@@ -54,6 +64,8 @@ pub fn run() {
             open_demo_board,
             get_tree,
             get_task,
+            get_pins,
+            get_notifications,
             search
         ])
         .run(tauri::generate_context!())

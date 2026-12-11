@@ -4,13 +4,30 @@ export type TaskNode = {
   status: string;
   priority: number;
   project_id: string;
+  assigned_to?: string | null;
+  created_by?: string | null;
+  domain?: string | null;
+  phase_type?: string | null;
   created_at: string;
+  started_at?: string | null;
   updated_at: string;
   completed_at: string;
+  closed_at?: string | null;
+  commit_hash?: string | null;
   parent_id: string | null;
+  result_class?: string | null;
+  tags?: string[];
+  has_pin?: boolean;
 };
 
-export type Edge = { source_id: string; target_id: string; predicate: string };
+export type Edge = {
+  source_id: string;
+  target_id: string;
+  predicate: string;
+  created_by?: string | null;
+  note?: string | null;
+  created_at?: string | null;
+};
 
 export type ProjectCount = { project_id: string; count: number };
 
@@ -21,9 +38,32 @@ export type BoardInfo = {
   statuses: Record<string, number>;
   pins: number;
   notifications: number;
+  unread_notifications?: number;
+  edges?: number;
 };
 
 export type TreeAnswer = { nodes: TaskNode[]; edges: Edge[] };
+
+export type PinRecord = {
+  pin_id: string;
+  role_id: string;
+  task_id: string;
+  context_summary?: string | null;
+  files_modified?: string | null;
+  next_steps?: string | null;
+  pinned_at?: string | null;
+};
+
+export type NotificationRecord = {
+  id: string;
+  target_role?: string | null;
+  source_role?: string | null;
+  task_id?: string | null;
+  message?: string | null;
+  ntype?: string | null;
+  created_at?: string | null;
+  read_at?: string | null;
+};
 
 export type TaskDetail = {
   task: Record<string, unknown>;
@@ -40,5 +80,6 @@ export type SearchHit = {
   status: string;
   priority: number;
   project_id: string;
+  assigned_to?: string | null;
   created_at: string;
 };

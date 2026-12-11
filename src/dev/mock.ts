@@ -1,26 +1,69 @@
-import payload from "./mock-board.json";
-import type { BoardInfo, SearchHit, TaskDetail, TreeAnswer } from "../types";
+import demoPayload from "./mock-board.json";
+import type {
+  BoardInfo,
+  NotificationRecord,
+  PinRecord,
+  SearchHit,
+  TaskDetail,
+  TreeAnswer,
+} from "../types";
 
-const data = payload as unknown as {
+type MockDataset = {
   info: BoardInfo;
   tree: TreeAnswer;
+  pins?: PinRecord[];
+  notifications?: NotificationRecord[];
   details: Record<string, TaskDetail>;
 };
 
-/** Same surface as api.ts, backed by the exported demo board. */
+let cached: MockDataset | null = null;
+
+async function getData(): Promise<MockDataset> {
+  if (cached) return cached;
+  // In Vite dev mode, fetch the gitignored local real-board snapshot served
+  // directly by Vite middleware (zero JS AST overhead, never bundled into dist/).
+  if (import.meta.env.DEV && typeof fetch === "function") {
+    try {
+      const res = await fetch("/__dev_real_board.json");
+      if (res.ok) {
+        const json = (await res.json()) as MockDataset;
+        if (json?.tree?.nodes) {
+          cached = json;
+          return cached;
+        }
+      }
+    } catch {
+      // Fallback to demo board below
+    }
+  }
+  cached = demoPayload as unknown as MockDataset;
+  return cached;
+}
+
+/** Same surface as api.ts, backed by real-board.json in dev or mock-board.json otherwise. */
 export const mockApi = {
-  openBoard: async (_path: string): Promise<BoardInfo> => data.info,
-  openDemoBoard: async (): Promise<BoardInfo> => data.info,
-  getTree: async (): Promise<TreeAnswer> => data.tree,
+  openBoard: async (_path: string): Promise<BoardInfo> => (await getData()).info,
+  openDemoBoard: async (): Promise<BoardInfo> => (await getData()).info,
+  getTree: async (): Promise<TreeAnswer> => (await getData()).tree,
+  getPins: async (): Promise<PinRecord[]> => (await getData()).pins ?? [],
+  getNotifications: async (limit = 60): Promise<NotificationRecord[]> =>
+    ((await getData()).notifications ?? []).slice(0, limit),
   getTask: async (id: string): Promise<TaskDetail> => {
-    const detail = data.details[id];
+    const detail = (await getData()).details[id];
     if (!detail) throw new Error(`task not found: ${id}`);
     return detail;
   },
   search: async (query: string): Promise<SearchHit[]> => {
+    const data = await getData();
     const q = query.toLowerCase();
     return data.tree.nodes
-      .filter((n) => n.title.toLowerCase().includes(q) || n.id.toLowerCase().includes(q))
+      .filter(
+        (n) =>
+          n.title.toLowerCase().includes(q) ||
+          n.id.toLowerCase().includes(q) ||
+          (n.assigned_to ?? "").toLowerCase().includes(q) ||
+          (n.project_id ?? "").toLowerCase().includes(q),
+      )
       .slice(0, 200)
       .map((n) => ({
         id: n.id,
@@ -28,6 +71,7 @@ export const mockApi = {
         status: n.status,
         priority: n.priority,
         project_id: n.project_id,
+        assigned_to: n.assigned_to ?? null,
         created_at: n.created_at,
       }));
   },

@@ -6,6 +6,7 @@
 
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -23,14 +24,20 @@ pub fn open(path: &str) -> Result<Board, String> {
         return Err(format!("file not found: {path}"));
     }
     match Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Ok(conn) => Ok(Board { path: path.to_string(), conn }),
+        Ok(conn) => Ok(Board {
+            path: path.to_string(),
+            conn,
+        }),
         Err(first) => {
             let snapshot = snapshot(p)?;
             // The snapshot is our own copy: opening it read-write lets SQLite
             // recover the WAL without ever touching the original.
             let conn = Connection::open(&snapshot)
                 .map_err(|e| format!("cannot open {path} ({first}) nor its snapshot: {e}"))?;
-            Ok(Board { path: path.to_string(), conn })
+            Ok(Board {
+                path: path.to_string(),
+                conn,
+            })
         }
     }
 }
@@ -95,6 +102,15 @@ fn query_maps(
     Ok(out)
 }
 
+fn table_columns(conn: &Connection, table: &str) -> HashSet<String> {
+    let sql = format!("PRAGMA table_info({table})");
+    query_maps(conn, &sql, &[])
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|m| m.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .collect()
+}
+
 pub fn info(board: &Board) -> Result<Value, String> {
     let tasks: i64 = board
         .conn
@@ -102,7 +118,8 @@ pub fn info(board: &Board) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let projects = query_maps(
         &board.conn,
-        "SELECT project_id, COUNT(*) AS count FROM tasks GROUP BY project_id ORDER BY count DESC",
+        "SELECT COALESCE(NULLIF(project_id, ''), '(none)') AS project_id, COUNT(*) AS count \
+         FROM tasks GROUP BY COALESCE(NULLIF(project_id, ''), '(none)') ORDER BY count DESC",
         &[],
     )?;
     let mut statuses = Map::new();
@@ -123,41 +140,140 @@ pub fn info(board: &Board) -> Result<Value, String> {
         "statuses": statuses,
         "pins": scalar("SELECT COUNT(*) FROM task_pins WHERE unpinned_at IS NULL"),
         "notifications": scalar("SELECT COUNT(*) FROM notifications"),
+        "unread_notifications": scalar("SELECT COUNT(*) FROM notifications WHERE read_at IS NULL"),
+        "edges": scalar("SELECT COUNT(*) FROM task_edges"),
     }))
 }
 
 pub fn tree(board: &Board) -> Result<Value, String> {
-    let rows = query_maps(
+    let cols = table_columns(&board.conn, "tasks");
+    let col_or_null = |name: &str| -> String {
+        if cols.contains(name) {
+            name.to_string()
+        } else {
+            format!("NULL AS {name}")
+        }
+    };
+    let select_cols = [
+        "id",
+        "title",
+        "status",
+        "priority",
+        "project_id",
+        "assigned_to",
+        "created_by",
+        "domain",
+        "phase_type",
+        "created_at",
+        "started_at",
+        "updated_at",
+        "completed_at",
+        "closed_at",
+        "commit_hash",
+        "extra",
+    ]
+    .iter()
+    .map(|c| col_or_null(c))
+    .collect::<Vec<_>>()
+    .join(", ");
+
+    let pinned_ids: HashSet<String> = query_maps(
         &board.conn,
-        "SELECT id, title, status, priority, project_id, created_at, updated_at, \
-         completed_at, extra FROM tasks",
+        "SELECT task_id FROM task_pins WHERE unpinned_at IS NULL",
         &[],
-    )?;
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|m| {
+        m.get("task_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    })
+    .collect();
+
+    let sql = format!("SELECT {select_cols} FROM tasks");
+    let rows = query_maps(&board.conn, &sql, &[])?;
     let nodes: Vec<Value> = rows
         .into_iter()
         .map(|mut row| {
-            let parent = row
+            let parsed_extra = row
                 .remove("extra")
-                .and_then(|v| v.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()))
-                .and_then(|v| {
-                    v.get("parent_task_id")
-                        .and_then(|p| p.as_str())
-                        .map(str::to_string)
-                })
-                .filter(|p| !p.is_empty());
+                .and_then(|v| v.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()));
+
+            let parent = parsed_extra
+                .as_ref()
+                .and_then(|v| v.get("parent_task_id").and_then(|p| p.as_str()))
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string);
+
+            let result_class = parsed_extra
+                .as_ref()
+                .and_then(|v| v.get("result_class").and_then(|p| p.as_str()))
+                .map(str::to_string);
+
+            let tags = parsed_extra
+                .as_ref()
+                .and_then(|v| v.get("tags").and_then(|t| t.as_array()).cloned())
+                .unwrap_or_default();
+
+            let id_str = row
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let has_pin = pinned_ids.contains(&id_str);
+
             row.insert(
                 "parent_id".to_string(),
                 parent.map(Value::String).unwrap_or(Value::Null),
             );
+            row.insert(
+                "result_class".to_string(),
+                result_class.map(Value::String).unwrap_or(Value::Null),
+            );
+            row.insert("tags".to_string(), Value::Array(tags));
+            row.insert("has_pin".to_string(), Value::Bool(has_pin));
             Value::Object(row)
         })
         .collect();
-    let edges = query_maps(
-        &board.conn,
-        "SELECT source_id, target_id, predicate FROM task_edges",
-        &[],
-    )?;
+
+    let edge_cols = table_columns(&board.conn, "task_edges");
+    let edge_sql = if edge_cols.contains("note") && edge_cols.contains("created_by") {
+        "SELECT source_id, target_id, predicate, created_by, note, created_at FROM task_edges"
+    } else {
+        "SELECT source_id, target_id, predicate FROM task_edges"
+    };
+    let edges: Vec<Value> = query_maps(&board.conn, edge_sql, &[])
+        .unwrap_or_default()
+        .into_iter()
+        .map(Value::Object)
+        .collect();
+
     Ok(serde_json::json!({ "nodes": nodes, "edges": edges }))
+}
+
+pub fn pins(board: &Board) -> Result<Value, String> {
+    let rows = query_maps(
+        &board.conn,
+        "SELECT pin_id, role_id, task_id, context_summary, files_modified, next_steps, pinned_at \
+         FROM task_pins WHERE unpinned_at IS NULL ORDER BY pinned_at DESC LIMIT 100",
+        &[],
+    )
+    .unwrap_or_default();
+    Ok(Value::Array(rows.into_iter().map(Value::Object).collect()))
+}
+
+pub fn notifications(board: &Board, limit: i64) -> Result<Value, String> {
+    let cap = limit.clamp(1, 200);
+    let rows = query_maps(
+        &board.conn,
+        "SELECT id, target_role, source_role, task_id, message, ntype, created_at, read_at \
+         FROM notifications ORDER BY created_at DESC LIMIT ?1",
+        &[&cap],
+    )
+    .unwrap_or_default();
+    Ok(Value::Array(rows.into_iter().map(Value::Object).collect()))
 }
 
 pub fn task(board: &Board, id: &str) -> Result<Value, String> {
@@ -179,17 +295,21 @@ pub fn task(board: &Board, id: &str) -> Result<Value, String> {
     .unwrap_or(Value::Null);
     let notifications = query_maps(
         &board.conn,
-        "SELECT id, source_role, ntype, message, created_at, read_at FROM notifications \
+        "SELECT id, target_role, source_role, ntype, message, created_at, read_at FROM notifications \
          WHERE task_id = ?1 ORDER BY created_at DESC LIMIT 20",
         &[&id],
     )
     .map(|v| v.into_iter().map(Value::Object).collect::<Vec<_>>())
     .unwrap_or_default();
-    let debrief = query_maps(&board.conn, "SELECT * FROM debriefs WHERE task_id = ?1 LIMIT 1", &[&id])
-        .ok()
-        .and_then(|mut v| v.pop())
-        .map(Value::Object)
-        .unwrap_or(Value::Null);
+    let debrief = query_maps(
+        &board.conn,
+        "SELECT * FROM debriefs WHERE task_id = ?1 LIMIT 1",
+        &[&id],
+    )
+    .ok()
+    .and_then(|mut v| v.pop())
+    .map(Value::Object)
+    .unwrap_or(Value::Null);
     let children: i64 = board
         .conn
         .query_row(
@@ -209,11 +329,14 @@ pub fn task(board: &Board, id: &str) -> Result<Value, String> {
 }
 
 pub fn search(board: &Board, query: &str) -> Result<Value, String> {
-    let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let escaped = query
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
     let pattern = format!("%{escaped}%");
     let rows = query_maps(
         &board.conn,
-        "SELECT id, title, status, priority, project_id, created_at FROM tasks \
+        "SELECT id, title, status, priority, project_id, assigned_to, created_at FROM tasks \
          WHERE title LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\' OR id LIKE ?1 ESCAPE '\\' \
          ORDER BY created_at DESC LIMIT 200",
         &[&pattern],
@@ -228,14 +351,22 @@ mod tests {
     fn fixture() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("thalamus-beta-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("t-{}.db", std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let path = dir.join(format!(
+            "t-{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, description TEXT,
-               status TEXT, priority INTEGER, project_id TEXT, created_at TEXT,
-               updated_at TEXT, completed_at TEXT, extra TEXT);
-             CREATE TABLE task_edges (source_id TEXT, target_id TEXT, predicate TEXT);
+               status TEXT, priority INTEGER, project_id TEXT, assigned_to TEXT,
+               created_by TEXT, domain TEXT, phase_type TEXT, created_at TEXT,
+               started_at TEXT, updated_at TEXT, completed_at TEXT, closed_at TEXT,
+               commit_hash TEXT, extra TEXT);
+             CREATE TABLE task_edges (source_id TEXT, target_id TEXT, predicate TEXT,
+               created_by TEXT, note TEXT, created_at TEXT);
              CREATE TABLE task_pins (pin_id TEXT PRIMARY KEY, role_id TEXT, task_id TEXT,
                context_summary TEXT, files_modified TEXT, next_steps TEXT,
                pinned_at TEXT, unpinned_at TEXT);
@@ -243,9 +374,15 @@ mod tests {
                source_role TEXT, task_id TEXT, message TEXT, ntype TEXT, created_at TEXT,
                read_at TEXT, target_session TEXT, sender_model TEXT);
              CREATE TABLE debriefs (task_id TEXT, q1 TEXT);
-             INSERT INTO tasks VALUES ('a', 'root', 'd', 'pending', 2, 'P', '2026-01-01', '', '', '{}');
-             INSERT INTO tasks VALUES ('b', 'child', 'd', 'done_main', 2, 'P', '2026-01-02', '', '', '{\"parent_task_id\": \"a\"}');
-             INSERT INTO task_edges VALUES ('b', 'a', 'related_to');",
+             INSERT INTO tasks VALUES ('a', 'root', 'd', 'pending', 2, 'P', 'Zeta', 'Devin',
+               'harness', 'build', '2026-01-01T10:00:00Z', '', '', '', '', '',
+               '{\"result_class\": \"commit\", \"tags\": [\"core\"]}');
+             INSERT INTO tasks VALUES ('b', 'child', 'd', 'done_main', 1, 'P', 'Xi', 'Zeta',
+               'harness', 'fix', '2026-01-02T12:00:00Z', '', '', '2026-01-02T15:00:00Z',
+               '2026-01-02T15:00:00Z', 'abc1234', '{\"parent_task_id\": \"a\", \"result_class\": \"out_of_tree\"}');
+             INSERT INTO task_edges VALUES ('b', 'a', 'depends_on', 'Zeta', 'needs root', '2026-01-02T12:01:00Z');
+             INSERT INTO task_pins VALUES ('pin_1', 'Zeta', 'a', 'working on root', '', 'finish', '2026-01-02T10:00:00Z', NULL);
+             INSERT INTO notifications VALUES ('n1', 'Zeta', 'Devin', 'a', 'hello', 'custom', '2026-01-02T11:00:00Z', NULL, '', '');",
         )
         .unwrap();
         path
@@ -262,15 +399,34 @@ mod tests {
     }
 
     #[test]
-    fn tree_reads_parent_from_extra() {
+    fn tree_reads_parent_metadata_edges_and_pins() {
         let path = fixture();
         let board = open(path.to_str().unwrap()).unwrap();
         let answer = tree(&board).unwrap();
         let nodes = answer["nodes"].as_array().unwrap();
         assert_eq!(nodes.len(), 2);
+        let root = nodes.iter().find(|n| n["id"] == "a").unwrap();
+        assert_eq!(root["has_pin"], true);
+        assert_eq!(root["assigned_to"], "Zeta");
+        assert_eq!(root["result_class"], "commit");
         let child = nodes.iter().find(|n| n["id"] == "b").unwrap();
         assert_eq!(child["parent_id"], "a");
-        assert_eq!(answer["edges"].as_array().unwrap().len(), 1);
+        assert_eq!(child["closed_at"], "2026-01-02T15:00:00Z");
+        let edges = answer["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0]["predicate"], "depends_on");
+        assert_eq!(edges[0]["note"], "needs root");
+    }
+
+    #[test]
+    fn pins_and_notifications_queries_work() {
+        let board = open(fixture().to_str().unwrap()).unwrap();
+        let p = pins(&board).unwrap();
+        assert_eq!(p.as_array().unwrap().len(), 1);
+        assert_eq!(p[0]["role_id"], "Zeta");
+        let n = notifications(&board, 20).unwrap();
+        assert_eq!(n.as_array().unwrap().len(), 1);
+        assert_eq!(n[0]["source_role"], "Devin");
     }
 
     #[test]
