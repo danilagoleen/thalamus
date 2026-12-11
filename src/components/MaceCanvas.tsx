@@ -14,6 +14,7 @@ import {
   formatDuration,
   formatGapLabel,
   formatShortDate,
+  HOUR_MS,
 } from "../engine/time";
 import { colorOf, glyphOf, priorityMeta } from "../status";
 import type { Edge } from "../types";
@@ -40,6 +41,9 @@ type Props = {
   onToggleMatryoshka: (id: string) => void;
   onOpenWindow: (id: string) => void;
   onCameraChange?: (tier: ZoomTier, zoom: number, effectivePxPerDay: number) => void;
+  playheadMs?: number | null;
+  playheadWindowHours?: number;
+  onSetPlayheadMs?: (ms: number | null) => void;
   focusRequest?: { id: string; seq: number } | null;
   resetSeq?: number;
   zoomRequest?: { zoom: number; seq: number } | null;
@@ -201,6 +205,9 @@ export default function MaceCanvas({
   onToggleMatryoshka,
   onOpenWindow,
   onCameraChange,
+  playheadMs = null,
+  playheadWindowHours = 24,
+  onSetPlayheadMs,
   focusRequest,
   resetSeq,
   zoomRequest,
@@ -250,11 +257,16 @@ export default function MaceCanvas({
     }
   }, [layout, size.w, size.h, resetSeq]);
 
-  // Refit when Y-direction flips
+  // Refit when Y-direction flips or X-grouping mode changes
   const prevDirRef = useRef(layout.timeScale.direction);
+  const prevGroupRef = useRef(layout.groupBy);
   useEffect(() => {
-    if (prevDirRef.current !== layout.timeScale.direction) {
+    if (
+      prevDirRef.current !== layout.timeScale.direction ||
+      prevGroupRef.current !== layout.groupBy
+    ) {
       prevDirRef.current = layout.timeScale.direction;
+      prevGroupRef.current = layout.groupBy;
       targetCamRef.current = fitCameraToLayout(layout, size.w, size.h);
     }
   }, [layout, size.w, size.h]);
@@ -326,10 +338,10 @@ export default function MaceCanvas({
     };
   }, [fitLineageSeq, layout, lineage, size.w, size.h]);
 
-  // Filter predicate
+  // Filter predicate (uses active groupKey so chips work in Project, Role, and Pins modes!)
   const isNodeFilteredIn = useCallback(
     (ln: LayoutNode): boolean => {
-      if (visibleProjects && visibleProjects.size > 0 && !visibleProjects.has(ln.project)) {
+      if (visibleProjects && visibleProjects.size > 0 && !visibleProjects.has(ln.groupKey)) {
         return false;
       }
       if (statusFilter && ln.node.status !== statusFilter) return false;
@@ -373,7 +385,7 @@ export default function MaceCanvas({
         }
         if (hiddenByFold && !inLineage && !isSearchHit) continue;
 
-        if (inLineage || isSearchHit || parentUnfolded) {
+        if (inLineage || isSearchHit || parentUnfolded || ln.isActiveAgent || ln.capsuleIsFuture) {
           visible.add(ln.id);
           continue;
         }
@@ -466,6 +478,88 @@ export default function MaceCanvas({
       if (sy < -10 || sy > h + 10) continue;
       ctx.fillStyle = tk.major ? "rgba(180, 200, 218, 0.055)" : "rgba(180, 200, 218, 0.025)";
       ctx.fillRect(RULER_W, Math.round(sy), w - RULER_W, 1);
+    }
+
+    // 2b. Future Horizon zone & NOW timeline (extends to latest capsule reveal_at!)
+    const sNowY = toScreenY(layout.timeScale.nowY, cam, h);
+    if (layout.timeScale.hasFuture) {
+      const futY0 = layout.timeScale.direction === "up" ? 0 : Math.max(0, sNowY);
+      const futY1 = layout.timeScale.direction === "up" ? Math.min(h, sNowY) : h;
+      if (futY1 > futY0) {
+        const futGrad = ctx.createLinearGradient(0, futY0, 0, futY1);
+        if (layout.timeScale.direction === "up") {
+          futGrad.addColorStop(0, "rgba(130, 168, 198, 0.09)");
+          futGrad.addColorStop(1, "rgba(130, 168, 198, 0.025)");
+        } else {
+          futGrad.addColorStop(0, "rgba(130, 168, 198, 0.025)");
+          futGrad.addColorStop(1, "rgba(130, 168, 198, 0.09)");
+        }
+        ctx.fillStyle = futGrad;
+        ctx.fillRect(RULER_W, futY0, w - RULER_W, futY1 - futY0);
+
+        // Whisper-subtle diagonal hatching inside Future Horizon
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(RULER_W, futY0, w - RULER_W, futY1 - futY0);
+        ctx.clip();
+        ctx.strokeStyle = "rgba(168, 198, 222, 0.04)";
+        ctx.lineWidth = 1;
+        for (let x = RULER_W - (futY1 - futY0); x < w; x += 28) {
+          ctx.beginPath();
+          ctx.moveTo(x, futY1);
+          ctx.lineTo(x + (futY1 - futY0), futY0);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Horizon label in clear upper-right (or lower-right when inverted) above NOW
+        const hzY = layout.timeScale.direction === "up" ? Math.max(66, Math.min(futY1 - 28, futY0 + 68)) : Math.min(h - 54, Math.max(futY0 + 28, futY1 - 24));
+        ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = "rgba(176, 206, 226, 0.56)";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(
+          `⧗ FUTURE HORIZON · ${layout.futureCapsuleCount} capsule${layout.futureCapsuleCount === 1 ? "" : "s"}`,
+          w - 18,
+          hzY,
+        );
+      }
+    }
+
+    if (sNowY >= 40 && sNowY <= h - 30) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(214, 190, 140, 0.44)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(RULER_W, sNowY);
+      ctx.lineTo(w, sNowY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = "rgba(214, 190, 140, 0.78)";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`NOW · ${formatShortDate(layout.timeScale.nowMs)}`, w - 18, sNowY - 3);
+      ctx.restore();
+    }
+
+    // 2c. Interactive Playhead Time Slice Band
+    if (playheadMs !== null) {
+      const halfMs = playheadWindowHours * HOUR_MS;
+      const pyCenter = toScreenY(layout.timeScale.timeToY(playheadMs), cam, h);
+      const pyA = toScreenY(layout.timeScale.timeToY(playheadMs - halfMs), cam, h);
+      const pyB = toScreenY(layout.timeScale.timeToY(playheadMs + halfMs), cam, h);
+      const bandTop = Math.min(pyA, pyB);
+      const bandH = Math.max(4, Math.abs(pyB - pyA));
+      ctx.fillStyle = "rgba(210, 228, 244, 0.065)";
+      ctx.fillRect(RULER_W, bandTop, w - RULER_W, bandH);
+      ctx.strokeStyle = "rgba(226, 240, 252, 0.52)";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(RULER_W, pyCenter);
+      ctx.lineTo(w, pyCenter);
+      ctx.stroke();
     }
 
     // Gap-fold seams (anti-stacked)
@@ -1117,6 +1211,50 @@ export default function MaceCanvas({
       ctx.fill();
       ctx.restore();
 
+      // Live Active-Agent Radar Beacon on claimed / in_progress / running tasks
+      if (ln.isActiveAgent && !dim) {
+        ctx.save();
+        const beaconR = Math.max(coreR + 7, ringR + 5);
+        ctx.strokeStyle = "rgba(214, 190, 140, 0.72)";
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(sx, sy, beaconR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = "rgba(214, 190, 140, 0.28)";
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.arc(sx, sy, beaconR + 5.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const callsign = `◉ ${ln.node.assigned_to || "active"}`;
+        ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const bw = ctx.measureText(callsign).width + 10;
+        const bh = 16;
+        const bx = sx - bw / 2;
+        let by = sy - beaconR - bh - 4;
+        // Avoid stacking two callsign badges on top of each other when parent & child are both claimed
+        const overlapsBeacon = (yTry: number) =>
+          placedBoxes.some(
+            ([ox0, oy0, ox1, oy1]) => bx < ox1 && bx + bw > ox0 && yTry < oy1 && yTry + bh > oy0,
+          );
+        if (overlapsBeacon(by)) by = sy + beaconR + 4;
+        if (by >= 48 && by + bh <= h - 36 && !overlapsBeacon(by)) {
+          drawRoundedRect(ctx, bx, by, bw, bh, 4);
+          ctx.fillStyle = "rgba(18, 16, 12, 0.92)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(214, 190, 140, 0.68)";
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = "#e6cfa0";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(callsign, sx, by + bh / 2);
+          placedBoxes.push([bx - 2, by - 2, bx + bw + 2, by + bh + 2]);
+        }
+        ctx.restore();
+      }
+
       const hitR = Math.max(9, Math.min(26, ringR || coreR + 6));
       hits.push({ id: ln.id, kind: "circle", sx, sy, r: hitR });
       // Reserve node footprint so non-focus labels never paint over sibling dots
@@ -1139,6 +1277,59 @@ export default function MaceCanvas({
       if (prio > 0) {
         labelCandidates.push({ ln, sx, sy, r: Math.max(ringR, coreR), priority: prio });
       }
+    }
+
+    // 7b. Time Capsules: dashed beam from created_at -> reveal_at + clickable Capsule Pill!
+    for (const ln of layout.capsuleNodes) {
+      if (!isNodeFilteredIn(ln)) continue;
+      if (ln.capsuleRevealY === null || ln.capsuleRevealMs === null) continue;
+      const sx = toScreenX(ln.x, cam, w);
+      const sy = toScreenY(ln.y, cam, h);
+      const ry = toScreenY(ln.capsuleRevealY, cam, h);
+      if (sx < RULER_W - 80 || sx > w + 80) continue;
+      if (Math.max(sy, ry) < -40 || Math.min(sy, ry) > h + 40) continue;
+
+      const isFocus = ln.id === activeFocusId || ln.id === selectedId || Boolean(lineage?.allHighlighted.has(ln.id));
+      const dim = hasFocus && !isFocus;
+      const future = ln.capsuleIsFuture;
+      const alpha = dim ? 0.12 : future ? 0.92 : isFocus ? 0.85 : 0.42;
+
+      ctx.save();
+      ctx.strokeStyle = future
+        ? `rgba(176, 212, 236, ${alpha * 0.78})`
+        : `rgba(154, 174, 190, ${alpha * 0.55})`;
+      ctx.lineWidth = future || isFocus ? 1.15 : 0.8;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx, ry);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Draw pill marker at reveal_at (always for future capsules or focused; subtle diamond for past capsules)
+      if (future || isFocus || tier !== "countries") {
+        const capLabel = `${future ? "⧗" : "✓"} ${formatShortDate(ln.capsuleRevealMs)}`;
+        ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const pw = ctx.measureText(capLabel).width + 12;
+        const ph = 16;
+        const px = sx - pw / 2;
+        const py = ry - ph / 2;
+        drawRoundedRect(ctx, px, py, pw, ph, 8);
+        ctx.fillStyle = future ? "rgba(10, 18, 28, 0.94)" : "rgba(9, 13, 20, 0.84)";
+        ctx.fill();
+        ctx.strokeStyle = future
+          ? `rgba(196, 224, 244, ${alpha})`
+          : `rgba(162, 182, 198, ${alpha * 0.7})`;
+        ctx.lineWidth = future || isFocus ? 1.1 : 0.8;
+        ctx.stroke();
+        ctx.fillStyle = future ? "#e6f2fa" : `rgba(182, 198, 212, ${alpha})`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(capLabel, sx, ry);
+        placedBoxes.push([px - 2, py - 2, px + pw + 2, py + ph + 2]);
+        hits.push({ id: ln.id, kind: "rect", x0: px, y0: py, x1: px + pw, y1: py + ph });
+      }
+      ctx.restore();
     }
 
     hitListRef.current = hits;
@@ -1228,6 +1419,33 @@ export default function MaceCanvas({
       ctx.fillText(tk.label, RULER_W - 10, sy);
     }
 
+    // NOW marker on the left ruler
+    if (sNowY >= 52 && sNowY <= h - 28) {
+      ctx.fillStyle = "rgba(22, 19, 13, 0.94)";
+      ctx.fillRect(3, sNowY - 8, RULER_W - 6, 16);
+      ctx.strokeStyle = "rgba(214, 190, 140, 0.65)";
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(3.5, sNowY - 7.5, RULER_W - 7, 15);
+      ctx.fillStyle = "#e6cfa0";
+      ctx.textAlign = "center";
+      ctx.fillText("NOW", RULER_W / 2, sNowY);
+    }
+
+    // Active Playhead flag on the left ruler
+    if (playheadMs !== null) {
+      const py = toScreenY(layout.timeScale.timeToY(playheadMs), cam, h);
+      if (py >= 50 && py <= h - 28) {
+        ctx.fillStyle = "rgba(20, 30, 44, 0.96)";
+        ctx.fillRect(2, py - 9, RULER_W - 4, 18);
+        ctx.strokeStyle = "rgba(232, 244, 255, 0.82)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(2.5, py - 8.5, RULER_W - 5, 17);
+        ctx.fillStyle = "#f4f9ff";
+        ctx.textAlign = "center";
+        ctx.fillText(`▶ ${formatShortDate(playheadMs)}`, RULER_W / 2, py);
+      }
+    }
+
     if (lineage) {
       const fn = layout.byId.get(lineage.focusId);
       if (fn) {
@@ -1254,11 +1472,12 @@ export default function MaceCanvas({
     ctx.fillStyle = "rgba(186, 202, 215, 0.72)";
     ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = "center";
-    ctx.fillText("↕ Y scale", RULER_W / 2, h - 15);
+    ctx.fillText("↕ Y / ▶", RULER_W / 2, h - 15);
   }, [
     layout,
     size,
     buildVisibility,
+    isNodeFilteredIn,
     lineage,
     activeFocusId,
     activeEdge,
@@ -1267,6 +1486,8 @@ export default function MaceCanvas({
     visibleProjects,
     showEdges,
     unfoldedIds,
+    playheadMs,
+    playheadWindowHours,
     onCameraChange,
   ]);
 
@@ -1327,7 +1548,22 @@ export default function MaceCanvas({
           focusMode: layout.timeScale.focusMode,
           folds: layout.timeScale.folds.length,
           unfoldedCount: unfoldedIds.size,
+          groupBy: layout.groupBy,
+          capsules: layout.capsuleNodes.length,
+          futureCapsules: layout.futureCapsuleCount,
+          activeAgents: layout.activeAgents.map((a) => ({
+            id: a.id,
+            role: a.node.assigned_to,
+            project: a.project,
+          })),
         };
+      },
+      setPlayhead: (ms: number | null) => onSetPlayheadMs?.(ms),
+      findFutureCapsule: () => {
+        const cap = layout.capsuleNodes.find((n) => n.capsuleIsFuture);
+        return cap
+          ? { id: cap.id, title: cap.node.title, reveal_at: cap.node.capsule?.reveal_at }
+          : null;
       },
       setCamera: (patch: Partial<Camera>) => {
         targetCamRef.current = null;
@@ -1375,7 +1611,7 @@ export default function MaceCanvas({
         return null;
       },
     };
-  }, [layout, unfoldedIds, renderFrame, onSelectNode, onSelectEdge, onOpenWindow, onToggleMatryoshka]);
+  }, [layout, unfoldedIds, renderFrame, onSelectNode, onSelectEdge, onOpenWindow, onToggleMatryoshka, onSetPlayheadMs]);
 
   // Node hit-testing (supports both Streets rect cards & circle nodes)
   const hitTestNode = useCallback((sx: number, sy: number): string | null => {
@@ -1525,6 +1761,14 @@ export default function MaceCanvas({
     const d = dragRef.current;
     dragRef.current = null;
     setCursorStyle(sx < RULER_W ? "ns-resize" : "grab");
+
+    if (d && !d.moved && d.kind === "ruler") {
+      // Single click on left time ruler sets Interactive Playhead -> opens TimeSliceWindow!
+      const wy = toWorldY(sy, camRef.current, size.h);
+      const ms = layout.timeScale.yToTime(wy);
+      onSetPlayheadMs?.(ms);
+      return;
+    }
 
     if (d && !d.moved && d.kind === "pan") {
       const hitNode = hitTestNode(sx, sy);

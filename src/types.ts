@@ -1,3 +1,10 @@
+export type CapsuleMeta = {
+  reveal_at: string;
+  promise?: string | null;
+  owner?: string | null;
+  verdict?: string | null;
+};
+
 export type TaskNode = {
   id: string;
   title: string;
@@ -19,6 +26,7 @@ export type TaskNode = {
   tags?: string[];
   has_pin?: boolean;
   preview?: string | null;
+  capsule?: CapsuleMeta | null;
 };
 
 export type Edge = {

@@ -56,6 +56,72 @@ pub fn open_demo() -> Result<Board, String> {
     open(path.to_str().ok_or("bad demo path")?)
 }
 
+/// Lightweight read-only revision fingerprint from file metadata (db + -wal).
+/// Never opens SQLite for writes, never triggers a WAL checkpoint.
+pub fn revision(board: &Board) -> String {
+    let stat_of = |p: &Path| -> String {
+        match fs::metadata(p) {
+            Ok(m) => {
+                let len = m.len();
+                let mt = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                format!("{len}:{mt}")
+            }
+            Err(_) => "0:0".to_string(),
+        }
+    };
+    let p = Path::new(&board.path);
+    let wal = PathBuf::from(format!("{}-wal", board.path));
+    format!("{}|{}", stat_of(p), stat_of(&wal))
+}
+
+fn extract_capsule(extra: Option<&Value>) -> Value {
+    let raw = match extra.and_then(|v| v.get("capsule")) {
+        Some(v) if !v.is_null() => v,
+        _ => return Value::Null,
+    };
+    let parsed_owned: Option<Value> = if let Some(s) = raw.as_str() {
+        serde_json::from_str::<Value>(s).ok()
+    } else {
+        None
+    };
+    let obj = match parsed_owned.as_ref().unwrap_or(raw).as_object() {
+        Some(o) => o,
+        None => return Value::Null,
+    };
+    let reveal_at = match obj.get("reveal_at").and_then(|v| v.as_str()).map(str::trim) {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => return Value::Null,
+    };
+    let promise = obj
+        .get("promise")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let owner = obj
+        .get("owner")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let verdict = match obj.get("verdict") {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        Some(Value::Object(m)) => m
+            .get("value")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| Some("revealed".to_string())),
+        _ => None,
+    };
+    serde_json::json!({
+        "reveal_at": reveal_at,
+        "promise": promise,
+        "owner": owner,
+        "verdict": verdict,
+    })
+}
+
 fn snapshot(db: &Path) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!("thalamus-beta-snap-{}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -237,8 +303,10 @@ pub fn tree(board: &Board) -> Result<Value, String> {
                 "result_class".to_string(),
                 result_class.map(Value::String).unwrap_or(Value::Null),
             );
+            let capsule = extract_capsule(parsed_extra.as_ref());
             row.insert("tags".to_string(), Value::Array(tags));
             row.insert("has_pin".to_string(), Value::Bool(has_pin));
+            row.insert("capsule".to_string(), capsule);
             Value::Object(row)
         })
         .collect();
@@ -444,5 +512,33 @@ mod tests {
         assert_eq!(hits.as_array().unwrap().len(), 1);
         // LIKE wildcards from the user are escaped, not interpreted.
         assert_eq!(search(&board, "%").unwrap().as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn capsule_and_revision_work() {
+        let path = fixture();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "INSERT INTO tasks VALUES ('cap1', 'Future capsule', 'desc', 'pending', 2, 'HARNESS', 'Devin', 'Devin', \
+                 'harness', 'build', '2026-10-01T10:00:00Z', '', '', '', '', '', \
+                 '{\"capsule\": {\"reveal_at\": \"2026-12-20T00:00:00Z\", \"promise\": \"Ship it\", \"owner\": \"Devin\", \"verdict\": null}}')",
+                [],
+            )
+            .unwrap();
+        }
+        let board = open(path.to_str().unwrap()).unwrap();
+        let rev = revision(&board);
+        assert!(rev.contains('|'));
+        let answer = tree(&board).unwrap();
+        let cap = answer["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "cap1")
+            .unwrap();
+        assert_eq!(cap["capsule"]["reveal_at"], "2026-12-20T00:00:00Z");
+        assert_eq!(cap["capsule"]["promise"], "Ship it");
+        assert_eq!(cap["capsule"]["owner"], "Devin");
     }
 }

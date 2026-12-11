@@ -31,6 +31,9 @@ export type TimeSegment = {
 export type TimeScale = {
   minMs: number;
   maxMs: number;
+  nowMs: number;
+  nowY: number;
+  hasFuture: boolean;
   totalVisualDays: number;
   worldHeight: number;
   basePxPerDay: number;
@@ -85,6 +88,8 @@ export function buildTimeScale(
     minGapDays?: number;
     foldVisualDays?: number;
     focusTimestampsMs?: number[];
+    nowMs?: number;
+    futureTimestampsMs?: number[];
   },
 ): TimeScale {
   const basePxPerDay = opts.basePxPerDay ?? 36;
@@ -94,17 +99,30 @@ export function buildTimeScale(
   const focusMode = focusValid.length >= 2;
   const minGapDays = focusMode ? 0.45 : (opts.minGapDays ?? 2.2);
   const foldVisualDays = focusMode ? 0.68 : (opts.foldVisualDays ?? 0.55);
-  const valid = timestampsMs.filter((t) => Number.isFinite(t)).sort((a, b) => a - b);
 
-  const minMs = valid.length ? valid[0] : Date.now() - 7 * DAY_MS;
-  const maxMs = valid.length ? Math.max(valid[valid.length - 1], minMs + DAY_MS) : minMs + 7 * DAY_MS;
+  const futureValid = (opts.futureTimestampsMs ?? []).filter((t) => Number.isFinite(t));
+  const rawValid = timestampsMs.filter((t) => Number.isFinite(t));
+  const nowMs = Number.isFinite(opts.nowMs) ? (opts.nowMs as number) : Date.now();
+
+  const maxFuture = futureValid.length ? Math.max(...futureValid) : -Infinity;
+  const hasFuture = maxFuture > nowMs + HOUR_MS;
+
+  // Include future capsule reveal_at timestamps (and NOW when future exists) in the timeline
+  const combined = [...rawValid, ...futureValid];
+  if (hasFuture) combined.push(nowMs);
+  combined.sort((a, b) => a - b);
+
+  const minMs = combined.length ? combined[0] : nowMs - 7 * DAY_MS;
+  const maxMs = combined.length
+    ? Math.max(combined[combined.length - 1], hasFuture ? maxFuture : minMs + DAY_MS)
+    : minMs + 7 * DAY_MS;
 
   const segments: TimeSegment[] = [];
   let uCursor = 0;
 
   // In focusMode, fold every gap between focus-lineage anchors (> ~11h) so the entire connected
   // tree + edge chain gathers into a single screen while preserving strict chronological order.
-  const anchors = focusMode ? [minMs, ...focusValid, maxMs] : valid;
+  const anchors = focusMode ? [minMs, ...focusValid, maxMs] : combined;
   const shouldFold = (opts.foldGaps || focusMode) && anchors.length >= 2;
 
   if (!shouldFold) {
@@ -117,7 +135,9 @@ export function buildTimeScale(
     let segStart = minMs;
     for (let i = 1; i < anchors.length; i++) {
       const gap = anchors[i] - anchors[i - 1];
-      if (gap >= minGapMs) {
+      // Keep near-future horizon (past NOW, up to 14 days) unfolded so upcoming capsules breathe visibly above NOW
+      const inNearFuture = !focusMode && anchors[i - 1] >= nowMs - HOUR_MS && gap < 14 * DAY_MS;
+      if (gap >= minGapMs && !inNearFuture) {
         const activeEnd = anchors[i - 1] + padMs;
         const nextStart = anchors[i] - padMs;
         if (nextStart > activeEnd) {
@@ -224,6 +244,9 @@ export function buildTimeScale(
   return {
     minMs,
     maxMs,
+    nowMs,
+    nowY: timeToY(nowMs),
+    hasFuture,
     totalVisualDays,
     worldHeight,
     basePxPerDay,

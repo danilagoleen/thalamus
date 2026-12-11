@@ -14,6 +14,8 @@ import { buildTimeScale, parseTaskTime, type TimeDirection, type TimeScale } fro
 
 export type ZoomTier = "countries" | "cities" | "streets";
 
+export type GroupMode = "project" | "role" | "pins";
+
 export type SelectedEdge =
   | { kind: "parent"; parentId: string; childId: string }
   | { kind: "edge"; edge: Edge };
@@ -22,6 +24,7 @@ export type LayoutNode = {
   id: string;
   node: TaskNode;
   project: string;
+  groupKey: string; // territory key under active groupBy ("project" | "role" | "pins")
   parentId: string | null;
   childrenIds: string[];
   directChildrenCount: number;
@@ -29,6 +32,10 @@ export type LayoutNode = {
   subtreeSize: number; // 1 + total descendants
   createdMs: number;
   endMs: number | null;
+  capsuleRevealMs: number | null;
+  capsuleRevealY: number | null;
+  capsuleIsFuture: boolean;
+  isActiveAgent: boolean;
   x: number; // world X
   y: number; // world Y (= timeScale.timeToY(createdMs))
   endY: number | null; // world Y of completed_at / closed_at
@@ -40,13 +47,13 @@ export type LayoutNode = {
 };
 
 export type CountryRegion = {
-  project: string;
+  project: string; // territory label (project_id in "project" mode, role in "role"/"pins" mode)
   x0: number;
   x1: number;
   cx: number;
   yMin: number;
   yMax: number;
-  originTaskId: string | null; // Recon 0 if present, else earliest task of project
+  originTaskId: string | null; // Recon 0 if present, else earliest task of territory
   originMs: number;
   originY: number;
   latestMs: number;
@@ -60,12 +67,16 @@ export type CountryRegion = {
 };
 
 export type MaceLayout = {
+  groupBy: GroupMode;
   nodes: LayoutNode[];
   byId: Map<string, LayoutNode>;
   edges: Edge[];
   edgesByNode: Map<string, Edge[]>;
   countries: CountryRegion[];
   countryByProject: Map<string, CountryRegion>;
+  capsuleNodes: LayoutNode[];
+  futureCapsuleCount: number;
+  activeAgents: LayoutNode[];
   timeScale: TimeScale;
   bounds: { minX: number; maxX: number; minY: number; maxY: number };
 };
@@ -123,6 +134,19 @@ const RECON0_RE = /\b(recon\s*0|recon0|рекон\s*0)\b/i;
 function normProject(p: string | null | undefined): string {
   const s = (p ?? "").trim();
   return s || "(none)";
+}
+
+function normRole(n: TaskNode): string {
+  const a = (n.assigned_to ?? "").trim();
+  if (a && a.toLowerCase() !== "unknown") return a;
+  const c = (n.created_by ?? "").trim();
+  if (c && c.toLowerCase() !== "unknown") return c;
+  return "(unassigned)";
+}
+
+function groupKeyOf(n: TaskNode, groupBy: GroupMode): string {
+  if (groupBy === "role" || groupBy === "pins") return normRole(n);
+  return normProject(n.project_id);
 }
 
 /**
@@ -274,29 +298,82 @@ function orderProjectsByAffinity(
  * Compute full 2-Pass Weighted MACE x Y=Time layout for all given tasks and edges.
  */
 export function buildMaceLayout(
-  rawNodes: TaskNode[],
+  inputNodes: TaskNode[],
   rawEdges: Edge[],
   opts: {
     direction: TimeDirection;
     foldGaps: boolean;
     basePxPerDay?: number;
     focusFoldTimestampsMs?: number[];
+    groupBy?: GroupMode;
+    nowMs?: number;
   },
 ): MaceLayout {
+  const groupBy: GroupMode = opts.groupBy ?? "project";
+  const nowMs = Number.isFinite(opts.nowMs) ? (opts.nowMs as number) : Date.now();
+
+  // In "pins" mode, isolate all pinned tasks + their intact parent/descendant/edge lineages
+  let rawNodes = inputNodes;
+  if (groupBy === "pins") {
+    const pinnedSeeds = inputNodes.filter((n) => Boolean(n.has_pin)).map((n) => n.id);
+    if (pinnedSeeds.length > 0) {
+      const byIdAll = new Map(inputNodes.map((n) => [n.id, n]));
+      const kidsAll = new Map<string, string[]>();
+      for (const n of inputNodes) kidsAll.set(n.id, []);
+      for (const n of inputNodes) {
+        if (n.parent_id && byIdAll.has(n.parent_id) && n.parent_id !== n.id) {
+          kidsAll.get(n.parent_id)!.push(n.id);
+        }
+      }
+      const keep = new Set<string>();
+      for (const sid of pinnedSeeds) {
+        keep.add(sid);
+        let cur = byIdAll.get(sid)?.parent_id ?? null;
+        let guard = 0;
+        while (cur && byIdAll.has(cur) && !keep.has(cur) && guard++ < 64) {
+          keep.add(cur);
+          cur = byIdAll.get(cur)?.parent_id ?? null;
+        }
+        const st = [...(kidsAll.get(sid) ?? [])];
+        while (st.length) {
+          const cid = st.pop()!;
+          if (keep.has(cid)) continue;
+          keep.add(cid);
+          for (const gc of kidsAll.get(cid) ?? []) st.push(gc);
+        }
+      }
+      const seedSet = new Set(pinnedSeeds);
+      for (const e of rawEdges) {
+        if (seedSet.has(e.source_id) && byIdAll.has(e.target_id)) keep.add(e.target_id);
+        if (seedSet.has(e.target_id) && byIdAll.has(e.source_id)) keep.add(e.source_id);
+      }
+      rawNodes = inputNodes.filter((n) => keep.has(n.id));
+    }
+  }
+
   const idSet = new Set(rawNodes.map((n) => n.id));
 
-  // 1. Parse timestamps with resilient fallback (ISO, float epoch, tb_<epoch>)
+  // 1. Parse timestamps + Time Capsule reveal_at timestamps (extending Y=time into Future Horizon!)
   const parsedMs = new Map<string, number>();
+  const capsuleMsMap = new Map<string, number>();
   const validTs: number[] = [];
+  const futureTs: number[] = [];
   for (const n of rawNodes) {
     const t = parseTaskTime(n.created_at, n.id);
     if (t !== null) {
       parsedMs.set(n.id, t);
       validTs.push(t);
     }
+    if (n.capsule?.reveal_at) {
+      const rt = parseTaskTime(n.capsule.reveal_at);
+      if (rt !== null) {
+        capsuleMsMap.set(n.id, rt);
+        if (rt > nowMs) futureTs.push(rt);
+      }
+    }
   }
   validTs.sort((a, b) => a - b);
-  const fallbackMs = validTs.length ? validTs[0] : Date.now();
+  const fallbackMs = validTs.length ? validTs[0] : nowMs;
   for (const n of rawNodes) {
     if (!parsedMs.has(n.id)) parsedMs.set(n.id, fallbackMs);
   }
@@ -306,6 +383,8 @@ export function buildMaceLayout(
     direction: opts.direction,
     basePxPerDay: opts.basePxPerDay ?? 36,
     focusTimestampsMs: opts.focusFoldTimestampsMs,
+    nowMs,
+    futureTimestampsMs: futureTs,
   });
 
   // 2. Build forest (cycle-safe parent -> children)
@@ -411,23 +490,23 @@ export function buildMaceLayout(
   };
 
   for (const n of rawNodes) {
-    const proj = normProject(n.project_id);
+    const proj = groupKeyOf(n, groupBy);
     projectCounts.set(proj, (projectCounts.get(proj) ?? 0) + 1);
     if (!nodesByProject.has(proj)) nodesByProject.set(proj, []);
     nodesByProject.get(proj)!.push(n);
     const p = parentOf.get(n.id);
     if (p) {
-      const pp = normProject(nodeById.get(p)?.project_id);
+      const pp = groupKeyOf(nodeById.get(p)!, groupBy);
       addProjAff(proj, pp, PARENT_WEIGHT);
     }
   }
   for (const e of edges) {
-    const pa = normProject(nodeById.get(e.source_id)?.project_id);
-    const pb = normProject(nodeById.get(e.target_id)?.project_id);
+    const pa = groupKeyOf(nodeById.get(e.source_id)!, groupBy);
+    const pb = groupKeyOf(nodeById.get(e.target_id)!, groupBy);
     addProjAff(pa, pb, edgeWeight(e.predicate));
   }
   for (const rid of roots) {
-    const proj = normProject(nodeById.get(rid)!.project_id);
+    const proj = groupKeyOf(nodeById.get(rid)!, groupBy);
     if (!rootsByProject.has(proj)) rootsByProject.set(proj, []);
     rootsByProject.get(proj)!.push(rid);
   }
@@ -480,7 +559,9 @@ export function buildMaceLayout(
     let sum = 0;
     let wSum = 0;
     for (const { otherId, weight } of links) {
-      const op = normProject(nodeById.get(otherId)?.project_id);
+      const other = nodeById.get(otherId);
+      if (!other) continue;
+      const op = groupKeyOf(other, groupBy);
       const r = projRank.get(op);
       if (r !== undefined) {
         sum += r * weight;
@@ -743,8 +824,11 @@ export function buildMaceLayout(
     }
   }
 
-  // 8. Assemble LayoutNode records & compute bounds
+  // 8. Assemble LayoutNode records & compute bounds (including Future Horizon capsule tips!)
   const layoutNodes: LayoutNode[] = [];
+  const capsuleNodes: LayoutNode[] = [];
+  const activeAgents: LayoutNode[] = [];
+  let futureCapsuleCount = 0;
   const byId = new Map<string, LayoutNode>();
   let minX = Infinity;
   let maxX = -Infinity;
@@ -757,18 +841,24 @@ export function buildMaceLayout(
     const endMs = endParsed && endParsed > createdMs ? endParsed : null;
     const y = timeScale.timeToY(createdMs);
     const endY = endMs !== null ? timeScale.timeToY(endMs) : null;
+    const capsuleRevealMs = capsuleMsMap.get(n.id) ?? null;
+    const capsuleRevealY = capsuleRevealMs !== null ? timeScale.timeToY(capsuleRevealMs) : null;
+    const capsuleIsFuture = capsuleRevealMs !== null && capsuleRevealMs > nowMs;
+    const isActiveAgent = ACTIVE_STATUSES.has(n.status);
     const x = xMap.get(n.id) ?? 0;
     const kids = childrenOf.get(n.id) ?? [];
     const directChildrenCount = kids.length;
     const size = subtreeSize.get(n.id) ?? 1;
     const proj = normProject(n.project_id);
+    const gKey = groupKeyOf(n, groupBy);
     const isHub = directChildrenCount > 0;
     const isMajor =
       directChildrenCount >= 3 ||
       size >= 5 ||
       Boolean(n.has_pin) ||
+      capsuleRevealMs !== null ||
       n.priority <= 1 ||
-      ACTIVE_STATUSES.has(n.status) ||
+      isActiveAgent ||
       ALERT_STATUSES.has(n.status);
 
     // Node ring radius strictly reflects direct children count
@@ -781,6 +871,7 @@ export function buildMaceLayout(
       id: n.id,
       node: n,
       project: proj,
+      groupKey: gKey,
       parentId: parentOf.get(n.id) ?? null,
       childrenIds: kids,
       directChildrenCount,
@@ -788,6 +879,10 @@ export function buildMaceLayout(
       subtreeSize: size,
       createdMs,
       endMs,
+      capsuleRevealMs,
+      capsuleRevealY,
+      capsuleIsFuture,
+      isActiveAgent,
       x,
       y,
       endY,
@@ -800,17 +895,26 @@ export function buildMaceLayout(
 
     layoutNodes.push(ln);
     byId.set(n.id, ln);
+    if (capsuleRevealMs !== null) {
+      capsuleNodes.push(ln);
+      if (capsuleIsFuture) futureCapsuleCount++;
+    }
+    if (isActiveAgent) activeAgents.push(ln);
 
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
+    if (capsuleRevealY !== null) {
+      if (capsuleRevealY < minY) minY = capsuleRevealY;
+      if (capsuleRevealY > maxY) maxY = capsuleRevealY;
+    }
 
-    const reg = countryByProject.get(proj);
+    const reg = countryByProject.get(gKey);
     if (reg) {
       reg.count++;
       if (DONE_STATUSES.has(n.status)) reg.doneCount++;
-      if (ACTIVE_STATUSES.has(n.status)) reg.activeCount++;
+      if (isActiveAgent) reg.activeCount++;
       if (ALERT_STATUSES.has(n.status)) reg.alertCount++;
       if (y < reg.yMin) reg.yMin = y;
       if (y > reg.yMax) reg.yMax = y;
@@ -825,12 +929,16 @@ export function buildMaceLayout(
   }
 
   return {
+    groupBy,
     nodes: layoutNodes,
     byId,
     edges,
     edgesByNode,
     countries: countryRegions,
     countryByProject,
+    capsuleNodes,
+    futureCapsuleCount,
+    activeAgents,
     timeScale,
     bounds: { minX: minX - 80, maxX: maxX + 80, minY: minY - 80, maxY: maxY + 80 },
   };

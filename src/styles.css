@@ -88,6 +88,24 @@ body,
   border-radius: 50%;
   background: #b8cad6;
   box-shadow: 0 0 8px rgba(210, 228, 240, 0.55);
+  transition: background 0.25s, box-shadow 0.25s;
+}
+
+.brand-dot.sync {
+  background: #d6be8c;
+  box-shadow: 0 0 12px rgba(214, 190, 140, 0.9);
+}
+
+.active-radar-btn {
+  color: #e6cfa0 !important;
+  border-color: rgba(214, 190, 140, 0.42) !important;
+  background: rgba(214, 190, 140, 0.08) !important;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.active-radar-btn:hover {
+  background: rgba(214, 190, 140, 0.16) !important;
 }
 
 .brand-name {
@@ -650,6 +668,103 @@ body,
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 8px 10px;
+}
+
+.capsule-box {
+  background: rgba(140, 182, 214, 0.06);
+  border: 1px solid rgba(176, 212, 236, 0.28);
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+
+/* Interactive Playhead Time Slice Window */
+.slice-win {
+  width: 410px;
+}
+
+.slice-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(10, 15, 24, 0.65);
+}
+
+.slice-spans {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.slice-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 78px;
+  gap: 5px;
+}
+
+.slice-select {
+  background: rgba(8, 12, 20, 0.92);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: #c8d5e2;
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 5px;
+  outline: none;
+}
+
+.slice-select:focus {
+  border-color: var(--line-hi);
+}
+
+.slice-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  background: rgba(210, 226, 238, 0.03);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 9px;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+}
+
+.slice-row:hover {
+  border-color: var(--line-hi);
+  background: rgba(210, 226, 238, 0.08);
+}
+
+.slice-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.slice-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.slice-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.cap-tag {
+  color: #b8d8ee;
 }
 
 .letter-item {

@@ -5,10 +5,12 @@ import MaceCanvas, { MAX_ZOOM, MIN_ZOOM } from "./components/MaceCanvas";
 import PulseWindow from "./components/PulseWindow";
 import TableView from "./components/TableView";
 import TaskWindow, { type OpenWindowState } from "./components/TaskWindow";
+import TimeSliceWindow from "./components/TimeSliceWindow";
 import {
   buildMaceLayout,
   collectLineageTimestamps,
   tierLabel,
+  type GroupMode,
   type SelectedEdge,
   type ZoomTier,
 } from "./engine/maceLayout";
@@ -43,9 +45,12 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [liveSyncPulse, setLiveSyncPulse] = useState(false);
+  const lastRevRef = useRef<string>("");
 
-  // Map view & temporal controls
+  // Map view, grouping & temporal controls
   const [viewMode, setViewMode] = useState<"map" | "table">("map");
+  const [groupBy, setGroupBy] = useState<GroupMode>("project");
   const [direction, setDirection] = useState<TimeDirection>("up");
   const [foldGaps, setFoldGaps] = useState(true);
   const [focusFold, setFocusFold] = useState(false);
@@ -61,7 +66,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [statusFilter, setStatusFilter] = useState("");
-  const [visibleProjects, setVisibleProjects] = useState<Set<string> | null>(null);
+  const [visibleGroups, setVisibleGroups] = useState<Set<string> | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Focus (node OR edge), Matryoshka unfold/fold state, and navigation trail
@@ -71,35 +76,49 @@ export default function App() {
   const [focusReq, setFocusReq] = useState<{ id: string; seq: number } | null>(null);
   const [unfoldedIds, setUnfoldedIds] = useState<Set<string>>(new Set());
   const [foldedIds, setFoldedIds] = useState<Set<string>>(new Set());
+  const activeAgentIdxRef = useRef(0);
+
+  // Interactive Playhead & floating TimeSliceWindow
+  const [playheadMs, setPlayheadMs] = useState<number | null>(null);
+  const [playheadWindowHours, setPlayheadWindowHours] = useState(24);
+  const [slicePos, setSlicePos] = useState({ x: 84, y: 74, z: 22 });
 
   // Floating draggable Task Windows (double-click to open, × to close)
   const [windows, setWindows] = useState<OpenWindowState[]>([]);
-  const zCounterRef = useRef(20);
+  const zCounterRef = useRef(24);
 
   // Optional floating Pulse (Pins / Letters / Statuses) window
   const [pulseOpen, setPulseOpen] = useState(false);
   const [pulsePos, setPulsePos] = useState({ x: 860, y: 74, z: 18 });
 
-  const hydrateBoard = useCallback(async (board: BoardInfo) => {
+  const hydrateBoard = useCallback(async (board: BoardInfo, silent = false) => {
     setInfo(board);
-    const [tree, pinRows, notifRows] = await Promise.all([
+    const [tree, pinRows, notifRows, rev] = await Promise.all([
       api.getTree(),
       api.getPins().catch(() => [] as PinRecord[]),
       api.getNotifications(80).catch(() => [] as NotificationRecord[]),
+      api.getBoardRevision().catch(() => ""),
     ]);
+    lastRevRef.current = rev;
     setNodes(tree.nodes);
     setEdges(tree.edges ?? []);
     setPins(pinRows);
     setNotifications(notifRows);
-    setSelectedId(null);
-    setSelectedEdge(null);
-    setFocusFold(false);
-    setTrail([]);
-    setWindows([]);
-    setUnfoldedIds(new Set());
-    setFoldedIds(new Set());
-    setVisibleProjects(null);
-    setResetSeq((s) => s + 1);
+    if (!silent) {
+      setSelectedId(null);
+      setSelectedEdge(null);
+      setFocusFold(false);
+      setPlayheadMs(null);
+      setTrail([]);
+      setWindows([]);
+      setUnfoldedIds(new Set());
+      setFoldedIds(new Set());
+      setVisibleGroups(null);
+      setResetSeq((s) => s + 1);
+    } else {
+      setLiveSyncPulse(true);
+      setTimeout(() => setLiveSyncPulse(false), 900);
+    }
   }, []);
 
   const loadBoard = useCallback(
@@ -108,7 +127,7 @@ export default function App() {
       setError("");
       try {
         const board = await api.openBoard(path);
-        await hydrateBoard(board);
+        await hydrateBoard(board, false);
         localStorage.setItem("thalamus-beta:last-board", path);
       } catch (e) {
         setError(String(e));
@@ -124,7 +143,7 @@ export default function App() {
     setError("");
     try {
       const board = await api.openDemoBoard();
-      await hydrateBoard(board);
+      await hydrateBoard(board, false);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -137,6 +156,27 @@ export default function App() {
     if (last) void loadBoard(last);
     else void loadDemo();
   }, [loadBoard, loadDemo]);
+
+  // Live Read-Only SQLite Watcher (Tauri desktop): polls db + wal mtime/size every 3s without locking
+  useEffect(() => {
+    if (!api.isDesktopRuntime() || !info) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const rev = await api.getBoardRevision();
+        if (!cancelled && rev && lastRevRef.current && rev !== lastRevRef.current) {
+          const fresh = await api.reloadBoard();
+          if (!cancelled) await hydrateBoard(fresh, true);
+        }
+      } catch {
+        // Silent retry on next tick if writer is mid-rename
+      }
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [info, hydrateBoard]);
 
   const pickBoard = async () => {
     if (!api.isDesktopRuntime()) return;
@@ -159,7 +199,6 @@ export default function App() {
 
   const hasSelection = activeFocusIds.length > 0;
 
-  // Automatically disable Focus Fold when selection clears
   useEffect(() => {
     if (!hasSelection && focusFold) setFocusFold(false);
   }, [hasSelection, focusFold]);
@@ -169,18 +208,23 @@ export default function App() {
     return collectLineageTimestamps(nodes, edges, activeFocusIds);
   }, [focusFold, activeFocusIds, nodes, edges]);
 
-  // Build 2-Pass Weighted MACE x Y=Time layout (with optional Focus Gap-Fold)
+  // Build 2-Pass Weighted MACE x Y=Time layout (with Capsules/Future Horizon + Role/Pin grouping)
   const layout = useMemo(
     () =>
       buildMaceLayout(nodes, edges, {
         direction,
         foldGaps,
         focusFoldTimestampsMs,
+        groupBy,
       }),
-    [nodes, edges, direction, foldGaps, focusFoldTimestampsMs],
+    [nodes, edges, direction, foldGaps, focusFoldTimestampsMs, groupBy],
   );
 
-  // Trigger camera frame on the folded lineage whenever Focus Fold turns on or changes selection
+  const switchGroupBy = (next: GroupMode) => {
+    setGroupBy(next);
+    setVisibleGroups(null);
+  };
+
   const toggleFocusFold = useCallback(() => {
     if (!hasSelection) return;
     setFocusFold((prev) => {
@@ -244,6 +288,13 @@ export default function App() {
     [selectedId],
   );
 
+  const cycleActiveAgent = useCallback(() => {
+    if (layout.activeAgents.length === 0) return;
+    const target = layout.activeAgents[activeAgentIdxRef.current % layout.activeAgents.length];
+    activeAgentIdxRef.current += 1;
+    jumpToNode(target.id);
+  }, [layout.activeAgents, jumpToNode]);
+
   const stepBackTrail = useCallback(() => {
     setTrail((prev) => {
       if (prev.length === 0) return prev;
@@ -255,7 +306,7 @@ export default function App() {
     });
   }, []);
 
-  // Floating draggable Task Windows (double-click to open, multiple allowed)
+  // Floating draggable Task Windows
   const openTaskWindow = useCallback((id: string) => {
     const nextZ = ++zCounterRef.current;
     setWindows((prev) => {
@@ -296,11 +347,18 @@ export default function App() {
     setWindows((prev) => prev.filter((w) => w.id !== id));
   }, []);
 
+  const handleSetPlayhead = useCallback((ms: number | null) => {
+    setPlayheadMs(ms);
+    if (ms !== null) {
+      setSlicePos((p) => ({ ...p, z: ++zCounterRef.current }));
+    }
+  }, []);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const inInput = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
+      const inInput = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -314,13 +372,17 @@ export default function App() {
       }
       if (e.key === "Escape") {
         if (inInput) {
-          (target as HTMLInputElement).blur();
+          (target as HTMLElement).blur();
           setSearchFocused(false);
           return;
         }
         if (windows.length > 0) {
           const topWin = [...windows].sort((a, b) => b.z - a.z)[0];
           closeWindow(topWin.id);
+          return;
+        }
+        if (playheadMs !== null) {
+          setPlayheadMs(null);
           return;
         }
         if (pulseOpen) {
@@ -351,19 +413,23 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [windows, pulseOpen, closeWindow, stepBackTrail, hasSelection, toggleFocusFold]);
+  }, [windows, playheadMs, pulseOpen, closeWindow, stepBackTrail, hasSelection, toggleFocusFold]);
 
-  const toggleProject = (proj: string) => {
-    setVisibleProjects((prev) => {
-      if (!prev) return new Set([proj]);
+  const toggleGroupChip = (key: string) => {
+    setVisibleGroups((prev) => {
+      if (!prev) return new Set([key]);
       const next = new Set(prev);
-      if (next.has(proj)) next.delete(proj);
-      else next.add(proj);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next.size === 0 ? null : next;
     });
   };
 
-  const topProjects = useMemo(() => (info?.projects ?? []).slice(0, 7), [info]);
+  // Top territories for bottom filter chips (adapts to Project / Role / Pins!)
+  const topGroups = useMemo(
+    () => [...layout.countries].sort((a, b) => b.count - a.count).slice(0, 7),
+    [layout.countries],
+  );
 
   const handleSliderChange = (raw: number) => {
     const z = sliderToZoom(raw);
@@ -380,7 +446,7 @@ export default function App() {
           selectedId={selectedId}
           selectedEdge={selectedEdge}
           searchMatches={searchMatches}
-          visibleProjects={visibleProjects}
+          visibleProjects={visibleGroups}
           statusFilter={statusFilter}
           showEdges={showEdges}
           unfoldedIds={unfoldedIds}
@@ -394,6 +460,9 @@ export default function App() {
             setZoomVal(z);
             setPxPerDay(ppd);
           }}
+          playheadMs={playheadMs}
+          playheadWindowHours={playheadWindowHours}
+          onSetPlayheadMs={handleSetPlayhead}
           focusRequest={focusReq}
           resetSeq={resetSeq}
           zoomRequest={zoomReq}
@@ -404,7 +473,7 @@ export default function App() {
           layout={layout}
           query={query}
           statusFilter={statusFilter}
-          visibleProjects={visibleProjects}
+          visibleProjects={visibleGroups}
           onOpenWindow={openTaskWindow}
           onJumpOnMap={jumpToNode}
         />
@@ -413,10 +482,19 @@ export default function App() {
       {/* Minimal Floating Top Glass HUD Pills (100% English) */}
       <div className="hud-top">
         <div className="hud-pill brand-pill">
-          <span className="brand-dot" />
+          <span className={"brand-dot" + (liveSyncPulse ? " sync" : "")} />
           <span className="brand-name">THALAMUS β</span>
           <span className="hud-sep">·</span>
-          <span className="hud-dim">read-only</span>
+          <span className="hud-dim">{api.isDesktopRuntime() ? "live ro" : "read-only"}</span>
+          {layout.activeAgents.length > 0 && (
+            <button
+              className="hud-btn active-radar-btn"
+              onClick={cycleActiveAgent}
+              title={`Active agents: ${layout.activeAgents.map((a) => a.node.assigned_to || a.id).join(", ")} (click to locate)`}
+            >
+              ◉ {layout.activeAgents.length} active
+            </button>
+          )}
           {api.isDesktopRuntime() && (
             <button className="hud-btn" onClick={pickBoard} title="Open task_board.db">
               Open…
@@ -482,6 +560,27 @@ export default function App() {
           )}
         </div>
 
+        {/* X-Axis Regrouping Pill: Project | Role | Pins */}
+        {viewMode === "map" && (
+          <div className="hud-pill seg-pill" title="Regroup map territories & trees along X">
+            {(
+              [
+                ["project", "Project"],
+                ["role", "Role"],
+                ["pins", "Pins"],
+              ] as const
+            ).map(([gKey, lbl]) => (
+              <button
+                key={gKey}
+                className={"hud-seg" + (groupBy === gKey ? " on" : "")}
+                onClick={() => switchGroupBy(gKey)}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Smooth Zoom Slider Pill */}
         {viewMode === "map" && (
           <div className="hud-pill zoom-pill" title="Zoom scale (1 Countries · 2 Cities · 3 Streets)">
@@ -512,7 +611,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Y = Time Controls: Arrow-Only ↑/↓ + Gaps + Focus Fold + Edges + Fit */}
+        {/* Y = Time Controls: Arrow-Only ↑/↓ + Gaps + Edges + Focus Fold + Fit */}
         {viewMode === "map" && (
           <div className="hud-pill">
             <button
@@ -556,7 +655,7 @@ export default function App() {
                 setFocusFold(false);
                 setResetSeq((s) => s + 1);
               }}
-              title="Fit all projects (0)"
+              title="Fit all territories (0)"
             >
               Fit
             </button>
@@ -650,24 +749,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Bottom subtle floating Country filter chips + English hint */}
+      {/* Bottom subtle floating Territory filter chips (adapts to Project / Role / Pins) */}
       <div className="hud-bottom">
         <div className="hud-pill chips-pill">
           <button
-            className={"chip" + (!visibleProjects ? " on" : "")}
-            onClick={() => setVisibleProjects(null)}
+            className={"chip" + (!visibleGroups ? " on" : "")}
+            onClick={() => setVisibleGroups(null)}
           >
-            All ({info?.tasks ?? 0})
+            All ({layout.nodes.length})
           </button>
-          {topProjects.map((p) => {
-            const on = visibleProjects?.has(p.project_id) ?? false;
+          {topGroups.map((g) => {
+            const on = visibleGroups?.has(g.project) ?? false;
             return (
               <button
-                key={p.project_id}
+                key={g.project}
                 className={"chip" + (on ? " on" : "")}
-                onClick={() => toggleProject(p.project_id)}
+                onClick={() => toggleGroupChip(g.project)}
               >
-                {p.project_id} <span className="hud-dim">{p.count}</span>
+                {g.project} <span className="hud-dim">{g.count}</span>
               </button>
             );
           })}
@@ -683,9 +782,27 @@ export default function App() {
             ? "Loading…"
             : error
               ? error
-              : "wheel: zoom · drag left ruler / Shift+scroll: Y scale · click node or edge: lineage · F: focus fold · 2× click: task window"}
+              : "click left ruler: time slice playhead · drag ruler: Y scale · click node/edge: lineage · F: focus fold · 2×: window"}
         </div>
       </div>
+
+      {/* Floating Draggable Time Slice Window (opens when clicking the left time ruler) */}
+      {playheadMs !== null && (
+        <TimeSliceWindow
+          layout={layout}
+          playheadMs={playheadMs}
+          windowHours={playheadWindowHours}
+          x={slicePos.x}
+          y={slicePos.y}
+          z={slicePos.z}
+          onWindowHoursChange={setPlayheadWindowHours}
+          onFocus={() => setSlicePos((p) => ({ ...p, z: ++zCounterRef.current }))}
+          onMove={(x, y) => setSlicePos((p) => ({ ...p, x, y }))}
+          onClose={() => setPlayheadMs(null)}
+          onJumpToNode={jumpToNode}
+          onOpenWindow={openTaskWindow}
+        />
+      )}
 
       {/* Floating Draggable Pulse Window (closed by default) */}
       {pulseOpen && info && (

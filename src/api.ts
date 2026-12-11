@@ -41,3 +41,9 @@ export const getNotifications = async (limit = 60): Promise<NotificationRecord[]
 
 export const search = async (query: string): Promise<SearchHit[]> =>
   inTauri ? invoke<SearchHit[]>("search", { query }) : (await mock()).search(query);
+
+export const getBoardRevision = async (): Promise<string> =>
+  inTauri ? invoke<string>("get_board_revision") : "dev-static";
+
+export const reloadBoard = async (): Promise<BoardInfo> =>
+  inTauri ? invoke<BoardInfo>("reload_board") : (await mock()).openDemoBoard();

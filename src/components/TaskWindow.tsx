@@ -88,6 +88,35 @@ export default function TaskWindow({
     : [];
   const handoff = typeof extra.handoff_note === "string" ? extra.handoff_note : "";
 
+  // Resolve Time Capsule from layout node OR raw detail.extra.capsule (works even in filtered views like Pins)
+  const rawExtraCap = (() => {
+    const c = extra.capsule;
+    if (!c) return null;
+    if (typeof c === "string") {
+      try {
+        return JSON.parse(c) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    }
+    return typeof c === "object" ? (c as Record<string, unknown>) : null;
+  })();
+  const capsuleInfo = ln?.node.capsule ?? (rawExtraCap && rawExtraCap.reveal_at
+    ? {
+        reveal_at: String(rawExtraCap.reveal_at),
+        promise: rawExtraCap.promise ? String(rawExtraCap.promise) : null,
+        owner: rawExtraCap.owner ? String(rawExtraCap.owner) : null,
+        verdict:
+          typeof rawExtraCap.verdict === "string"
+            ? rawExtraCap.verdict
+            : rawExtraCap.verdict && typeof rawExtraCap.verdict === "object"
+              ? String((rawExtraCap.verdict as Record<string, unknown>).value ?? "revealed")
+              : null,
+      }
+    : null);
+  const capsuleRevealMs = capsuleInfo ? parseTaskTime(capsuleInfo.reveal_at) : null;
+  const capsuleIsFuture = capsuleRevealMs !== null && capsuleRevealMs > Date.now();
+
   const copyId = () => {
     void navigator.clipboard?.writeText(win.id);
     setCopied(true);
@@ -159,6 +188,26 @@ export default function TaskWindow({
                 <span>{endMs ? formatDateTime(endMs) : "open"}</span>
                 {durationStr && <span className="life-dur">{durationStr}</span>}
               </div>
+            )}
+
+            {capsuleInfo && (
+              <section className="win-sec capsule-box">
+                <div className="sec-h">
+                  ⧗ Time Capsule · {capsuleIsFuture ? "Sealed (Future)" : "Revealed"}
+                </div>
+                <div className="mono-sm" style={{ marginBottom: 4 }}>
+                  Reveal at: {capsuleRevealMs ? formatDateTime(capsuleRevealMs) : capsuleInfo.reveal_at}
+                  {capsuleInfo.owner ? ` · owner: ${capsuleInfo.owner}` : ""}
+                </div>
+                {capsuleInfo.promise && (
+                  <div className="win-desc">{capsuleInfo.promise}</div>
+                )}
+                {capsuleInfo.verdict && (
+                  <div className="mono-sm" style={{ marginTop: 4, color: "#c4d8d2" }}>
+                    Verdict: {capsuleInfo.verdict}
+                  </div>
+                )}
+              </section>
             )}
 
             {(parentNode || childNodes.length > 0 || edges.length > 0) && (

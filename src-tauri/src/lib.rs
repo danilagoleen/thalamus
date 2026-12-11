@@ -55,6 +55,17 @@ fn search(query: String, state: State<'_, BoardState>) -> Result<Value, String> 
     with_board(&state, |board| db::search(board, &query))
 }
 
+#[tauri::command]
+fn get_board_revision(state: State<'_, BoardState>) -> Result<String, String> {
+    with_board(&state, |board| Ok(db::revision(board)))
+}
+
+#[tauri::command]
+fn reload_board(state: State<'_, BoardState>) -> Result<Value, String> {
+    let path = with_board(&state, |board| Ok(board.path.clone()))?;
+    install(db::open(&path)?, &state)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -66,7 +77,9 @@ pub fn run() {
             get_task,
             get_pins,
             get_notifications,
-            search
+            search,
+            get_board_revision,
+            reload_board
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

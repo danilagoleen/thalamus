@@ -28,7 +28,7 @@ export default function TableView({
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = layout.nodes.filter((ln) => {
-      if (visibleProjects && visibleProjects.size > 0 && !visibleProjects.has(ln.project)) {
+      if (visibleProjects && visibleProjects.size > 0 && !visibleProjects.has(ln.groupKey)) {
         return false;
       }
       if (statusFilter && ln.node.status !== statusFilter) return false;

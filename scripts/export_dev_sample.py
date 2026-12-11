@@ -75,6 +75,12 @@ def export_board(db_path: Path, out_path: Path, days: int) -> dict[str, int]:
         if tid in by_id:
             selected_ids.add(tid)
 
+    # Also pull in all tasks carrying a Time Capsule (`extra.capsule`) or currently active (`claimed`/`in_progress`)
+    for r in all_rows:
+        ex = extra_by_id.get(r["id"], {})
+        if ex.get("capsule") or (r.get("status") in ("claimed", "in_progress", "running")):
+            selected_ids.add(r["id"])
+
     # Pull complete ancestor chains so every subtree has an intact root
     frontier = list(selected_ids)
     while frontier:
@@ -96,6 +102,22 @@ def export_board(db_path: Path, out_path: Path, days: int) -> dict[str, int]:
         status_counts[r.get("status") or "unknown"] += 1
         desc_raw = (r.get("description") or "").strip()
         preview = " ".join(desc_raw.split())[:150] if desc_raw else ""
+        raw_cap = ex.get("capsule")
+        if isinstance(raw_cap, str):
+            try:
+                raw_cap = json.loads(raw_cap)
+            except Exception:
+                raw_cap = None
+        capsule = None
+        if isinstance(raw_cap, dict) and raw_cap.get("reveal_at"):
+            v = raw_cap.get("verdict")
+            verdict_str = v if isinstance(v, str) else (v.get("value") if isinstance(v, dict) else None)
+            capsule = {
+                "reveal_at": str(raw_cap.get("reveal_at")),
+                "promise": raw_cap.get("promise") or None,
+                "owner": raw_cap.get("owner") or None,
+                "verdict": verdict_str or None,
+            }
         nodes.append(
             {
                 "id": r["id"],
@@ -118,6 +140,7 @@ def export_board(db_path: Path, out_path: Path, days: int) -> dict[str, int]:
                 "tags": ex.get("tags") if isinstance(ex.get("tags"), list) else [],
                 "has_pin": tid in pinned_ids,
                 "preview": preview,
+                "capsule": capsule,
             }
         )
 

@@ -225,4 +225,44 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
     expect(lin.allHighlighted.has("b")).toBe(true);
     expect(lin.selectedEdge?.kind).toBe("edge");
   });
+
+  it("extends Y=time into Future Horizon past NOW for Time Capsules", () => {
+    const nowMs = Date.parse("2026-12-11T12:00:00Z");
+    const revealIso = "2026-12-18T00:00:00Z";
+    const nodes: TaskNode[] = [
+      makeNode({ id: "past", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({
+        id: "cap",
+        created_at: "2026-12-05T00:00:00Z",
+        capsule: { reveal_at: revealIso, promise: "Verify invariants", owner: "Devin", verdict: null },
+      }),
+    ];
+    const layout = buildMaceLayout(nodes, [], { direction: "up", foldGaps: false, nowMs });
+    const cap = layout.byId.get("cap")!;
+    expect(layout.timeScale.hasFuture).toBe(true);
+    expect(layout.futureCapsuleCount).toBe(1);
+    expect(cap.capsuleIsFuture).toBe(true);
+    expect(cap.capsuleRevealY).not.toBeNull();
+    // In "up" mode, future reveal_at sits ABOVE NOW (smaller Y than nowY)
+    expect(cap.capsuleRevealY!).toBeLessThan(layout.timeScale.nowY);
+    expect(layout.timeScale.nowY).toBeLessThan(cap.y);
+  });
+
+  it("regroups territories dynamically by Role and isolates pinned lineages in Pins mode", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "r1", project_id: "P1", assigned_to: "Phi", status: "claimed", created_at: "2026-12-01T00:00:00Z" }),
+      makeNode({ id: "c1", parent_id: "r1", project_id: "P1", assigned_to: "Phi", has_pin: true, created_at: "2026-12-02T00:00:00Z" }),
+      makeNode({ id: "r2", project_id: "P2", assigned_to: "Zeta", created_at: "2026-12-03T00:00:00Z" }),
+      makeNode({ id: "noise", project_id: "P2", assigned_to: "Devin", created_at: "2026-12-04T00:00:00Z" }),
+    ];
+
+    const byRole = buildMaceLayout(nodes, [], { direction: "up", foldGaps: false, groupBy: "role" });
+    expect(byRole.countries.map((c) => c.project).sort()).toEqual(["Devin", "Phi", "Zeta"]);
+    expect(byRole.activeAgents.map((a) => a.id)).toEqual(["r1"]);
+
+    const byPins = buildMaceLayout(nodes, [], { direction: "up", foldGaps: false, groupBy: "pins" });
+    // Only pinned task c1 and its ancestor r1 survive in Pins mode
+    expect(byPins.nodes.map((n) => n.id).sort()).toEqual(["c1", "r1"]);
+    expect(byPins.countries.map((c) => c.project)).toEqual(["Phi"]);
+  });
 });
