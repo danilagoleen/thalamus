@@ -25,6 +25,7 @@ import type {
   Edge,
   NotificationRecord,
   PinRecord,
+  SemanticPair,
   TaskNode,
 } from "./types";
 
@@ -45,6 +46,7 @@ export default function App() {
   const [info, setInfo] = useState<BoardInfo | null>(null);
   const [nodes, setNodes] = useState<TaskNode[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
+  const [semanticPairs, setSemanticPairs] = useState<SemanticPair[]>([]);
   const [pins, setPins] = useState<PinRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -113,6 +115,14 @@ export default function App() {
     lastRevRef.current = rev;
     setNodes(tree.nodes);
     setEdges(tree.edges ?? []);
+    if (tree.semantic_pairs && tree.semantic_pairs.length > 0) {
+      setSemanticPairs(tree.semantic_pairs);
+    } else {
+      api
+        .getSemanticPairs(0.44, 4)
+        .then((pairs) => setSemanticPairs(pairs ?? []))
+        .catch(() => setSemanticPairs([]));
+    }
     setPins(pinRows);
     setNotifications(notifRows);
     if (!silent) {
@@ -225,7 +235,7 @@ export default function App() {
     return collectLineageTimestamps(nodes, edges, activeFocusIds);
   }, [isolatedBranchRootId, focusFold, activeFocusIds, nodes, edges]);
 
-  // Build 2-Pass Weighted MACE x Y=Time layout (with Capsules/Future Horizon + Role/Pin grouping)
+  // Build 2-Pass Weighted MACE x Y=Time layout (with Gemma Semantic X-Clustering, Capsules/Future Horizon + Role/Pin grouping)
   const layout = useMemo(
     () =>
       buildMaceLayout(nodes, edges, {
@@ -233,8 +243,9 @@ export default function App() {
         foldGaps,
         focusFoldTimestampsMs,
         groupBy,
+        semanticPairs,
       }),
-    [nodes, edges, direction, foldGaps, focusFoldTimestampsMs, groupBy],
+    [nodes, edges, direction, foldGaps, focusFoldTimestampsMs, groupBy, semanticPairs],
   );
 
   const switchGroupBy = (next: GroupMode) => {
@@ -955,7 +966,7 @@ export default function App() {
             ? "Loading…"
             : error
               ? error
-              : "click ruler: time slice · drag ruler: Y scale · ↑↓[]: step tree · I: isolate branch · B: atlas · 2×: window"}
+              : "1× click: Focus Bloom · 2× click: task window · Esc: fold back · click ruler: time slice · B: atlas"}
         </div>
       </div>
 

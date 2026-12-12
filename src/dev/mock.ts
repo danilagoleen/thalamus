@@ -4,6 +4,7 @@ import type {
   NotificationRecord,
   PinRecord,
   SearchHit,
+  SemanticPair,
   TaskDetail,
   TreeAnswer,
 } from "../types";
@@ -13,6 +14,7 @@ type MockDataset = {
   tree: TreeAnswer;
   pins?: PinRecord[];
   notifications?: NotificationRecord[];
+  semantic_pairs?: SemanticPair[];
   details: Record<string, TaskDetail>;
 };
 
@@ -53,6 +55,10 @@ export const mockApi = {
   openDemoBoard: async (): Promise<BoardInfo> => (await getData()).info,
   getTree: async (): Promise<TreeAnswer> => (await getData()).tree,
   getPins: async (): Promise<PinRecord[]> => (await getData()).pins ?? [],
+  getSemanticPairs: async (): Promise<SemanticPair[]> => {
+    const data = await getData();
+    return data.semantic_pairs ?? data.tree.semantic_pairs ?? [];
+  },
   getNotifications: async (limit = 60): Promise<NotificationRecord[]> =>
     ((await getData()).notifications ?? []).slice(0, limit),
   getTask: async (id: string): Promise<TaskDetail> => {

@@ -6,7 +6,7 @@
 
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -417,6 +417,175 @@ pub fn search(board: &Board, query: &str) -> Result<Value, String> {
     Ok(Value::Array(rows.into_iter().map(Value::Object).collect()))
 }
 
+fn default_vectors_path() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".vetka").join("task_vectors.json"))
+}
+
+fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let mut s0 = 0.0f32;
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    let mut s3 = 0.0f32;
+    let mut i = 0;
+    while i + 4 <= n {
+        s0 += a[i] * b[i];
+        s1 += a[i + 1] * b[i + 1];
+        s2 += a[i + 2] * b[i + 2];
+        s3 += a[i + 3] * b[i + 3];
+        i += 4;
+    }
+    let mut acc = (s0 + s1) + (s2 + s3);
+    while i < n {
+        acc += a[i] * b[i];
+        i += 1;
+    }
+    acc
+}
+
+/// Strictly read-only semantic sibling pair extraction from a precomputed
+/// VETKA Gemma vector cache (`~/.vetka/task_vectors.json`).
+/// Returns compact intra-project `{ a, b, sim }` pairs; gracefully returns `[]`
+/// if the cache does not exist or cannot be parsed.
+pub fn semantic_pairs_from_file(
+    vec_path: &Path,
+    id_to_project: &HashMap<String, String>,
+    min_cos: f32,
+    top_k: usize,
+) -> Vec<Value> {
+    if top_k == 0 || id_to_project.is_empty() || !vec_path.is_file() {
+        return Vec::new();
+    }
+    let raw = match fs::read_to_string(vec_path) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let parsed: Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let obj = match parsed.as_object() {
+        Some(o) => o,
+        None => return Vec::new(),
+    };
+
+    // Group L2-normalized vectors by project so semantic gravity respects project boundaries.
+    let mut by_project: HashMap<String, Vec<(String, Vec<f32>)>> = HashMap::new();
+    for (tid, proj) in id_to_project {
+        let entry = match obj.get(tid) {
+            Some(e) => e,
+            None => continue,
+        };
+        let arr = match entry.get("v").and_then(|v| v.as_array()) {
+            Some(a) if !a.is_empty() => a,
+            _ => continue,
+        };
+        let mut vec = Vec::with_capacity(arr.len());
+        let mut norm_sq = 0.0f32;
+        for val in arr {
+            let f = val.as_f64().unwrap_or(0.0) as f32;
+            norm_sq += f * f;
+            vec.push(f);
+        }
+        let norm = norm_sq.sqrt();
+        if norm <= 1e-6 {
+            continue;
+        }
+        let inv = 1.0 / norm;
+        for f in &mut vec {
+            *f *= inv;
+        }
+        by_project
+            .entry(proj.clone())
+            .or_default()
+            .push((tid.clone(), vec));
+    }
+
+    let mut best_pairs: HashMap<(String, String), f32> = HashMap::new();
+    for (_proj, mut items) in by_project {
+        if items.len() < 2 {
+            continue;
+        }
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        // Bound work per project so even giant boards stay sub-100ms.
+        if items.len() > 600 {
+            items.drain(0..items.len() - 600);
+        }
+        let n = items.len();
+        let mut neighbors: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let sim = dot_f32(&items[i].1, &items[j].1);
+                if sim >= min_cos {
+                    neighbors[i].push((j, sim));
+                    neighbors[j].push((i, sim));
+                }
+            }
+        }
+        for i in 0..n {
+            let list = &mut neighbors[i];
+            list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            list.truncate(top_k);
+            for &(j, sim) in list.iter() {
+                let (a, b) = if items[i].0 < items[j].0 {
+                    (items[i].0.clone(), items[j].0.clone())
+                } else {
+                    (items[j].0.clone(), items[i].0.clone())
+                };
+                best_pairs
+                    .entry((a, b))
+                    .and_modify(|v| {
+                        if sim > *v {
+                            *v = sim;
+                        }
+                    })
+                    .or_insert(sim);
+            }
+        }
+    }
+
+    let mut out: Vec<((String, String), f32)> = best_pairs.into_iter().collect();
+    out.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    out.into_iter()
+        .map(|((a, b), sim)| {
+            let rounded = (sim * 1000.0).round() / 1000.0;
+            serde_json::json!({ "a": a, "b": b, "sim": rounded })
+        })
+        .collect()
+}
+
+pub fn semantic_pairs(board: &Board, min_cos: f32, top_k: usize) -> Result<Value, String> {
+    let vec_path = match default_vectors_path() {
+        Some(p) if p.is_file() => p,
+        _ => return Ok(Value::Array(Vec::new())),
+    };
+    let rows = query_maps(
+        &board.conn,
+        "SELECT id, COALESCE(NULLIF(project_id, ''), '(none)') AS project_id FROM tasks",
+        &[],
+    )?;
+    let mut id_to_project = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if let (Some(id), Some(proj)) = (
+            row.get("id").and_then(|v| v.as_str()),
+            row.get("project_id").and_then(|v| v.as_str()),
+        ) {
+            id_to_project.insert(id.to_string(), proj.to_string());
+        }
+    }
+    let pairs = semantic_pairs_from_file(
+        &vec_path,
+        &id_to_project,
+        min_cos.clamp(0.1, 0.99),
+        top_k.clamp(1, 12),
+    );
+    Ok(Value::Array(pairs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,5 +709,37 @@ mod tests {
         assert_eq!(cap["capsule"]["reveal_at"], "2026-12-20T00:00:00Z");
         assert_eq!(cap["capsule"]["promise"], "Ship it");
         assert_eq!(cap["capsule"]["owner"], "Devin");
+    }
+
+    #[test]
+    fn semantic_pairs_reads_readonly_vectors_and_filters_by_project() {
+        let dir = std::env::temp_dir().join(format!("thalamus-beta-vec-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let vec_path = dir.join("task_vectors.json");
+        fs::write(
+            &vec_path,
+            r#"{
+                "t1": {"h": "1", "v": [1.0, 0.0, 0.0]},
+                "t2": {"h": "2", "v": [0.9, 0.43589, 0.0]},
+                "t3": {"h": "3", "v": [0.0, 0.0, 1.0]},
+                "q1": {"h": "4", "v": [1.0, 0.0, 0.0]}
+            }"#,
+        )
+        .unwrap();
+        let mut map = HashMap::new();
+        map.insert("t1".to_string(), "P".to_string());
+        map.insert("t2".to_string(), "P".to_string());
+        map.insert("t3".to_string(), "P".to_string());
+        map.insert("q1".to_string(), "Q".to_string());
+
+        let pairs = semantic_pairs_from_file(&vec_path, &map, 0.44, 4);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0]["a"], "t1");
+        assert_eq!(pairs[0]["b"], "t2");
+        assert!(pairs[0]["sim"].as_f64().unwrap() > 0.89);
+
+        // Missing file degrades cleanly to empty vec.
+        let missing = semantic_pairs_from_file(&dir.join("missing.json"), &map, 0.44, 4);
+        assert!(missing.is_empty());
     }
 }

@@ -51,7 +51,17 @@ export type BoardInfo = {
   edges?: number;
 };
 
-export type TreeAnswer = { nodes: TaskNode[]; edges: Edge[] };
+export type SemanticPair = {
+  a: string;
+  b: string;
+  sim: number;
+};
+
+export type TreeAnswer = {
+  nodes: TaskNode[];
+  edges: Edge[];
+  semantic_pairs?: SemanticPair[];
+};
 
 export type PinRecord = {
   pin_id: string;

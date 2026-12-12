@@ -66,6 +66,17 @@ fn reload_board(state: State<'_, BoardState>) -> Result<Value, String> {
     install(db::open(&path)?, &state)
 }
 
+#[tauri::command]
+fn get_semantic_pairs(
+    min_cos: Option<f32>,
+    top_k: Option<usize>,
+    state: State<'_, BoardState>,
+) -> Result<Value, String> {
+    with_board(&state, |board| {
+        db::semantic_pairs(board, min_cos.unwrap_or(0.44), top_k.unwrap_or(4))
+    })
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -79,7 +90,8 @@ pub fn run() {
             get_notifications,
             search,
             get_board_revision,
-            reload_board
+            reload_board,
+            get_semantic_pairs
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

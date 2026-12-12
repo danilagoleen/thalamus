@@ -9,7 +9,7 @@
  * - Node hub ring radius strictly reflects direct children count (`directChildrenCount`).
  * - Pure TypeScript, zero DOM dependencies, 100% Vitest-testable.
  */
-import type { Edge, TaskNode } from "../types";
+import type { Edge, SemanticPair, TaskNode } from "../types";
 import { buildTimeScale, parseTaskTime, type TimeDirection, type TimeScale } from "./time";
 
 export type ZoomTier = "countries" | "cities" | "streets";
@@ -102,6 +102,8 @@ export type MaceLayout = {
   phases: FacetCount[];
   branchingNodeCount: number;
   isolatedSingleCount: number;
+  semanticPairCount: number;
+  semanticSource: "gemma" | "title-fallback" | "none";
   capsuleNodes: LayoutNode[];
   futureCapsuleCount: number;
   activeAgents: LayoutNode[];
@@ -349,6 +351,234 @@ function orderProjectsByAffinity(
   return placed;
 }
 
+export type FocusBloomResult = {
+  targets: Map<string, { x: number; y: number; pulled: boolean }>;
+  coreSet: Set<string>;
+  pulledSet: Set<string>;
+  frameIds: string[];
+  bloomBounds: { minX: number; maxX: number; minY: number; maxY: number };
+};
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "from", "into", "that", "this", "not", "are", "was", "via",
+  "для", "при", "или", "без", "под", "над", "как", "что", "это", "все", "его", "она", "они",
+]);
+
+/**
+ * Lightweight offline fallback when `~/.vetka/task_vectors.json` is absent:
+ * computes deterministic intra-group `[TAG]` + title-token TF-IDF cosine pairs.
+ */
+export function computeTitleFallbackPairs(
+  nodes: TaskNode[],
+  groupBy: GroupMode,
+  minCos = 0.42,
+  topK = 4,
+): SemanticPair[] {
+  const byGroup = new Map<string, TaskNode[]>();
+  for (const n of nodes) {
+    const gk = groupKeyOf(n, groupBy);
+    if (!byGroup.has(gk)) byGroup.set(gk, []);
+    byGroup.get(gk)!.push(n);
+  }
+
+  const best = new Map<string, SemanticPair>();
+
+  for (const groupNodes of byGroup.values()) {
+    if (groupNodes.length < 2) continue;
+    const tokenMaps = new Map<string, Map<string, number>>();
+    const df = new Map<string, number>();
+
+    for (const n of groupNodes) {
+      const tf = new Map<string, number>();
+      const parsed = extractScopeTag(n.title);
+      if (parsed.tag) {
+        const tagKey = `__tag__${parsed.tag.toLowerCase()}`;
+        tf.set(tagKey, 2.4);
+      }
+      const words = n.title
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}_-]+/gu, " ")
+        .split(/\s+/)
+        .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+      for (const w of words) {
+        tf.set(w, (tf.get(w) ?? 0) + 1);
+      }
+      if (n.tags) {
+        for (const t of n.tags) {
+          const tk = `__meta__${String(t).trim().toLowerCase()}`;
+          if (tk.length > 8) tf.set(tk, (tf.get(tk) ?? 0) + 1.5);
+        }
+      }
+      if (tf.size === 0) continue;
+      tokenMaps.set(n.id, tf);
+      for (const tok of tf.keys()) {
+        df.set(tok, (df.get(tok) ?? 0) + 1);
+      }
+    }
+
+    const nDocs = groupNodes.length;
+    const vecs = new Map<string, Map<string, number>>();
+    const postings = new Map<string, string[]>();
+
+    for (const [id, tf] of tokenMaps.entries()) {
+      const vec = new Map<string, number>();
+      let normSq = 0;
+      for (const [tok, count] of tf.entries()) {
+        const docFreq = df.get(tok) ?? 1;
+        if (docFreq > Math.max(4, nDocs * 0.65) && !tok.startsWith("__tag__")) continue;
+        const idf = Math.log((nDocs + 1) / (docFreq + 1)) + 1;
+        const w = count * idf;
+        vec.set(tok, w);
+        normSq += w * w;
+      }
+      const norm = Math.sqrt(normSq);
+      if (norm <= 1e-6) continue;
+      for (const [tok, w] of vec.entries()) {
+        vec.set(tok, w / norm);
+        if (!postings.has(tok)) postings.set(tok, []);
+        postings.get(tok)!.push(id);
+      }
+      vecs.set(id, vec);
+    }
+
+    for (const [id, vec] of vecs.entries()) {
+      const dots = new Map<string, number>();
+      for (const [tok, w] of vec.entries()) {
+        const list = postings.get(tok);
+        if (!list || list.length > 180) continue;
+        for (const other of list) {
+          if (other === id) continue;
+          const ow = vecs.get(other)?.get(tok) ?? 0;
+          if (ow > 0) dots.set(other, (dots.get(other) ?? 0) + w * ow);
+        }
+      }
+      const top = [...dots.entries()]
+        .filter(([, s]) => s >= minCos)
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, topK);
+      for (const [other, sim] of top) {
+        const [a, b] = id < other ? [id, other] : [other, id];
+        const key = `${a}|${b}`;
+        const prev = best.get(key);
+        if (!prev || sim > prev.sim) {
+          best.set(key, { a, b, sim: Math.round(sim * 1000) / 1000 });
+        }
+      }
+    }
+  }
+
+  return [...best.values()].sort((a, b) => b.sim - a.sim || a.a.localeCompare(b.a));
+}
+
+/**
+ * Seriate branching epics inside a Country along X so semantically & structurally related trees
+ * (e.g. [INDEX] or [261002] clusters) stand adjacent, while honoring cross-project edge pull.
+ */
+function orderEpicsBySemanticAffinity(
+  epics: string[],
+  epicAffinity: Map<string, Map<string, number>>,
+  epicRankPull: Map<string, number>,
+  myProjRank: number,
+  parsedMs: Map<string, number>,
+  subtreeSize: Map<string, number>,
+): string[] {
+  if (epics.length <= 2) return epics.slice();
+
+  const getAff = (a: string, b: string) => epicAffinity.get(a)?.get(b) ?? 0;
+
+  // Build greedy chains starting from the largest/highest-affinity epic
+  const sortedSeeds = [...epics].sort((a, b) => {
+    const sa = subtreeSize.get(a) ?? 1;
+    const sb = subtreeSize.get(b) ?? 1;
+    return sb - sa || (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0);
+  });
+
+  const remaining = new Set(epics);
+  const placed: string[] = [sortedSeeds[0]];
+  remaining.delete(sortedSeeds[0]);
+
+  while (remaining.size > 0) {
+    let bestId = "";
+    let bestScore = -1;
+    let bestInsertEnd: "left" | "right" = "right";
+
+    const leftEnd = placed[0];
+    const rightEnd = placed[placed.length - 1];
+
+    for (const cand of remaining) {
+      const affL = getAff(cand, leftEnd);
+      const affR = getAff(cand, rightEnd);
+      // Also consider total affinity to the whole placed block so multi-way clusters stick tight
+      let tot = 0;
+      for (const p of placed) tot += getAff(cand, p);
+      const score = Math.max(affL, affR) * 2.2 + tot * 0.35;
+      if (
+        score > bestScore ||
+        (Math.abs(score - bestScore) < 1e-6 &&
+          (parsedMs.get(cand) ?? 0) < (parsedMs.get(bestId) ?? Infinity))
+      ) {
+        bestScore = score;
+        bestId = cand;
+        bestInsertEnd = affL > affR ? "left" : "right";
+      }
+    }
+
+    if (bestScore <= 0) {
+      // No semantic link to current block: pick next unplaced seed ordered by cross-project pull then time
+      const next = [...remaining].sort((a, b) => {
+        const pa = epicRankPull.get(a) ?? myProjRank;
+        const pb = epicRankPull.get(b) ?? myProjRank;
+        if (Math.abs(pa - pb) > 0.08) return pa - pb;
+        return (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0);
+      })[0];
+      remaining.delete(next);
+      const pull = epicRankPull.get(next) ?? myProjRank;
+      if (pull < myProjRank - 0.05) placed.unshift(next);
+      else placed.push(next);
+    } else {
+      remaining.delete(bestId);
+      if (bestInsertEnd === "left") placed.unshift(bestId);
+      else placed.push(bestId);
+    }
+  }
+
+  // Adjacent swap refinement minimizing weighted semantic + cross-project distance
+  const costOf = (arr: string[]) => {
+    let cost = 0;
+    const mid = (arr.length - 1) / 2;
+    for (let i = 0; i < arr.length; i++) {
+      const pull = (epicRankPull.get(arr[i]) ?? myProjRank) - myProjRank;
+      if (Math.abs(pull) > 0.05) {
+        // Pull left if linked to left project, right if linked to right project
+        cost += -pull * (i - mid) * 1.5;
+      }
+      for (let j = i + 1; j < arr.length; j++) {
+        const w = getAff(arr[i], arr[j]);
+        if (w > 0) cost += w * (j - i);
+      }
+    }
+    return cost;
+  };
+
+  let cur = costOf(placed);
+  for (let pass = 0; pass < 3; pass++) {
+    let improved = false;
+    for (let i = 0; i < placed.length - 1; i++) {
+      [placed[i], placed[i + 1]] = [placed[i + 1], placed[i]];
+      const next = costOf(placed);
+      if (next < cur - 1e-4) {
+        cur = next;
+        improved = true;
+      } else {
+        [placed[i], placed[i + 1]] = [placed[i + 1], placed[i]];
+      }
+    }
+    if (!improved) break;
+  }
+
+  return placed;
+}
+
 /**
  * Compute full 2-Pass Weighted MACE x Y=Time layout for all given tasks and edges.
  */
@@ -362,6 +592,7 @@ export function buildMaceLayout(
     focusFoldTimestampsMs?: number[];
     groupBy?: GroupMode;
     nowMs?: number;
+    semanticPairs?: SemanticPair[];
   },
 ): MaceLayout {
   const groupBy: GroupMode = opts.groupBy ?? "project";
@@ -502,6 +733,30 @@ export function buildMaceLayout(
     if (p) addLink(p, n.id, PARENT_WEIGHT);
   }
 
+  // Semantic X-clustering links: live Gemma vector pairs when available, else deterministic title fallback.
+  const providedPairs = (opts.semanticPairs ?? []).filter(
+    (p) => idSet.has(p.a) && idSet.has(p.b) && p.a !== p.b && p.sim > 0,
+  );
+  let activeSemanticPairs: SemanticPair[] = providedPairs;
+  let semanticSource: "gemma" | "title-fallback" | "none" = providedPairs.length > 0 ? "gemma" : "none";
+  if (activeSemanticPairs.length === 0 && rawNodes.length >= 2) {
+    activeSemanticPairs = computeTitleFallbackPairs(rawNodes, groupBy);
+    semanticSource = activeSemanticPairs.length > 0 ? "title-fallback" : "none";
+  }
+
+  const semanticLinks = new Map<string, { otherId: string; weight: number }[]>();
+  const addSemLink = (a: string, b: string, weight: number) => {
+    if (!semanticLinks.has(a)) semanticLinks.set(a, []);
+    if (!semanticLinks.has(b)) semanticLinks.set(b, []);
+    semanticLinks.get(a)!.push({ otherId: b, weight });
+    semanticLinks.get(b)!.push({ otherId: a, weight });
+    addLink(a, b, weight);
+  };
+  for (const sp of activeSemanticPairs) {
+    // Weaker than parent (10) & depends_on (6), stronger than noise: pulls thematic siblings adjacent.
+    addSemLink(sp.a, sp.b, sp.sim * 4.2);
+  }
+
   // 3. Compute subtree sizes, depths, rootIds
   const subtreeSize = new Map<string, number>();
   const depthMap = new Map<string, number>();
@@ -578,8 +833,8 @@ export function buildMaceLayout(
   const projRank = new Map<string, number>();
   orderedProjs.forEach((p, i) => projRank.set(p, i));
 
-  // 5. Tidy sibling width calculation per tree node
-  const LEAF_STEP = 28;
+  // 5. Tidy sibling width calculation per tree node (generous botanical spread)
+  const LEAF_STEP = 34;
   const widthMap = new Map<string, number>();
   const calcWidth = (id: string): number => {
     const kids = childrenOf.get(id) ?? [];
@@ -591,17 +846,18 @@ export function buildMaceLayout(
     for (const c of kids) total += calcWidth(c);
     const capped =
       total > LEAF_STEP * 6
-        ? LEAF_STEP * (6 + Math.log2(total / (LEAF_STEP * 6)) * 2.6)
+        ? LEAF_STEP * (6 + Math.log2(total / (LEAF_STEP * 6)) * 2.85)
         : total;
-    widthMap.set(id, Math.max(LEAF_STEP * 1.4, capped));
+    const minBranchW = kids.length >= 2 ? LEAF_STEP * 1.9 : LEAF_STEP * 1.35;
+    widthMap.set(id, Math.max(minBranchW, capped));
     return widthMap.get(id)!;
   };
   for (const rid of roots) calcWidth(rid);
 
-  // 6. Pass 1: Initial X assignment per Country (epics + siblings + initial standalones)
+  // 6. Pass 1: Initial X assignment per Country (semantically seriated epics + organic crowns + standalones)
   const xMap = new Map<string, number>();
-  const COUNTRY_GAP = 104;
-  const EPIC_GAP = 24;
+  const COUNTRY_GAP = 136;
+  const EPIC_GAP = 32;
   let xCursor = 100;
 
   const countryRegions: CountryRegion[] = [];
@@ -662,14 +918,24 @@ export function buildMaceLayout(
       return (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0) || a.localeCompare(b);
     });
 
+    if (kids.length === 1) {
+      // Gentle botanical stem sway on single-child chains so trunks never look like rigid vertical poles
+      const k = kids[0];
+      const depth = depthMap.get(k) ?? 1;
+      const swayDir = depth % 2 === 1 ? 1 : -1;
+      const sway = Math.min(9, availWidth * 0.16) * swayDir;
+      placeSubtreeX(k, centerX + sway, availWidth * 0.94, myProjRank, useLiveX);
+      return;
+    }
+
     const rawTotal = kids.reduce((acc, k) => acc + (widthMap.get(k) ?? LEAF_STEP), 0);
-    const span = Math.max(availWidth, Math.min(rawTotal, LEAF_STEP * 14));
+    const span = Math.max(availWidth, Math.min(rawTotal, LEAF_STEP * 15));
     const scale = rawTotal > 0 ? span / rawTotal : 1;
 
     let left = centerX - span / 2;
     for (const k of kids) {
       const kw = (widthMap.get(k) ?? LEAF_STEP) * scale;
-      placeSubtreeX(k, left + kw / 2, kw * 0.92, myProjRank, useLiveX);
+      placeSubtreeX(k, left + kw / 2, kw * 0.94, myProjRank, useLiveX);
       left += kw;
     }
   };
@@ -707,14 +973,39 @@ export function buildMaceLayout(
     if (!Number.isFinite(originMs)) originMs = fallbackMs;
     if (!Number.isFinite(latestMs)) latestMs = originMs;
 
-    const epics = pRoots
-      .filter((rid) => (childrenOf.get(rid)?.length ?? 0) > 0)
-      .sort((a, b) => {
-        const ba = weightedProjRank(a, myRank);
-        const bb = weightedProjRank(b, myRank);
-        if (Math.abs(ba - bb) > 0.1) return ba - bb;
-        return (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0);
-      });
+    const rawEpics = pRoots.filter((rid) => (childrenOf.get(rid)?.length ?? 0) > 0);
+    // Lift node-level semantic + edge links to epic-to-epic affinity so [INDEX] / [261002] trees cluster together!
+    const epicSet = new Set(rawEpics);
+    const epicAffinity = new Map<string, Map<string, number>>();
+    const epicRankPull = new Map<string, number>();
+    const addEpicAff = (ea: string, eb: string, w: number) => {
+      if (ea === eb || !epicSet.has(ea) || !epicSet.has(eb)) return;
+      if (!epicAffinity.has(ea)) epicAffinity.set(ea, new Map());
+      if (!epicAffinity.has(eb)) epicAffinity.set(eb, new Map());
+      epicAffinity.get(ea)!.set(eb, (epicAffinity.get(ea)!.get(eb) ?? 0) + w);
+      epicAffinity.get(eb)!.set(ea, (epicAffinity.get(eb)!.get(ea) ?? 0) + w);
+    };
+    for (const eid of rawEpics) {
+      epicRankPull.set(eid, weightedProjRank(eid, myRank));
+    }
+    for (const n of pNodes) {
+      const ra = rootOf.get(n.id);
+      if (!ra || !epicSet.has(ra)) continue;
+      for (const { otherId, weight } of weightedNeighbors.get(n.id) ?? []) {
+        const rb = rootOf.get(otherId);
+        if (rb && rb !== ra && epicSet.has(rb)) {
+          addEpicAff(ra, rb, weight);
+        }
+      }
+    }
+    const epics = orderEpicsBySemanticAffinity(
+      rawEpics,
+      epicAffinity,
+      epicRankPull,
+      myRank,
+      parsedMs,
+      subtreeSize,
+    );
     const singles = pRoots
       .filter((rid) => (childrenOf.get(rid)?.length ?? 0) === 0)
       .sort((a, b) => (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0));
@@ -724,7 +1015,7 @@ export function buildMaceLayout(
     let innerX = countryStartX;
 
     for (const rid of epics) {
-      const w = Math.max(76, widthMap.get(rid) ?? 76);
+      const w = Math.max(84, widthMap.get(rid) ?? 84);
       placeSubtreeX(rid, innerX + w / 2, w, myRank, false);
       innerX += w + EPIC_GAP;
     }
@@ -770,55 +1061,22 @@ export function buildMaceLayout(
   }
 
   // 7. Pass 2: Weighted Sugiyama-X refinement using live world X of neighbors!
-  //    a) Re-order epics inside each Country by actual weighted neighbor X
-  //    b) Pull edge-linked standalone tasks toward weighted barycenter of their neighbors
+  //    a) Refine subtree child fans with live world X (preserving Pass 1 semantic neighborhood order)
+  //    b) Pull edge-linked & semantically linked standalone tasks toward their neighborhood X
   //    c) Gently relax same-time horizontal overlaps among standalones
-  const collectSubtreeIds = (rootId: string): string[] => {
-    const out: string[] = [];
-    const stack = [rootId];
-    while (stack.length) {
-      const id = stack.pop()!;
-      out.push(id);
-      for (const c of childrenOf.get(id) ?? []) stack.push(c);
-    }
-    return out;
-  };
-
   for (const reg of countryRegions) {
     const myRank = projRank.get(reg.project) ?? 0;
     if (reg.epicIds.length > 1) {
-      const epicScore = new Map<string, number>();
-      for (const eid of reg.epicIds) {
-        const members = new Set(collectSubtreeIds(eid));
-        let sum = 0;
-        let wSum = 0;
-        for (const mid of members) {
-          for (const { otherId, weight } of weightedNeighbors.get(mid) ?? []) {
-            if (members.has(otherId)) continue;
-            const ox = xMap.get(otherId);
-            if (ox !== undefined) {
-              sum += ox * weight;
-              wSum += weight;
-            }
-          }
-        }
-        epicScore.set(eid, wSum > 0 ? sum / wSum : (xMap.get(eid) ?? reg.cx));
-      }
-      reg.epicIds.sort((a, b) => {
-        const sa = epicScore.get(a) ?? reg.cx;
-        const sb = epicScore.get(b) ?? reg.cx;
-        if (Math.abs(sa - sb) > 10) return sa - sb;
-        return (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0);
-      });
+      // Preserve Pass 1 semantic neighborhood order while letting Pass 2 refine subtree child fan with live X
       let innerX = reg.x0;
       for (const eid of reg.epicIds) {
-        const w = Math.max(76, widthMap.get(eid) ?? 76);
+        const w = Math.max(84, widthMap.get(eid) ?? 84);
         placeSubtreeX(eid, innerX + w / 2, w, myRank, true);
         innerX += w + EPIC_GAP;
       }
     } else if (reg.epicIds.length === 1) {
       const eid = reg.epicIds[0];
-      const w = Math.max(76, widthMap.get(eid) ?? 76);
+      const w = Math.max(84, widthMap.get(eid) ?? 84);
       placeSubtreeX(eid, xMap.get(eid) ?? reg.cx, w, myRank, true);
     }
   }
@@ -1100,6 +1358,8 @@ export function buildMaceLayout(
     phases,
     branchingNodeCount: layoutNodes.length - isolatedSingleCount,
     isolatedSingleCount,
+    semanticPairCount: activeSemanticPairs.length,
+    semanticSource,
     capsuleNodes,
     futureCapsuleCount,
     activeAgents,
@@ -1319,4 +1579,205 @@ export function collectBranchTimestamps(
     if (t !== null) ts.push(t);
   }
   return ts;
+}
+
+/**
+ * Pure 1-click Focus Bloom target coordinate solver:
+ * - Widens the focused tree horizontally into an uncrowded botanical fan (strictly preserving Y = time!).
+ * - Smoothly pulls distant 1-hop `task_edges` relatives to the left/right flanks of the focused tree
+ *   so the entire related family can be read at a comfortable zoom without zooming out across the board.
+ */
+export function computeFocusBloomTargets(
+  layout: MaceLayout,
+  focusIds: string[],
+  selectedEdge: SelectedEdge | null = null,
+): FocusBloomResult | null {
+  const validFocus = focusIds.filter((id) => layout.byId.has(id));
+  if (validFocus.length === 0) return null;
+
+  const coreRootIds = new Set<string>();
+  for (const id of validFocus) {
+    const ln = layout.byId.get(id)!;
+    coreRootIds.add(ln.rootId);
+  }
+  if (selectedEdge) {
+    const a = selectedEdge.kind === "parent" ? selectedEdge.parentId : selectedEdge.edge.source_id;
+    const b = selectedEdge.kind === "parent" ? selectedEdge.childId : selectedEdge.edge.target_id;
+    if (layout.byId.has(a)) coreRootIds.add(layout.byId.get(a)!.rootId);
+    if (layout.byId.has(b)) coreRootIds.add(layout.byId.get(b)!.rootId);
+  }
+
+  // Primary root = root of first focusId (its tree stays anchored at its true map X)
+  const primaryNode = layout.byId.get(validFocus[0])!;
+  const primaryRootId = primaryNode.rootId;
+  const primaryRoot = layout.byId.get(primaryRootId) ?? primaryNode;
+  const anchorX = primaryRoot.x;
+
+  // Collect core tree members of primary root
+  const coreSet = collectBranchIds(layout, primaryRootId, false);
+  const targets = new Map<string, { x: number; y: number; pulled: boolean }>();
+
+  // Generous horizontal bloom layout for the focused tree (preserving exact Y = time)
+  const BLOOM_LEAF_STEP = 74;
+  const bloomWidth = new Map<string, number>();
+  const calcBloomW = (id: string): number => {
+    const ln = layout.byId.get(id);
+    if (!ln || ln.childrenIds.length === 0) {
+      bloomWidth.set(id, BLOOM_LEAF_STEP);
+      return BLOOM_LEAF_STEP;
+    }
+    let sum = 0;
+    for (const c of ln.childrenIds) sum += calcBloomW(c);
+    const capped =
+      sum > BLOOM_LEAF_STEP * 8
+        ? BLOOM_LEAF_STEP * (8 + Math.log2(sum / (BLOOM_LEAF_STEP * 8)) * 3.2)
+        : sum;
+    const w = Math.max(BLOOM_LEAF_STEP * 1.4, capped);
+    bloomWidth.set(id, w);
+    return w;
+  };
+  calcBloomW(primaryRootId);
+
+  const placeBloom = (id: string, cx: number, availW: number, depth: number) => {
+    const ln = layout.byId.get(id);
+    if (!ln) return;
+    targets.set(id, { x: cx, y: ln.y, pulled: false });
+    if (ln.childrenIds.length === 0) return;
+    const kids = [...ln.childrenIds].sort((a, b) => {
+      const la = layout.byId.get(a);
+      const lb = layout.byId.get(b);
+      return (la?.x ?? 0) - (lb?.x ?? 0) || (la?.createdMs ?? 0) - (lb?.createdMs ?? 0);
+    });
+    if (kids.length === 1) {
+      // Gentle open arc on linear chains during bloom so nodes don't stack on one vertical line
+      const sway = (depth % 2 === 0 ? 1 : -1) * 26;
+      placeBloom(kids[0], cx + sway, availW, depth + 1);
+      return;
+    }
+    const rawTotal = kids.reduce((acc, k) => acc + (bloomWidth.get(k) ?? BLOOM_LEAF_STEP), 0);
+    const span = Math.max(availW, Math.min(rawTotal, BLOOM_LEAF_STEP * 10));
+    const scale = rawTotal > 0 ? span / rawTotal : 1;
+    let left = cx - span / 2;
+    for (const k of kids) {
+      const kw = (bloomWidth.get(k) ?? BLOOM_LEAF_STEP) * scale;
+      placeBloom(k, left + kw / 2, kw * 0.94, depth + 1);
+      left += kw;
+    }
+  };
+  placeBloom(primaryRootId, anchorX, bloomWidth.get(primaryRootId) ?? BLOOM_LEAF_STEP, 0);
+
+  // Relax any tight horizontal collisions among bloomed nodes at nearly identical Y
+  const coreNodes = [...coreSet]
+    .map((id) => ({ id, pos: targets.get(id)! }))
+    .filter((item) => Boolean(item.pos))
+    .sort((a, b) => a.pos.y - b.pos.y || a.pos.x - b.pos.x);
+  for (let i = 0; i < coreNodes.length; i++) {
+    for (let j = i + 1; j < coreNodes.length && Math.abs(coreNodes[j].pos.y - coreNodes[i].pos.y) < 22; j++) {
+      const dx = coreNodes[j].pos.x - coreNodes[i].pos.x;
+      if (Math.abs(dx) < 52) {
+        const push = (52 - Math.abs(dx)) * 0.52;
+        const dir = dx >= 0 ? 1 : -1;
+        coreNodes[i].pos.x -= dir * push;
+        coreNodes[j].pos.x += dir * push;
+      }
+    }
+  }
+
+  let coreMinX = Infinity;
+  let coreMaxX = -Infinity;
+  for (const id of coreSet) {
+    const p = targets.get(id);
+    if (!p) continue;
+    if (p.x < coreMinX) coreMinX = p.x;
+    if (p.x > coreMaxX) coreMaxX = p.x;
+  }
+  if (!Number.isFinite(coreMinX)) {
+    coreMinX = anchorX - 40;
+    coreMaxX = anchorX + 40;
+  }
+
+  // Gather 1-hop task_edges relatives outside the core tree (and other endpoint if selectedEdge)
+  const relativeIds = new Set<string>();
+  for (const id of coreSet) {
+    for (const e of layout.edgesByNode.get(id) ?? []) {
+      const other = e.source_id === id ? e.target_id : e.source_id;
+      if (!coreSet.has(other) && layout.byId.has(other)) {
+        relativeIds.add(other);
+      }
+    }
+  }
+  if (selectedEdge) {
+    const a = selectedEdge.kind === "parent" ? selectedEdge.parentId : selectedEdge.edge.source_id;
+    const b = selectedEdge.kind === "parent" ? selectedEdge.childId : selectedEdge.edge.target_id;
+    if (!coreSet.has(a) && layout.byId.has(a)) relativeIds.add(a);
+    if (!coreSet.has(b) && layout.byId.has(b)) relativeIds.add(b);
+  }
+
+  // Pull distant relatives cleanly onto left/right flanks while keeping exact Y = time
+  const leftFlank: LayoutNode[] = [];
+  const rightFlank: LayoutNode[] = [];
+  const pulledSet = new Set<string>();
+  const FLANK_MARGIN = 112;
+
+  for (const rid of relativeIds) {
+    const rel = layout.byId.get(rid);
+    if (!rel) continue;
+    if (rel.x < coreMinX - FLANK_MARGIN * 0.7) {
+      leftFlank.push(rel);
+    } else if (rel.x > coreMaxX + FLANK_MARGIN * 0.7) {
+      rightFlank.push(rel);
+    } else {
+      // Already close: nudge just outside core bbox if overlapping core
+      const targetX =
+        rel.x <= anchorX
+          ? Math.min(rel.x, coreMinX - 68)
+          : Math.max(rel.x, coreMaxX + 68);
+      targets.set(rid, { x: targetX, y: rel.y, pulled: Math.abs(targetX - rel.x) > 8 });
+      if (Math.abs(targetX - rel.x) > 8) pulledSet.add(rid);
+    }
+  }
+
+  const placeFlank = (items: LayoutNode[], side: -1 | 1) => {
+    items.sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
+    const laneLastY: number[] = [];
+    for (const item of items) {
+      let lane = 0;
+      while (lane < laneLastY.length && Math.abs(item.y - laneLastY[lane]) < 34) {
+        lane++;
+      }
+      laneLastY[lane] = item.y;
+      const baseX = side === -1 ? coreMinX - FLANK_MARGIN : coreMaxX + FLANK_MARGIN;
+      const tx = baseX + side * lane * 56;
+      targets.set(item.id, { x: tx, y: item.y, pulled: true });
+      pulledSet.add(item.id);
+    }
+  };
+  placeFlank(leftFlank, -1);
+  placeFlank(rightFlank, 1);
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const frameIds: string[] = [];
+  for (const [id, p] of targets.entries()) {
+    frameIds.push(id);
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  return {
+    targets,
+    coreSet,
+    pulledSet,
+    frameIds,
+    bloomBounds: {
+      minX: Number.isFinite(minX) ? minX : anchorX - 60,
+      maxX: Number.isFinite(maxX) ? maxX : anchorX + 60,
+      minY: Number.isFinite(minY) ? minY : primaryNode.y - 60,
+      maxY: Number.isFinite(maxY) ? maxY : primaryNode.y + 60,
+    },
+  };
 }

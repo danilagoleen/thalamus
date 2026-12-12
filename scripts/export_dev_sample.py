@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,96 @@ from typing import Any
 
 DEFAULT_DB = Path("/Users/danilagulin/Documents/VETKA_Project/vetka_live_03/data/task_board.db")
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "src" / "dev" / "real-board.json"
+DEFAULT_VECTORS = Path.home() / ".vetka" / "task_vectors.json"
+
+
+def extract_semantic_pairs(
+    nodes: list[dict[str, Any]],
+    vectors_path: Path = DEFAULT_VECTORS,
+    min_cos: float = 0.44,
+    top_k: int = 4,
+) -> list[dict[str, Any]]:
+    """Read-only extraction of compact intra-project Gemma semantic pairs."""
+    if not vectors_path.is_file():
+        return []
+    try:
+        raw = json.loads(vectors_path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(raw, dict):
+        return []
+
+    by_proj: dict[str, list[tuple[str, list[float]]]] = {}
+    for n in nodes:
+        tid = n["id"]
+        entry = raw.get(tid)
+        if not isinstance(entry, dict):
+            continue
+        vec = entry.get("v")
+        if not isinstance(vec, list) or not vec:
+            continue
+        norm = math.sqrt(sum(float(x) * float(x) for x in vec))
+        if norm <= 1e-6:
+            continue
+        inv = 1.0 / norm
+        unit = [float(x) * inv for x in vec]
+        by_proj.setdefault(n["project_id"], []).append((tid, unit))
+
+    best: dict[tuple[str, str], float] = {}
+    try:
+        import numpy as np  # type: ignore
+
+        use_np = True
+    except Exception:
+        use_np = False
+
+    for _proj, items in by_proj.items():
+        if len(items) < 2:
+            continue
+        items.sort(key=lambda it: it[0])
+        ids = [it[0] for it in items]
+        if use_np:
+            mat = np.asarray([it[1] for it in items], dtype=np.float32)
+            sims = mat @ mat.T
+            n = len(ids)
+            for i in range(n):
+                row = sims[i]
+                row[i] = -1.0
+                cand = np.where(row >= min_cos)[0]
+                if cand.size == 0:
+                    continue
+                if cand.size > top_k:
+                    order = np.argsort(row[cand])[::-1][:top_k]
+                    cand = cand[order]
+                for j in cand:
+                    j_int = int(j)
+                    s = float(row[j_int])
+                    a, b = (ids[i], ids[j_int]) if ids[i] < ids[j_int] else (ids[j_int], ids[i])
+                    if s > best.get((a, b), 0.0):
+                        best[(a, b)] = s
+        else:
+            n = len(items)
+            neighbors: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+            for i in range(n):
+                vi = items[i][1]
+                for j in range(i + 1, n):
+                    vj = items[j][1]
+                    s = sum(a * b for a, b in zip(vi, vj))
+                    if s >= min_cos:
+                        neighbors[i].append((j, s))
+                        neighbors[j].append((i, s))
+            for i in range(n):
+                neighbors[i].sort(key=lambda p: p[1], reverse=True)
+                for j, s in neighbors[i][:top_k]:
+                    a, b = (ids[i], ids[j]) if ids[i] < ids[j] else (ids[j], ids[i])
+                    if s > best.get((a, b), 0.0):
+                        best[(a, b)] = s
+
+    pairs = [
+        {"a": a, "b": b, "sim": round(s, 3)}
+        for (a, b), s in sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    return pairs
 
 
 def parse_extra(raw: Any) -> dict[str, Any]:
@@ -229,11 +320,14 @@ def export_board(db_path: Path, out_path: Path, days: int) -> dict[str, int]:
         "edges": len(edges),
     }
 
+    semantic_pairs = extract_semantic_pairs(nodes)
+
     payload = {
         "info": info,
-        "tree": {"nodes": nodes, "edges": edges},
+        "tree": {"nodes": nodes, "edges": edges, "semantic_pairs": semantic_pairs},
         "pins": pin_rows,
         "notifications": notif_rows,
+        "semantic_pairs": semantic_pairs,
         "details": details,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -241,6 +335,7 @@ def export_board(db_path: Path, out_path: Path, days: int) -> dict[str, int]:
     return {
         "nodes": len(nodes),
         "edges": len(edges),
+        "semantic_pairs": len(semantic_pairs),
         "pins": len(pin_rows),
         "notifications": len(notif_rows),
     }

@@ -5,6 +5,7 @@ import {
   collectBranchTimestamps,
   collectLineageTimestamps,
   computeEdgeLineage,
+  computeFocusBloomTargets,
   computeLineage,
   extractScopeTag,
   getNodeAncestry,
@@ -12,7 +13,7 @@ import {
   tierOf,
 } from "./maceLayout";
 import { buildTimeScale, DAY_MS, parseTaskTime } from "./time";
-import type { Edge, TaskNode } from "../types";
+import type { Edge, SemanticPair, TaskNode } from "../types";
 
 const makeNode = (over: Partial<TaskNode> & { id: string }): TaskNode => ({
   title: over.id,
@@ -363,5 +364,75 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
 
     const bTs = collectBranchTimestamps(nodes, edges, "b_root");
     expect(bTs.length).toBe(4); // core 4 tree nodes (keeps Focus Fold tight without distant edge seams)
+  });
+
+  it("clusters semantically related epics adjacent along X via Gemma pairs and offline title fallback", () => {
+    // 4 epics interleaved chronologically: INDEX #1, OTHER #1, INDEX #2, OTHER #2
+    const nodes: TaskNode[] = [
+      makeNode({ id: "idx1", title: "[INDEX] Camera motion phases", created_at: "2026-11-01T00:00:00Z" }),
+      makeNode({ id: "idx1_c", parent_id: "idx1", title: "Phase parser", created_at: "2026-11-01T02:00:00Z" }),
+      makeNode({ id: "oth1", title: "[BILLING] Invoice PDF export", created_at: "2026-11-02T00:00:00Z" }),
+      makeNode({ id: "oth1_c", parent_id: "oth1", title: "Tax totals", created_at: "2026-11-02T02:00:00Z" }),
+      makeNode({ id: "idx2", title: "[INDEX] Camera moves phrases", created_at: "2026-11-03T00:00:00Z" }),
+      makeNode({ id: "idx2_c", parent_id: "idx2", title: "Motion cuts", created_at: "2026-11-03T02:00:00Z" }),
+      makeNode({ id: "oth2", title: "[AUTH] OAuth token refresh", created_at: "2026-11-04T00:00:00Z" }),
+      makeNode({ id: "oth2_c", parent_id: "oth2", title: "Refresh key", created_at: "2026-11-04T02:00:00Z" }),
+    ];
+
+    // 1. With explicit Gemma semantic pairs
+    const gemmaPairs: SemanticPair[] = [{ a: "idx1", b: "idx2", sim: 0.68 }];
+    const withGemma = buildMaceLayout(nodes, [], {
+      direction: "up",
+      foldGaps: false,
+      semanticPairs: gemmaPairs,
+    });
+    expect(withGemma.semanticSource).toBe("gemma");
+    const orderGemma = withGemma.countries[0].epicIds;
+    expect(Math.abs(orderGemma.indexOf("idx1") - orderGemma.indexOf("idx2"))).toBe(1);
+
+    // 2. Offline title-token fallback (no Gemma file) still clusters [INDEX] epics adjacent
+    const fallback = buildMaceLayout(nodes, [], {
+      direction: "up",
+      foldGaps: false,
+    });
+    expect(fallback.semanticSource).toBe("title-fallback");
+    const orderFallback = fallback.countries[0].epicIds;
+    expect(Math.abs(orderFallback.indexOf("idx1") - orderFallback.indexOf("idx2"))).toBe(1);
+  });
+
+  it("computeFocusBloomTargets widens focused tree horizontally and pulls distant edge relatives while preserving Y=time", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "r", project_id: "P1", created_at: "2026-11-01T00:00:00Z" }),
+      makeNode({ id: "c1", parent_id: "r", project_id: "P1", created_at: "2026-11-02T00:00:00Z" }),
+      makeNode({ id: "c2", parent_id: "r", project_id: "P1", created_at: "2026-11-02T01:00:00Z" }),
+      makeNode({ id: "c3", parent_id: "r", project_id: "P1", created_at: "2026-11-02T02:00:00Z" }),
+      // Distant cross-project relative far along X
+      ...Array.from({ length: 12 }, (_, i) =>
+        makeNode({ id: `pad_${i}`, project_id: "MIDDLE", created_at: "2026-11-03T00:00:00Z" }),
+      ),
+      makeNode({ id: "far_rel", project_id: "FAR", created_at: "2026-11-02T12:00:00Z" }),
+    ];
+    const edges: Edge[] = [{ source_id: "c2", target_id: "far_rel", predicate: "depends_on" }];
+    const layout = buildMaceLayout(nodes, edges, { direction: "up", foldGaps: false });
+
+    const origSpan = Math.abs(layout.byId.get("c3")!.x - layout.byId.get("c1")!.x);
+    const origDist = Math.abs(layout.byId.get("far_rel")!.x - layout.byId.get("r")!.x);
+
+    const bloom = computeFocusBloomTargets(layout, ["c2"]);
+    expect(bloom).not.toBeNull();
+    const bC1 = bloom!.targets.get("c1")!;
+    const bC3 = bloom!.targets.get("c3")!;
+    const bRel = bloom!.targets.get("far_rel")!;
+    const bR = bloom!.targets.get("r")!;
+
+    // Tree bloomed wider along X
+    expect(Math.abs(bC3.x - bC1.x)).toBeGreaterThan(origSpan);
+    // Distant relative pulled significantly closer to the focused tree's flank
+    expect(Math.abs(bRel.x - bR.x)).toBeLessThan(origDist);
+    expect(bRel.pulled).toBe(true);
+    // Y = time strictly preserved for every node
+    for (const [id, pos] of bloom!.targets.entries()) {
+      expect(pos.y).toBe(layout.byId.get(id)!.y);
+    }
   });
 });

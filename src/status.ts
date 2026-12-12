@@ -1,34 +1,47 @@
-// Strict Nolan/MACE monochrome palette with whisper-subtle desaturated status accents.
+// Johannes Itten x Fibonacci Form-over-Color monochrome obsidian grammar.
+// Status is communicated first by GEOMETRIC SHAPE & FILL, reserving color strictly for:
+//   - Warm muted gold (#d9be82): active agent working right now
+//   - Muted terracotta (#c87478): alert (needs_fix / blocked / failed)
+export type StatusShape = "solid" | "hollow" | "target" | "diamond" | "dashed" | "cross";
+
 export type StatusMeta = {
   color: string;
   glyph: string;
+  shape: StatusShape;
   group: "active" | "done" | "pending" | "alert" | "closed";
   label: string;
 };
 
 export const STATUS_META: Record<string, StatusMeta> = {
-  claimed: { color: "#d6be8c", glyph: "◉", group: "active", label: "claimed" },
-  in_progress: { color: "#d6be8c", glyph: "◉", group: "active", label: "in_progress" },
-  running: { color: "#d6be8c", glyph: "◉", group: "active", label: "running" },
-  needs_fix: { color: "#c2868d", glyph: "△", group: "alert", label: "needs_fix" },
-  blocked: { color: "#c2868d", glyph: "△", group: "alert", label: "blocked" },
-  failed: { color: "#c2868d", glyph: "△", group: "alert", label: "failed" },
-  verified: { color: "#8baeb0", glyph: "◇", group: "done", label: "verified" },
-  done_worktree: { color: "#8baeb0", glyph: "◇", group: "done", label: "done_worktree" },
-  done_main: { color: "#93ab9d", glyph: "✓", group: "done", label: "done_main" },
-  done: { color: "#93ab9d", glyph: "✓", group: "done", label: "done" },
-  recon_done: { color: "#aebac6", glyph: "◎", group: "pending", label: "recon_done" },
-  scout_recon: { color: "#9aa6b4", glyph: "◎", group: "pending", label: "scout_recon" },
-  pending: { color: "#9aa5b1", glyph: "○", group: "pending", label: "pending" },
-  queued: { color: "#9aa5b1", glyph: "○", group: "pending", label: "queued" },
-  hold: { color: "#7f8b97", glyph: "◌", group: "pending", label: "hold" },
-  cancelled: { color: "#505964", glyph: "×", group: "closed", label: "cancelled" },
-  superseded: { color: "#505964", glyph: "×", group: "closed", label: "superseded" },
+  // Active agent (sole warm accent)
+  claimed: { color: "#d9be82", glyph: "◉", shape: "target", group: "active", label: "claimed" },
+  in_progress: { color: "#d9be82", glyph: "◉", shape: "target", group: "active", label: "in_progress" },
+  running: { color: "#d9be82", glyph: "◉", shape: "target", group: "active", label: "running" },
+  // Alert (sole terracotta accent — red actually commands attention)
+  needs_fix: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "needs_fix" },
+  blocked: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "blocked" },
+  failed: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "failed" },
+  // Completed (solid matte alabaster-silver circle — pure form, zero green/teal noise)
+  verified: { color: "#e4e6ec", glyph: "●", shape: "solid", group: "done", label: "verified" },
+  done_worktree: { color: "#cfd2d9", glyph: "●", shape: "solid", group: "done", label: "done_worktree" },
+  done_main: { color: "#d6d9df", glyph: "●", shape: "solid", group: "done", label: "done_main" },
+  done: { color: "#d6d9df", glyph: "●", shape: "solid", group: "done", label: "done" },
+  // Pending / Queued (hollow open ring — visually distinct by shape, not color)
+  recon_done: { color: "#b6b9c2", glyph: "○", shape: "hollow", group: "pending", label: "recon_done" },
+  scout_recon: { color: "#a4a8b1", glyph: "○", shape: "hollow", group: "pending", label: "scout_recon" },
+  pending: { color: "#9ea2ab", glyph: "○", shape: "hollow", group: "pending", label: "pending" },
+  queued: { color: "#9ea2ab", glyph: "○", shape: "hollow", group: "pending", label: "queued" },
+  // Deferred / Capsule (dashed ring)
+  hold: { color: "#8c9099", glyph: "◌", shape: "dashed", group: "pending", label: "hold" },
+  // Closed without work (quiet ash cross)
+  cancelled: { color: "#585b63", glyph: "×", shape: "cross", group: "closed", label: "cancelled" },
+  superseded: { color: "#585b63", glyph: "×", shape: "cross", group: "closed", label: "superseded" },
 };
 
 const FALLBACK: StatusMeta = {
-  color: "#8e99a6",
-  glyph: "·",
+  color: "#969aa3",
+  glyph: "○",
+  shape: "hollow",
   group: "pending",
   label: "unknown",
 };
@@ -36,8 +49,9 @@ const FALLBACK: StatusMeta = {
 export const metaOf = (status: string): StatusMeta => STATUS_META[status] ?? FALLBACK;
 export const colorOf = (status: string): string => metaOf(status).color;
 export const glyphOf = (status: string): string => metaOf(status).glyph;
+export const shapeOf = (status: string): StatusShape => metaOf(status).shape;
 
-// Strict monochrome priority encoding (contrast + stroke weight + glyph, zero rainbow noise)
+// Strict neutral graphite priority encoding (luminance + stroke weight + glyph)
 export type PriorityMeta = {
   label: string;
   mark: string;
@@ -50,22 +64,22 @@ export type PriorityMeta = {
 export function priorityMeta(priority: number | null | undefined): PriorityMeta {
   const p = typeof priority === "number" && Number.isFinite(priority) ? Math.round(priority) : 3;
   if (p <= 0) {
-    return { label: "P0", mark: "▲", stroke: "rgba(246, 250, 255, 0.96)", text: "#f6faff", alpha: 1.0, borderWidth: 1.7 };
+    return { label: "P0", mark: "▲", stroke: "rgba(248, 249, 252, 0.96)", text: "#f8f9fc", alpha: 1.0, borderWidth: 1.75 };
   }
   if (p === 1) {
-    return { label: "P1", mark: "▲", stroke: "rgba(232, 240, 248, 0.84)", text: "#e8f0f8", alpha: 0.98, borderWidth: 1.35 };
+    return { label: "P1", mark: "▲", stroke: "rgba(232, 234, 240, 0.84)", text: "#e8eaf0", alpha: 0.96, borderWidth: 1.35 };
   }
   if (p === 2) {
-    return { label: "P2", mark: "·", stroke: "rgba(196, 212, 226, 0.52)", text: "#c4d4e2", alpha: 0.88, borderWidth: 1.0 };
+    return { label: "P2", mark: "·", stroke: "rgba(196, 199, 206, 0.50)", text: "#c4c7ce", alpha: 0.88, borderWidth: 1.0 };
   }
   if (p === 3) {
-    return { label: "P3", mark: "", stroke: "rgba(154, 172, 188, 0.34)", text: "#96a6b6", alpha: 0.78, borderWidth: 0.85 };
+    return { label: "P3", mark: "", stroke: "rgba(156, 160, 168, 0.34)", text: "#9ca0a8", alpha: 0.78, borderWidth: 0.85 };
   }
   return {
     label: `P${Math.min(5, p)}`,
     mark: "▽",
-    stroke: "rgba(122, 138, 154, 0.22)",
-    text: "#6e7c8a",
+    stroke: "rgba(120, 124, 132, 0.22)",
+    text: "#72767e",
     alpha: 0.56,
     borderWidth: 0.75,
   };

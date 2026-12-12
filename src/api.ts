@@ -4,6 +4,7 @@ import type {
   NotificationRecord,
   PinRecord,
   SearchHit,
+  SemanticPair,
   TaskDetail,
   TreeAnswer,
 } from "./types";
@@ -47,3 +48,11 @@ export const getBoardRevision = async (): Promise<string> =>
 
 export const reloadBoard = async (): Promise<BoardInfo> =>
   inTauri ? invoke<BoardInfo>("reload_board") : (await mock()).openDemoBoard();
+
+export const getSemanticPairs = async (
+  minCos = 0.44,
+  topK = 4,
+): Promise<SemanticPair[]> =>
+  inTauri
+    ? invoke<SemanticPair[]>("get_semantic_pairs", { minCos, topK }).catch(() => [])
+    : (await mock()).getSemanticPairs();
