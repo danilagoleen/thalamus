@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./api";
+import BranchRail from "./components/BranchRail";
+import BranchesWindow from "./components/BranchesWindow";
 import MaceCanvas, { MAX_ZOOM, MIN_ZOOM } from "./components/MaceCanvas";
 import PulseWindow from "./components/PulseWindow";
 import TableView from "./components/TableView";
@@ -8,7 +10,9 @@ import TaskWindow, { type OpenWindowState } from "./components/TaskWindow";
 import TimeSliceWindow from "./components/TimeSliceWindow";
 import {
   buildMaceLayout,
+  collectBranchTimestamps,
   collectLineageTimestamps,
+  getNodeSiblings,
   tierLabel,
   type GroupMode,
   type SelectedEdge,
@@ -55,18 +59,23 @@ export default function App() {
   const [foldGaps, setFoldGaps] = useState(true);
   const [focusFold, setFocusFold] = useState(false);
   const [showEdges, setShowEdges] = useState(true);
+  const [treesOnly, setTreesOnly] = useState(false);
   const [tier, setTier] = useState<ZoomTier>("countries");
   const [zoomVal, setZoomVal] = useState(0.35);
   const [pxPerDay, setPxPerDay] = useState(24);
   const [resetSeq, setResetSeq] = useState(0);
   const [zoomReq, setZoomReq] = useState<{ zoom: number; seq: number } | null>(null);
   const [fitLineageSeq, setFitLineageSeq] = useState(0);
+  const [fitBranchReq, setFitBranchReq] = useState<{ rootId: string; seq: number } | null>(null);
 
-  // Filters & search
+  // Filters, Scope Lenses & search
   const [query, setQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [statusFilter, setStatusFilter] = useState("");
+  const [domainFilter, setDomainFilter] = useState("");
+  const [phaseFilter, setPhaseFilter] = useState("");
   const [visibleGroups, setVisibleGroups] = useState<Set<string> | null>(null);
+  const [isolatedBranchRootId, setIsolatedBranchRootId] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Focus (node OR edge), Matryoshka unfold/fold state, and navigation trail
@@ -87,9 +96,11 @@ export default function App() {
   const [windows, setWindows] = useState<OpenWindowState[]>([]);
   const zCounterRef = useRef(24);
 
-  // Optional floating Pulse (Pins / Letters / Statuses) window
+  // Optional floating Pulse & Branches Atlas windows (both closed by default)
   const [pulseOpen, setPulseOpen] = useState(false);
   const [pulsePos, setPulsePos] = useState({ x: 860, y: 74, z: 18 });
+  const [branchesOpen, setBranchesOpen] = useState(false);
+  const [branchesPos, setBranchesPos] = useState({ x: 820, y: 74, z: 20 });
 
   const hydrateBoard = useCallback(async (board: BoardInfo, silent = false) => {
     setInfo(board);
@@ -107,6 +118,9 @@ export default function App() {
     if (!silent) {
       setSelectedId(null);
       setSelectedEdge(null);
+      setIsolatedBranchRootId(null);
+      setDomainFilter("");
+      setPhaseFilter("");
       setFocusFold(false);
       setPlayheadMs(null);
       setTrail([]);
@@ -204,9 +218,12 @@ export default function App() {
   }, [hasSelection, focusFold]);
 
   const focusFoldTimestampsMs = useMemo(() => {
+    if (isolatedBranchRootId) {
+      return collectBranchTimestamps(nodes, edges, isolatedBranchRootId);
+    }
     if (!focusFold || activeFocusIds.length === 0) return undefined;
     return collectLineageTimestamps(nodes, edges, activeFocusIds);
-  }, [focusFold, activeFocusIds, nodes, edges]);
+  }, [isolatedBranchRootId, focusFold, activeFocusIds, nodes, edges]);
 
   // Build 2-Pass Weighted MACE x Y=Time layout (with Capsules/Future Horizon + Role/Pin grouping)
   const layout = useMemo(
@@ -223,7 +240,30 @@ export default function App() {
   const switchGroupBy = (next: GroupMode) => {
     setGroupBy(next);
     setVisibleGroups(null);
+    setIsolatedBranchRootId(null);
   };
+
+  const focusBranch = useCallback((rootId: string) => {
+    setSelectedEdge(null);
+    setSelectedId(rootId);
+    setViewMode("map");
+    setUnfoldedIds((prev) => new Set(prev).add(rootId));
+    setFitBranchReq((r) => ({ rootId, seq: (r?.seq ?? 0) + 1 }));
+  }, []);
+
+  const toggleIsolateBranch = useCallback((rootId: string) => {
+    setSelectedEdge(null);
+    setIsolatedBranchRootId((prev) => {
+      if (prev === rootId) {
+        setResetSeq((s) => s + 1);
+        return null;
+      }
+      setSelectedId(rootId);
+      setViewMode("map");
+      setFitBranchReq((r) => ({ rootId, seq: (r?.seq ?? 0) + 1 }));
+      return rootId;
+    });
+  }, []);
 
   const toggleFocusFold = useCallback(() => {
     if (!hasSelection) return;
@@ -385,8 +425,17 @@ export default function App() {
           setPlayheadMs(null);
           return;
         }
+        if (branchesOpen) {
+          setBranchesOpen(false);
+          return;
+        }
         if (pulseOpen) {
           setPulseOpen(false);
+          return;
+        }
+        if (isolatedBranchRootId) {
+          setIsolatedBranchRootId(null);
+          setResetSeq((s) => s + 1);
           return;
         }
         setFocusFold(false);
@@ -397,6 +446,7 @@ export default function App() {
       if (inInput) return;
 
       if (e.key === "0") {
+        setIsolatedBranchRootId(null);
         setFocusFold(false);
         setResetSeq((s) => s + 1);
       } else if (e.key === "1") {
@@ -407,13 +457,64 @@ export default function App() {
         setZoomReq((r) => ({ zoom: 1.65, seq: (r?.seq ?? 0) + 1 }));
       } else if (e.key.toLowerCase() === "f" && hasSelection) {
         toggleFocusFold();
+      } else if (e.key.toLowerCase() === "b") {
+        const nextZ = ++zCounterRef.current;
+        setBranchesPos((p) => ({
+          x: Math.max(80, Math.min(p.x, window.innerWidth - 430)),
+          y: p.y,
+          z: nextZ,
+        }));
+        setBranchesOpen((v) => !v);
+      } else if (e.key.toLowerCase() === "i" && selectedId) {
+        const ln = layout.byId.get(selectedId);
+        if (ln) toggleIsolateBranch(ln.rootId);
+      } else if (e.key === "ArrowUp" && selectedId) {
+        const ln = layout.byId.get(selectedId);
+        if (ln?.parentId) {
+          e.preventDefault();
+          jumpToNode(ln.parentId);
+        }
+      } else if (e.key === "ArrowDown" && selectedId) {
+        const ln = layout.byId.get(selectedId);
+        if (ln && ln.childrenIds.length > 0) {
+          e.preventDefault();
+          const kids = ln.childrenIds
+            .map((cid) => layout.byId.get(cid))
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+            .sort((a, b) => a.x - b.x || a.createdMs - b.createdMs);
+          if (kids[0]) jumpToNode(kids[0].id);
+        }
+      } else if ((e.key === "[" || e.key === "]") && selectedId) {
+        const { siblings, index } = getNodeSiblings(layout, selectedId);
+        if (siblings.length > 1 && index >= 0) {
+          e.preventDefault();
+          const nextIdx = e.key === "[" ? Math.max(0, index - 1) : Math.min(siblings.length - 1, index + 1);
+          if (nextIdx !== index) jumpToNode(siblings[nextIdx].id);
+        }
+      } else if (e.key === "Enter" && selectedId) {
+        openTaskWindow(selectedId);
       } else if (e.key === "ArrowLeft" || e.key === "Backspace") {
         stepBackTrail();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [windows, playheadMs, pulseOpen, closeWindow, stepBackTrail, hasSelection, toggleFocusFold]);
+  }, [
+    windows,
+    playheadMs,
+    branchesOpen,
+    pulseOpen,
+    isolatedBranchRootId,
+    selectedId,
+    layout,
+    closeWindow,
+    stepBackTrail,
+    hasSelection,
+    toggleFocusFold,
+    toggleIsolateBranch,
+    jumpToNode,
+    openTaskWindow,
+  ]);
 
   const toggleGroupChip = (key: string) => {
     setVisibleGroups((prev) => {
@@ -448,6 +549,10 @@ export default function App() {
           searchMatches={searchMatches}
           visibleProjects={visibleGroups}
           statusFilter={statusFilter}
+          domainFilter={domainFilter}
+          phaseFilter={phaseFilter}
+          treesOnly={treesOnly}
+          isolatedBranchRootId={isolatedBranchRootId}
           showEdges={showEdges}
           unfoldedIds={unfoldedIds}
           foldedIds={foldedIds}
@@ -455,6 +560,7 @@ export default function App() {
           onSelectEdge={setSelectedEdge}
           onToggleMatryoshka={toggleMatryoshka}
           onOpenWindow={openTaskWindow}
+          onSelectBranch={focusBranch}
           onCameraChange={(t, z, ppd) => {
             setTier(t);
             setZoomVal(z);
@@ -467,6 +573,7 @@ export default function App() {
           resetSeq={resetSeq}
           zoomRequest={zoomReq}
           fitLineageSeq={fitLineageSeq}
+          fitBranchReq={fitBranchReq}
         />
       ) : (
         <TableView
@@ -479,20 +586,21 @@ export default function App() {
         />
       )}
 
-      {/* Minimal Floating Top Glass HUD Pills (100% English) */}
+      {/* Minimal Single-Row Floating Top Glass HUD Pills (100% English, responsive at 1280x800) */}
       <div className="hud-top">
         <div className="hud-pill brand-pill">
           <span className={"brand-dot" + (liveSyncPulse ? " sync" : "")} />
           <span className="brand-name">THALAMUS β</span>
-          <span className="hud-sep">·</span>
-          <span className="hud-dim">{api.isDesktopRuntime() ? "live ro" : "read-only"}</span>
+          <span className="hud-sep hide-compact">·</span>
+          <span className="hud-dim hide-compact">{api.isDesktopRuntime() ? "live ro" : "read-only"}</span>
           {layout.activeAgents.length > 0 && (
             <button
               className="hud-btn active-radar-btn"
               onClick={cycleActiveAgent}
               title={`Active agents: ${layout.activeAgents.map((a) => a.node.assigned_to || a.id).join(", ")} (click to locate)`}
             >
-              ◉ {layout.activeAgents.length} active
+              ◉ {layout.activeAgents.length}
+              <span className="hide-compact"> active</span>
             </button>
           )}
           {api.isDesktopRuntime() && (
@@ -516,7 +624,7 @@ export default function App() {
                 setSearchFocused(false);
               }
             }}
-            placeholder="⌘K Search tasks, ID, role…"
+            placeholder="⌘K Search…"
           />
           {query && (
             <span className="hud-dim mono-sm" style={{ paddingRight: 4 }}>
@@ -611,7 +719,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Y = Time Controls: Arrow-Only ↑/↓ + Gaps + Edges + Focus Fold + Fit */}
+        {/* Y = Time & Tree Controls: ↑/↓ + Gaps + Edges + Trees + Fit */}
         {viewMode === "map" && (
           <div className="hud-pill">
             <button
@@ -640,18 +748,17 @@ export default function App() {
             >
               Edges
             </button>
-            {hasSelection && (
-              <button
-                className={"hud-btn focus-fold-btn" + (focusFold ? " on" : "")}
-                onClick={toggleFocusFold}
-                title="Collapse unrelated time gaps to view this task/edge full lineage on one screen (F)"
-              >
-                {focusFold ? "◆ Focus Fold" : "◇ Focus Fold"}
-              </button>
-            )}
+            <button
+              className={"hud-btn" + (treesOnly ? " on" : "")}
+              onClick={() => setTreesOnly((v) => !v)}
+              title={`Hide ${layout.isolatedSingleCount} isolated single tasks to spotlight ${layout.branches.length} branching trees`}
+            >
+              Trees
+            </button>
             <button
               className="hud-btn"
               onClick={() => {
+                setIsolatedBranchRootId(null);
                 setFocusFold(false);
                 setResetSeq((s) => s + 1);
               }}
@@ -659,17 +766,35 @@ export default function App() {
             >
               Fit
             </button>
-            <span className="hud-dim mono-sm">{Math.round(pxPerDay)} px/d</span>
+            <span className="hud-dim mono-sm hide-compact">{Math.round(pxPerDay)} px/d</span>
           </div>
         )}
 
-        {/* Trail back, Pulse toggle, Map/Table toggle */}
+        {/* Trail back, Branches Atlas, Pulse toggle, Map/Table toggle */}
         <div className="hud-pill hud-right">
           {trail.length > 0 && (
             <button className="hud-btn" onClick={stepBackTrail} title="Back in trail (←)">
               ← {trail.length}
             </button>
           )}
+          <button
+            className={
+              "hud-btn" + (branchesOpen || domainFilter || phaseFilter ? " on" : "")
+            }
+            onClick={() => {
+              const nextZ = ++zCounterRef.current;
+              setBranchesPos((p) => ({
+                x: Math.max(80, Math.min(p.x, window.innerWidth - 430)),
+                y: p.y,
+                z: nextZ,
+              }));
+              setBranchesOpen((v) => !v);
+            }}
+            title="Open floating Branches Atlas & Scope Lenses (B)"
+          >
+            Branches
+            {domainFilter || phaseFilter ? " · 1" : ""}
+          </button>
           <button
             className={"hud-btn" + (pulseOpen ? " on" : "")}
             onClick={() => {
@@ -692,6 +817,28 @@ export default function App() {
           </button>
         </div>
       </div>
+
+      {/* Floating Branch Breadcrumb & Tree Stepper when a node or isolated branch is focused */}
+      {!selectedEdge && viewMode === "map" && (selectedId || isolatedBranchRootId) && (
+        <BranchRail
+          layout={layout}
+          selectedId={selectedId}
+          isolatedBranchRootId={isolatedBranchRootId}
+          focusFold={focusFold}
+          onJumpToNode={jumpToNode}
+          onToggleIsolateBranch={toggleIsolateBranch}
+          onToggleFocusFold={toggleFocusFold}
+          onOpenWindow={openTaskWindow}
+          onClear={() => {
+            if (isolatedBranchRootId) {
+              setIsolatedBranchRootId(null);
+              setResetSeq((s) => s + 1);
+            }
+            setFocusFold(false);
+            setSelectedId(null);
+          }}
+        />
+      )}
 
       {/* Floating Edge Inspector Pill when an Edge is clicked */}
       {selectedEdge && viewMode === "map" && (
@@ -775,6 +922,32 @@ export default function App() {
               {glyphOf(statusFilter)} {statusFilter} ×
             </button>
           )}
+          {domainFilter && (
+            <button className="chip on" onClick={() => setDomainFilter("")}>
+              domain:{domainFilter} ×
+            </button>
+          )}
+          {phaseFilter && (
+            <button className="chip on" onClick={() => setPhaseFilter("")}>
+              phase:{phaseFilter} ×
+            </button>
+          )}
+          {treesOnly && (
+            <button className="chip on" onClick={() => setTreesOnly(false)}>
+              Trees ({layout.branches.length}) ×
+            </button>
+          )}
+          {isolatedBranchRootId && (
+            <button
+              className="chip on"
+              onClick={() => {
+                setIsolatedBranchRootId(null);
+                setResetSeq((s) => s + 1);
+              }}
+            >
+              ◉ Isolated branch ×
+            </button>
+          )}
         </div>
 
         <div className="hud-hint">
@@ -782,9 +955,29 @@ export default function App() {
             ? "Loading…"
             : error
               ? error
-              : "click left ruler: time slice playhead · drag ruler: Y scale · click node/edge: lineage · F: focus fold · 2×: window"}
+              : "click ruler: time slice · drag ruler: Y scale · ↑↓[]: step tree · I: isolate branch · B: atlas · 2×: window"}
         </div>
       </div>
+
+      {/* Floating Draggable Branches Atlas & Scope Lenses Window */}
+      {branchesOpen && (
+        <BranchesWindow
+          layout={layout}
+          domainFilter={domainFilter}
+          phaseFilter={phaseFilter}
+          isolatedBranchRootId={isolatedBranchRootId}
+          x={branchesPos.x}
+          y={branchesPos.y}
+          z={branchesPos.z}
+          onDomainFilter={setDomainFilter}
+          onPhaseFilter={setPhaseFilter}
+          onFocusBranch={focusBranch}
+          onIsolateBranch={toggleIsolateBranch}
+          onFocus={() => setBranchesPos((p) => ({ ...p, z: ++zCounterRef.current }))}
+          onMove={(x, y) => setBranchesPos((p) => ({ ...p, x, y }))}
+          onClose={() => setBranchesOpen(false)}
+        />
+      )}
 
       {/* Floating Draggable Time Slice Window (opens when clicking the left time ruler) */}
       {playheadMs !== null && (

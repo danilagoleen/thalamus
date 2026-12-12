@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  collectBranchIds,
   computeEdgeLineage,
   computeLineage,
   tierOf,
+  type BranchSummary,
   type LayoutNode,
   type MaceLayout,
   type SelectedEdge,
@@ -33,6 +35,10 @@ type Props = {
   searchMatches: Set<string> | null;
   visibleProjects: Set<string> | null;
   statusFilter: string;
+  domainFilter: string;
+  phaseFilter: string;
+  treesOnly: boolean;
+  isolatedBranchRootId: string | null;
   showEdges: boolean;
   unfoldedIds: Set<string>;
   foldedIds: Set<string>;
@@ -40,6 +46,7 @@ type Props = {
   onSelectEdge: (edge: SelectedEdge | null) => void;
   onToggleMatryoshka: (id: string) => void;
   onOpenWindow: (id: string) => void;
+  onSelectBranch?: (rootId: string) => void;
   onCameraChange?: (tier: ZoomTier, zoom: number, effectivePxPerDay: number) => void;
   playheadMs?: number | null;
   playheadWindowHours?: number;
@@ -48,11 +55,20 @@ type Props = {
   resetSeq?: number;
   zoomRequest?: { zoom: number; seq: number } | null;
   fitLineageSeq?: number;
+  fitBranchReq?: { rootId: string; seq: number } | null;
 };
 
 type NodeHit =
   | { id: string; kind: "circle"; sx: number; sy: number; r: number }
   | { id: string; kind: "rect"; x0: number; y0: number; x1: number; y1: number };
+
+type CanopyHit = {
+  rootId: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+};
 
 type EdgeHit = {
   sel: SelectedEdge;
@@ -64,6 +80,28 @@ export const MIN_ZOOM = 0.04;
 export const MAX_ZOOM = 5.0;
 const MIN_YSTRETCH = 0.18;
 const MAX_YSTRETCH = 12.0;
+export const Y_ZOOM_EXP = 0.52;
+
+export function yScaleOf(cam: Camera): number {
+  return Math.pow(Math.max(MIN_ZOOM, cam.zoom), Y_ZOOM_EXP) * cam.yStretch;
+}
+
+function domainRgb(domain: string): string {
+  switch ((domain || "").toLowerCase()) {
+    case "architect":
+      return "170, 198, 224";
+    case "harness":
+      return "160, 202, 194";
+    case "media":
+      return "194, 182, 214";
+    case "engine":
+      return "210, 190, 158";
+    case "knowledge":
+      return "176, 204, 178";
+    default:
+      return "174, 194, 212";
+  }
+}
 
 function clipLabel(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -181,7 +219,8 @@ function fitCameraToLayout(layout: MaceLayout, w: number, h: number): Camera {
   const usableH = Math.max(260, h - 140);
   const zx = usableW / spanX;
   const zoom = Math.max(MIN_ZOOM, Math.min(0.95, zx));
-  const naturalYStretch = Math.max(MIN_YSTRETCH, Math.min(3.2, usableH / (spanY * zoom)));
+  const yZoomTerm = Math.pow(zoom, Y_ZOOM_EXP);
+  const naturalYStretch = Math.max(MIN_YSTRETCH, Math.min(3.2, usableH / (spanY * yZoomTerm)));
   return {
     x: (minX + maxX) / 2,
     y: (minY + maxY) / 2,
@@ -197,6 +236,10 @@ export default function MaceCanvas({
   searchMatches,
   visibleProjects,
   statusFilter,
+  domainFilter,
+  phaseFilter,
+  treesOnly,
+  isolatedBranchRootId,
   showEdges,
   unfoldedIds,
   foldedIds,
@@ -204,6 +247,7 @@ export default function MaceCanvas({
   onSelectEdge,
   onToggleMatryoshka,
   onOpenWindow,
+  onSelectBranch,
   onCameraChange,
   playheadMs = null,
   playheadWindowHours = 24,
@@ -212,12 +256,14 @@ export default function MaceCanvas({
   resetSeq,
   zoomRequest,
   fitLineageSeq,
+  fitBranchReq,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState({ w: 1200, h: 760 });
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [hoverEdge, setHoverEdge] = useState<SelectedEdge | null>(null);
+  const [hoverBranchId, setHoverBranchId] = useState<string | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const [cursorStyle, setCursorStyle] = useState<string>("grab");
 
@@ -304,6 +350,45 @@ export default function MaceCanvas({
     return null;
   }, [layout, hoverId, hoverEdge, selectedEdge, selectedId]);
 
+  // Isolated branch node set (tree members + 1-hop task_edges neighbors)
+  const isolatedSet = useMemo(() => {
+    if (!isolatedBranchRootId) return null;
+    return collectBranchIds(layout, isolatedBranchRootId, true);
+  }, [layout, isolatedBranchRootId]);
+
+  // Helper to frame a set of node IDs into the viewport smoothly using sublinear Y-zoom
+  const frameIds = useCallback(
+    (ids: Iterable<string>, maxZoom = 1.55) => {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const id of ids) {
+        const ln = layout.byId.get(id);
+        if (!ln) continue;
+        if (ln.x < minX) minX = ln.x;
+        if (ln.x > maxX) maxX = ln.x;
+        if (ln.y < minY) minY = ln.y;
+        if (ln.y > maxY) maxY = ln.y;
+      }
+      if (!Number.isFinite(minX)) return;
+      const spanX = Math.max(240, maxX - minX + 180);
+      const spanY = Math.max(180, maxY - minY + 160);
+      const usableW = Math.max(320, size.w - RULER_W - 140);
+      const usableH = Math.max(240, size.h - 200);
+      const zoom = Math.max(MIN_ZOOM, Math.min(maxZoom, usableW / spanX));
+      const yZoomTerm = Math.pow(zoom, Y_ZOOM_EXP);
+      const yStretch = Math.max(MIN_YSTRETCH, Math.min(4.2, usableH / (spanY * yZoomTerm)));
+      targetCamRef.current = {
+        x: (minX + maxX) / 2,
+        y: (minY + maxY) / 2,
+        zoom,
+        yStretch,
+      };
+    },
+    [layout, size.w, size.h],
+  );
+
   // When Focus Gap-Fold activates (fitLineageSeq increments), frame the highlighted lineage inside viewport
   const prevFitLineageSeqRef = useRef(fitLineageSeq ?? 0);
   useEffect(() => {
@@ -311,54 +396,66 @@ export default function MaceCanvas({
     if (seq === prevFitLineageSeqRef.current) return;
     prevFitLineageSeqRef.current = seq;
     if (!lineage || lineage.allHighlighted.size === 0) return;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const id of lineage.allHighlighted) {
-      const ln = layout.byId.get(id);
-      if (!ln) continue;
-      if (ln.x < minX) minX = ln.x;
-      if (ln.x > maxX) maxX = ln.x;
-      if (ln.y < minY) minY = ln.y;
-      if (ln.y > maxY) maxY = ln.y;
-    }
-    if (!Number.isFinite(minX)) return;
-    const spanX = Math.max(260, maxX - minX + 180);
-    const spanY = Math.max(180, maxY - minY + 140);
-    const usableW = Math.max(320, size.w - RULER_W - 140);
-    const usableH = Math.max(260, size.h - 170);
-    const zoom = Math.max(MIN_ZOOM, Math.min(1.45, usableW / spanX));
-    const yStretch = Math.max(MIN_YSTRETCH, Math.min(4.2, usableH / (spanY * zoom)));
-    targetCamRef.current = {
-      x: (minX + maxX) / 2,
-      y: (minY + maxY) / 2,
-      zoom,
-      yStretch,
-    };
-  }, [fitLineageSeq, layout, lineage, size.w, size.h]);
+    frameIds(lineage.allHighlighted, 1.45);
+  }, [fitLineageSeq, lineage, frameIds]);
+
+  // When a branch is flown to or isolated (fitBranchReq.seq increments), frame the CORE branch cleanly
+  // (never zoomed out by a distant cross-project 1-hop edge outlier!)
+  const prevFitBranchSeqRef = useRef(fitBranchReq?.seq ?? 0);
+  useEffect(() => {
+    const seq = fitBranchReq?.seq ?? 0;
+    if (!fitBranchReq || seq === prevFitBranchSeqRef.current) return;
+    prevFitBranchSeqRef.current = seq;
+    const ids = collectBranchIds(layout, fitBranchReq.rootId, false);
+    if (ids.size > 0) frameIds(ids, 1.48);
+  }, [fitBranchReq, layout, frameIds]);
+
+  const hasScopeLens = Boolean(domainFilter || phaseFilter);
+
+  const matchesScopeLens = useCallback(
+    (ln: LayoutNode): boolean => {
+      if (domainFilter && (ln.node.domain ?? "").trim().toLowerCase() !== domainFilter) return false;
+      if (phaseFilter && (ln.node.phase_type ?? "").trim().toLowerCase() !== phaseFilter) return false;
+      return true;
+    },
+    [domainFilter, phaseFilter],
+  );
 
   // Filter predicate (uses active groupKey so chips work in Project, Role, and Pins modes!)
   const isNodeFilteredIn = useCallback(
     (ln: LayoutNode): boolean => {
-      if (visibleProjects && visibleProjects.size > 0 && !visibleProjects.has(ln.groupKey)) {
+      if (isolatedSet && !isolatedSet.has(ln.id)) return false;
+      if (!isolatedSet && visibleProjects && visibleProjects.size > 0 && !visibleProjects.has(ln.groupKey)) {
         return false;
       }
       if (statusFilter && ln.node.status !== statusFilter) return false;
+      if (
+        treesOnly &&
+        !isolatedSet &&
+        ln.parentId === null &&
+        ln.subtreeSize === 1 &&
+        ln.edgeCount === 0 &&
+        !ln.isActiveAgent &&
+        !ln.capsuleIsFuture &&
+        !(searchMatches?.has(ln.id)) &&
+        ln.id !== selectedId
+      ) {
+        return false;
+      }
       return true;
     },
-    [visibleProjects, statusFilter],
+    [isolatedSet, visibleProjects, statusFilter, treesOnly, searchMatches, selectedId],
   );
 
-  // World <-> screen converters
+  // World <-> screen converters (Sublinear Y-Zoom keeps vertical time span legible while zooming X!)
   const toScreenX = (wx: number, cam: Camera, w: number) =>
     (wx - cam.x) * cam.zoom + (w + RULER_W) / 2;
   const toScreenY = (wy: number, cam: Camera, h: number) =>
-    (wy - cam.y) * cam.zoom * cam.yStretch + h / 2;
+    (wy - cam.y) * yScaleOf(cam) + h / 2;
   const toWorldX = (sx: number, cam: Camera, w: number) =>
     (sx - (w + RULER_W) / 2) / cam.zoom + cam.x;
   const toWorldY = (sy: number, cam: Camera, h: number) =>
-    (sy - h / 2) / (cam.zoom * cam.yStretch) + cam.y;
+    (sy - h / 2) / yScaleOf(cam) + cam.y;
 
   // Visibility resolver across zoom tiers & Matryoshka state
   const buildVisibility = useCallback(
@@ -369,6 +466,12 @@ export default function MaceCanvas({
 
       for (const ln of layout.nodes) {
         if (!isNodeFilteredIn(ln)) continue;
+
+        // When a branch is isolated, unfold every member of that branch immediately
+        if (isolatedSet?.has(ln.id)) {
+          visible.add(ln.id);
+          continue;
+        }
 
         const inLineage = lineage?.allHighlighted.has(ln.id) ?? false;
         const isSearchHit = searchMatches?.has(ln.id) ?? false;
@@ -412,12 +515,13 @@ export default function MaceCanvas({
       }
       return { tier, visible, foldedHubs };
     },
-    [layout, isNodeFilteredIn, lineage, searchMatches, unfoldedIds, foldedIds],
+    [layout, isNodeFilteredIn, isolatedSet, lineage, searchMatches, unfoldedIds, foldedIds],
   );
 
   // Hit tables rebuilt every frame
   const hitListRef = useRef<NodeHit[]>([]);
   const edgeHitsRef = useRef<EdgeHit[]>([]);
+  const canopyHitsRef = useRef<CanopyHit[]>([]);
   const lastCamReportRef = useRef<string>("");
 
   const renderFrame = useCallback(() => {
@@ -450,7 +554,7 @@ export default function MaceCanvas({
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, w, h);
 
-    const effectivePxPerDay = layout.timeScale.basePxPerDay * cam.zoom * cam.yStretch;
+    const effectivePxPerDay = layout.timeScale.basePxPerDay * yScaleOf(cam);
     const { tier, visible, foldedHubs } = buildVisibility(cam);
 
     const camSig = `${tier}:${cam.zoom.toFixed(2)}:${Math.round(effectivePxPerDay)}`;
@@ -743,6 +847,120 @@ export default function MaceCanvas({
       }
     }
 
+    // 3b. Branch Canopies (back layer: obsidian hulls & 2px progress bar; header pills deferred to crisp foreground pass)
+    const canopyHits: CanopyHit[] = [];
+    const deferredCanopyHeaders: {
+      rootId: string;
+      sx0: number;
+      sy0: number;
+      bw: number;
+      label: string;
+      rgb: string;
+      isActiveBranch: boolean;
+    }[] = [];
+    const minCanopySize = isolatedBranchRootId ? 2 : treesOnly ? 3 : 4;
+    const selectedRootId = selectedId ? layout.byId.get(selectedId)?.rootId ?? null : null;
+    const drawCanopy = (b: BranchSummary) => {
+      if (b.subtreeSize < minCanopySize && b.rootId !== isolatedBranchRootId) return;
+      if (isolatedBranchRootId && b.rootId !== isolatedBranchRootId) return;
+      if (!isolatedBranchRootId && visibleProjects && visibleProjects.size > 0 && !visibleProjects.has(b.groupKey)) {
+        return;
+      }
+
+      const bScopeMatch =
+        (!domainFilter || b.dominantDomain === domainFilter) &&
+        (!phaseFilter || b.dominantPhase === phaseFilter);
+      const isIsolated = b.rootId === isolatedBranchRootId;
+      const isActiveBranch =
+        isIsolated || b.rootId === hoverBranchId || b.rootId === selectedRootId;
+
+      // In Streets tier, only render the subtle frame of the isolated/active branch so cards stay crisp
+      if (tier === "streets" && !isActiveBranch) return;
+
+      const padX = Math.max(10, Math.min(22, 13 * Math.sqrt(cam.zoom) + 4));
+      const padY = 12;
+      const sx0 = toScreenX(b.bounds.minX, cam, w) - padX;
+      const sx1 = toScreenX(b.bounds.maxX, cam, w) + padX;
+      const rawY0 = toScreenY(b.bounds.minY, cam, h);
+      const rawY1 = toScreenY(b.bounds.maxY, cam, h);
+      const sy0 = Math.min(rawY0, rawY1) - padY;
+      const sy1 = Math.max(rawY0, rawY1) + padY;
+
+      if (sx1 < RULER_W || sx0 > w || sy1 < 44 || sy0 > h) return;
+      const bw = sx1 - sx0;
+      const bh = sy1 - sy0;
+      if (!isActiveBranch && !bScopeMatch && bw < 16 && bh < 16 && b.subtreeSize < 10) return;
+
+      const rgb = domainRgb(b.dominantDomain);
+      const dimmed =
+        (hasFocus && !isActiveBranch) ||
+        (hasScopeLens && !bScopeMatch && !isActiveBranch);
+      const fillAlpha = isActiveBranch
+        ? 0.075
+        : dimmed
+          ? 0.012
+          : hasScopeLens && bScopeMatch
+            ? 0.068
+            : tier === "cities"
+              ? 0.036
+              : 0.044;
+      const strokeAlpha = isActiveBranch
+        ? 0.44
+        : dimmed
+          ? 0.045
+          : hasScopeLens && bScopeMatch
+            ? 0.36
+            : tier === "cities"
+              ? 0.16
+              : 0.18;
+
+      ctx.save();
+      drawRoundedRect(ctx, sx0, sy0, Math.max(12, bw), Math.max(12, bh), 8);
+      ctx.fillStyle = `rgba(${rgb}, ${fillAlpha})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(${rgb}, ${strokeAlpha})`;
+      ctx.lineWidth = isActiveBranch ? 1.2 : 0.8;
+      ctx.stroke();
+
+      // Delicate 2px completion bar along top inner edge of canopy
+      const pct = b.subtreeSize > 0 ? b.doneCount / b.subtreeSize : 0;
+      if (bw >= 24 && !dimmed) {
+        const barX = sx0 + 6;
+        const barW = Math.max(10, bw - 12);
+        const barY = sy0 + 3;
+        ctx.fillStyle = "rgba(180, 200, 216, 0.1)";
+        ctx.fillRect(barX, barY, barW, 2);
+        ctx.fillStyle =
+          b.activeCount > 0
+            ? "rgba(222, 198, 146, 0.72)"
+            : `rgba(${rgb}, ${isActiveBranch ? 0.65 : 0.42})`;
+        ctx.fillRect(barX, barY, Math.round(barW * pct), 2);
+      }
+
+      const showHeader =
+        isActiveBranch ||
+        (b.subtreeSize >= (tier === "countries" ? 8 : 4) && !dimmed && bw >= 28);
+      if (showHeader) {
+        const pctInt = Math.round(pct * 100);
+        const showTitle = bw >= 138 || isActiveBranch;
+        const label = showTitle
+          ? `${b.scopeTag} · ${clipLabel(b.cleanTitle, 20)} · ${b.subtreeSize} (${pctInt}%)`
+          : `${b.scopeTag} · ${b.subtreeSize} · ${pctInt}%`;
+        deferredCanopyHeaders.push({
+          rootId: b.rootId,
+          sx0,
+          sy0,
+          bw,
+          label,
+          rgb,
+          isActiveBranch,
+        });
+      }
+      ctx.restore();
+    };
+
+    for (const b of layout.branches) drawCanopy(b);
+
     // 4. MACE Geometric Filament Fans for folded hubs
     for (const hubId of foldedHubs) {
       const hub = layout.byId.get(hubId);
@@ -984,6 +1202,14 @@ export default function MaceCanvas({
 
     const isStreets = tier === "streets";
     const showPreviewLine = cam.zoom >= 1.85;
+    const deferredStreetsCards: {
+      ln: LayoutNode;
+      sx: number;
+      sy: number;
+      isFocus: boolean;
+      isSelected: boolean;
+      isHit: boolean;
+    }[] = [];
 
     // Sort visible nodes so highest-priority cards claim space first in Streets mode
     const renderNodes: LayoutNode[] = [];
@@ -1016,8 +1242,11 @@ export default function MaceCanvas({
       const isSelected = ln.id === selectedId;
       const inLin = lineage?.allHighlighted.has(ln.id) ?? false;
       const isHit = searchMatches?.has(ln.id) ?? false;
+      const inScope = !hasScopeLens || matchesScopeLens(ln);
       const dim =
-        (hasFocus && !inLin) || (hasSearch && !isHit && !isFocus && !isSelected);
+        (hasFocus && !inLin) ||
+        (hasSearch && !isHit && !isFocus && !isSelected) ||
+        (hasScopeLens && !inScope && !isFocus && !isSelected);
       const pMeta = priorityMeta(ln.node.priority);
       const stColor = colorOf(ln.node.status);
 
@@ -1040,7 +1269,7 @@ export default function MaceCanvas({
         }
       }
 
-      // Close-up Streets Zoom: render inline glass preview cards instead of bare geometric circles!
+      // Close-up Streets Zoom: defer inline glass preview cards to foreground pass so rings never paint over card text!
       if (isStreets && !dim) {
         const cardW = showPreviewLine ? 222 : 178;
         const cardH = showPreviewLine ? 58 : 40;
@@ -1057,64 +1286,7 @@ export default function MaceCanvas({
 
         if (!collides && cx0 >= RULER_W + 2 && cx1 <= w - 4 && cy0 >= 50 && cy1 <= h - 40) {
           placedBoxes.push([cx0 - 2, cy0 - 2, cx1 + 2, cy1 + 2]);
-          ctx.save();
-          ctx.globalAlpha = isFocus ? 1 : pMeta.alpha;
-
-          // Card glass body
-          drawRoundedRect(ctx, cx0, cy0, cardW, cardH, 6);
-          ctx.fillStyle = isFocus || isSelected ? "rgba(15, 22, 34, 0.96)" : "rgba(9, 14, 23, 0.90)";
-          ctx.fill();
-          ctx.strokeStyle =
-            isFocus || isSelected
-              ? "rgba(244, 249, 255, 0.92)"
-              : isHit
-                ? "rgba(230, 242, 250, 0.8)"
-                : pMeta.stroke;
-          ctx.lineWidth = isFocus || isSelected ? 1.5 : pMeta.borderWidth;
-          ctx.stroke();
-
-          // Left status accent stripe
-          ctx.fillStyle = stColor;
-          ctx.fillRect(cx0 + 1, cy0 + 5, 2.5, cardH - 10);
-
-          // Row 1: priority badge + status glyph + task title
-          const padL = cx0 + 9;
-          ctx.textBaseline = "middle";
-          ctx.textAlign = "left";
-          ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-          ctx.fillStyle = pMeta.text;
-          const pTag = `${pMeta.mark ? pMeta.mark : ""}${pMeta.label}`;
-          ctx.fillText(pTag, padL, cy0 + 12.5);
-          const pTagW = ctx.measureText(pTag).width + 5;
-
-          ctx.fillStyle = stColor;
-          ctx.fillText(glyphOf(ln.node.status), padL + pTagW, cy0 + 12.5);
-
-          ctx.font = `${isFocus || ln.node.priority <= 1 ? 600 : 500} 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
-          ctx.fillStyle = isFocus ? "#ffffff" : "#e4edf5";
-          const titleMax = showPreviewLine ? 27 : 21;
-          ctx.fillText(clipLabel(ln.node.title, titleMax), padL + pTagW + 12, cy0 + 12.5);
-
-          // Row 2: metadata strip (agent, date, direct children count, edges, pin)
-          const metaParts: string[] = [];
-          if (ln.node.assigned_to) metaParts.push(ln.node.assigned_to);
-          metaParts.push(formatShortDate(ln.createdMs));
-          if (ln.directChildrenCount > 0) metaParts.push(`↳${ln.directChildrenCount}`);
-          if (ln.edgeCount > 0) metaParts.push(`⇄${ln.edgeCount}`);
-          if (ln.node.has_pin) metaParts.push("◈");
-          ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-          ctx.fillStyle = "rgba(148, 166, 182, 0.82)";
-          ctx.fillText(clipLabel(metaParts.join(" · "), showPreviewLine ? 34 : 27), padL, cy0 + 28);
-
-          // Row 3 (deep close-up): live description preview!
-          if (showPreviewLine) {
-            const prev = (ln.node.preview ?? "").trim() || `${ln.project} · ${ln.node.status}`;
-            ctx.font = '10px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
-            ctx.fillStyle = "rgba(176, 194, 208, 0.72)";
-            ctx.fillText(clipLabel(prev, 34), padL, cy0 + 44.5);
-          }
-
-          ctx.restore();
+          deferredStreetsCards.push({ ln, sx, sy, isFocus, isSelected, isHit });
           hits.push({ id: ln.id, kind: "rect", x0: cx0, y0: cy0, x1: cx1, y1: cy1 });
           continue;
         }
@@ -1278,6 +1450,105 @@ export default function MaceCanvas({
         labelCandidates.push({ ln, sx, sy, r: Math.max(ringR, coreR), priority: prio });
       }
     }
+
+    // 7a-fg. Render deferred Streets Glass Preview Cards cleanly ON TOP of sibling circles/rings
+    for (const c of deferredStreetsCards) {
+      const { ln, sx, sy, isFocus, isSelected, isHit } = c;
+      const pMeta = priorityMeta(ln.node.priority);
+      const stColor = colorOf(ln.node.status);
+      const cardW = showPreviewLine ? 222 : 178;
+      const cardH = showPreviewLine ? 58 : 40;
+      const cx0 = sx - cardW / 2;
+      const cy0 = sy - cardH / 2;
+
+      ctx.save();
+      ctx.globalAlpha = isFocus ? 1 : pMeta.alpha;
+      drawRoundedRect(ctx, cx0, cy0, cardW, cardH, 6);
+      ctx.fillStyle = isFocus || isSelected ? "rgba(15, 22, 34, 0.97)" : "rgba(9, 14, 23, 0.93)";
+      ctx.fill();
+      ctx.strokeStyle =
+        isFocus || isSelected
+          ? "rgba(244, 249, 255, 0.92)"
+          : isHit
+            ? "rgba(230, 242, 250, 0.8)"
+            : pMeta.stroke;
+      ctx.lineWidth = isFocus || isSelected ? 1.5 : pMeta.borderWidth;
+      ctx.stroke();
+
+      ctx.fillStyle = stColor;
+      ctx.fillRect(cx0 + 1, cy0 + 5, 2.5, cardH - 10);
+
+      const padL = cx0 + 9;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = pMeta.text;
+      const pTag = `${pMeta.mark ? pMeta.mark : ""}${pMeta.label}`;
+      ctx.fillText(pTag, padL, cy0 + 12.5);
+      const pTagW = ctx.measureText(pTag).width + 5;
+
+      ctx.fillStyle = stColor;
+      ctx.fillText(glyphOf(ln.node.status), padL + pTagW, cy0 + 12.5);
+
+      ctx.font = `${isFocus || ln.node.priority <= 1 ? 600 : 500} 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
+      ctx.fillStyle = isFocus ? "#ffffff" : "#e4edf5";
+      const titleMax = showPreviewLine ? 27 : 21;
+      ctx.fillText(clipLabel(ln.node.title, titleMax), padL + pTagW + 12, cy0 + 12.5);
+
+      const metaParts: string[] = [];
+      if (ln.node.assigned_to) metaParts.push(ln.node.assigned_to);
+      metaParts.push(formatShortDate(ln.createdMs));
+      if (ln.directChildrenCount > 0) metaParts.push(`↳${ln.directChildrenCount}`);
+      if (ln.edgeCount > 0) metaParts.push(`⇄${ln.edgeCount}`);
+      if (ln.node.has_pin) metaParts.push("◈");
+      ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = "rgba(148, 166, 182, 0.82)";
+      ctx.fillText(clipLabel(metaParts.join(" · "), showPreviewLine ? 34 : 27), padL, cy0 + 28);
+
+      if (showPreviewLine) {
+        const prev = (ln.node.preview ?? "").trim() || `${ln.project} · ${ln.node.status}`;
+        ctx.font = '10px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+        ctx.fillStyle = "rgba(176, 194, 208, 0.72)";
+        ctx.fillText(clipLabel(prev, 34), padL, cy0 + 44.5);
+      }
+      ctx.restore();
+    }
+
+    // 7a-canopy. Render crisp Branch Canopy Header Pills ON TOP of rings (collision-checked)
+    const canopyHeaderBoxes: [number, number, number, number][] = [];
+    for (const ch of deferredCanopyHeaders) {
+      ctx.save();
+      ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const pillW = Math.min(248, ctx.measureText(ch.label).width + 12);
+      const pillH = 15;
+      const px = Math.max(RULER_W + 4, Math.min(w - pillW - 6, ch.sx0 + 4));
+      const py = Math.max(52, Math.min(h - 46, ch.sy0 - pillH - 2));
+
+      const overlaps =
+        !ch.isActiveBranch &&
+        canopyHeaderBoxes.some(
+          ([ax0, ay0, ax1, ay1]) => px < ax1 && px + pillW > ax0 && py < ay1 && py + pillH > ay0,
+        );
+      if (!overlaps) {
+        canopyHeaderBoxes.push([px - 2, py - 2, px + pillW + 2, py + pillH + 2]);
+        placedBoxes.push([px - 1, py - 1, px + pillW + 1, py + pillH + 1]);
+        drawRoundedRect(ctx, px, py, pillW, pillH, 4);
+        ctx.fillStyle = ch.isActiveBranch ? "rgba(12, 19, 30, 0.96)" : "rgba(7, 12, 20, 0.92)";
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${ch.rgb}, ${ch.isActiveBranch ? 0.68 : 0.36})`;
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
+
+        ctx.fillStyle = ch.isActiveBranch ? "#eef5fb" : `rgba(${ch.rgb}, 0.92)`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(ch.label, px + 6, py + pillH / 2 + 0.2);
+
+        canopyHits.push({ rootId: ch.rootId, x0: px, y0: py, x1: px + pillW, y1: py + pillH });
+      }
+      ctx.restore();
+    }
+    canopyHitsRef.current = canopyHits;
 
     // 7b. Time Capsules: dashed beam from created_at -> reveal_at + clickable Capsule Pill!
     for (const ln of layout.capsuleNodes) {
@@ -1478,6 +1749,13 @@ export default function MaceCanvas({
     size,
     buildVisibility,
     isNodeFilteredIn,
+    matchesScopeLens,
+    hasScopeLens,
+    domainFilter,
+    phaseFilter,
+    treesOnly,
+    isolatedBranchRootId,
+    hoverBranchId,
     lineage,
     activeFocusId,
     activeEdge,
@@ -1524,7 +1802,7 @@ export default function MaceCanvas({
       alive = false;
       cancelAnimationFrame(rafRef.current);
     };
-  }, [renderFrame, focusRequest, resetSeq, zoomRequest, fitLineageSeq]);
+  }, [renderFrame, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq]);
 
   // Expose lightweight inspection hooks on window
   useEffect(() => {
@@ -1534,6 +1812,9 @@ export default function MaceCanvas({
         return {
           nodes: layout.nodes.length,
           edges: layout.edges.length,
+          branches: layout.branches.length,
+          majorBranches: layout.branches.filter((b) => b.subtreeSize >= 4).length,
+          isolatedSingleCount: layout.isolatedSingleCount,
           countries: layout.countries.map((c) => ({
             project: c.project,
             count: c.count,
@@ -1543,12 +1824,17 @@ export default function MaceCanvas({
           tier: tierOf(cam.zoom),
           zoom: +cam.zoom.toFixed(3),
           yStretch: +cam.yStretch.toFixed(3),
-          effectivePxPerDay: +(layout.timeScale.basePxPerDay * cam.zoom * cam.yStretch).toFixed(1),
+          yScale: +yScaleOf(cam).toFixed(3),
+          effectivePxPerDay: +(layout.timeScale.basePxPerDay * yScaleOf(cam)).toFixed(1),
           direction: layout.timeScale.direction,
           focusMode: layout.timeScale.focusMode,
           folds: layout.timeScale.folds.length,
           unfoldedCount: unfoldedIds.size,
           groupBy: layout.groupBy,
+          treesOnly,
+          domainFilter,
+          phaseFilter,
+          isolatedBranchRootId,
           capsules: layout.capsuleNodes.length,
           futureCapsules: layout.futureCapsuleCount,
           activeAgents: layout.activeAgents.map((a) => ({
@@ -1600,6 +1886,19 @@ export default function MaceCanvas({
             }
           : null;
       },
+      findBiggestBranch: () => {
+        const best = layout.branches[0];
+        return best
+          ? {
+              rootId: best.rootId,
+              title: best.title,
+              scopeTag: best.scopeTag,
+              subtreeSize: best.subtreeSize,
+              doneCount: best.doneCount,
+              dominantDomain: best.dominantDomain,
+            }
+          : null;
+      },
       findCrossProjectEdgeNode: () => {
         for (const e of layout.edges) {
           const a = layout.byId.get(e.source_id);
@@ -1611,7 +1910,20 @@ export default function MaceCanvas({
         return null;
       },
     };
-  }, [layout, unfoldedIds, renderFrame, onSelectNode, onSelectEdge, onOpenWindow, onToggleMatryoshka, onSetPlayheadMs]);
+  }, [
+    layout,
+    unfoldedIds,
+    treesOnly,
+    domainFilter,
+    phaseFilter,
+    isolatedBranchRootId,
+    renderFrame,
+    onSelectNode,
+    onSelectEdge,
+    onOpenWindow,
+    onToggleMatryoshka,
+    onSetPlayheadMs,
+  ]);
 
   // Node hit-testing (supports both Streets rect cards & circle nodes)
   const hitTestNode = useCallback((sx: number, sy: number): string | null => {
@@ -1653,6 +1965,17 @@ export default function MaceCanvas({
     return best;
   }, []);
 
+  // Canopy header hit-testing (checked after nodes so clicking a node inside a canopy wins)
+  const hitTestCanopy = useCallback((sx: number, sy: number): string | null => {
+    if (sx < RULER_W) return null;
+    for (const ch of canopyHitsRef.current) {
+      if (sx >= ch.x0 && sx <= ch.x1 && sy >= ch.y0 && sy <= ch.y1) {
+        return ch.rootId;
+      }
+    }
+    return null;
+  }, []);
+
   const dragRef = useRef<{
     kind: "pan" | "ruler";
     startX: number;
@@ -1661,11 +1984,14 @@ export default function MaceCanvas({
     moved: boolean;
   } | null>(null);
 
-  const onWheel = useCallback(
-    (e: React.WheelEvent<HTMLCanvasElement>) => {
+  // Attach non-passive wheel listener natively so preventDefault() never triggers Chromium passive warnings
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
       targetCamRef.current = null;
-      const rect = e.currentTarget.getBoundingClientRect();
+      const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       const cam = camRef.current;
@@ -1675,19 +2001,20 @@ export default function MaceCanvas({
         const wy = toWorldY(sy, cam, size.h);
         const nextStretch = Math.max(MIN_YSTRETCH, Math.min(MAX_YSTRETCH, cam.yStretch * factor));
         cam.yStretch = nextStretch;
-        cam.y = wy - (sy - size.h / 2) / (cam.zoom * cam.yStretch);
+        cam.y = wy - (sy - size.h / 2) / yScaleOf(cam);
       } else {
         const wx = toWorldX(sx, cam, size.w);
         const wy = toWorldY(sy, cam, size.h);
         const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cam.zoom * factor));
         cam.zoom = nextZoom;
         cam.x = wx - (sx - (size.w + RULER_W) / 2) / cam.zoom;
-        cam.y = wy - (sy - size.h / 2) / (cam.zoom * cam.yStretch);
+        cam.y = wy - (sy - size.h / 2) / yScaleOf(cam);
       }
       renderFrame();
-    },
-    [size.w, size.h, renderFrame],
-  );
+    };
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", handleWheel);
+  }, [size.w, size.h, renderFrame]);
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1724,7 +2051,7 @@ export default function MaceCanvas({
           );
         } else {
           camRef.current.x = d.startCam.x - dx / d.startCam.zoom;
-          camRef.current.y = d.startCam.y - dy / (d.startCam.zoom * d.startCam.yStretch);
+          camRef.current.y = d.startCam.y - dy / yScaleOf(d.startCam);
         }
         renderFrame();
       }
@@ -1735,6 +2062,7 @@ export default function MaceCanvas({
       setCursorStyle("ns-resize");
       if (hoverId !== null) setHoverId(null);
       if (hoverEdge !== null) setHoverEdge(null);
+      if (hoverBranchId !== null) setHoverBranchId(null);
       return;
     }
 
@@ -1743,11 +2071,22 @@ export default function MaceCanvas({
       setCursorStyle("pointer");
       if (hitNode !== hoverId) setHoverId(hitNode);
       if (hoverEdge !== null) setHoverEdge(null);
+      if (hoverBranchId !== null) setHoverBranchId(null);
       setHoverPos({ x: e.clientX, y: e.clientY });
       return;
     }
 
     if (hoverId !== null) setHoverId(null);
+    const hitCanopy = hitTestCanopy(sx, sy);
+    if (hitCanopy) {
+      setCursorStyle("pointer");
+      if (hitCanopy !== hoverBranchId) setHoverBranchId(hitCanopy);
+      if (hoverEdge !== null) setHoverEdge(null);
+      setHoverPos({ x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (hoverBranchId !== null) setHoverBranchId(null);
+
     const hitE = hitTestEdge(sx, sy);
     setCursorStyle(hitE ? "pointer" : "grab");
     if (!edgeEquals(hitE, hoverEdge)) setHoverEdge(hitE);
@@ -1777,6 +2116,13 @@ export default function MaceCanvas({
         onSelectEdge(null);
         onSelectNode(hitNode);
         if (ln?.isHub) onToggleMatryoshka(hitNode);
+        return;
+      }
+      const hitCanopy = hitTestCanopy(sx, sy);
+      if (hitCanopy) {
+        onSelectEdge(null);
+        if (onSelectBranch) onSelectBranch(hitCanopy);
+        else onSelectNode(hitCanopy);
         return;
       }
       const hitE = hitTestEdge(sx, sy);
@@ -1810,17 +2156,45 @@ export default function MaceCanvas({
         ref={canvasRef}
         className="mace-canvas"
         style={{ width: size.w, height: size.h, cursor: cursorStyle }}
-        onWheel={onWheel}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerLeave={() => {
           setHoverId(null);
           setHoverEdge(null);
+          setHoverBranchId(null);
           setHoverPos(null);
         }}
         onDoubleClick={onDoubleClick}
       />
+
+      {!hoveredNode && hoverBranchId && hoverPos && (() => {
+        const br = layout.branchByRoot.get(hoverBranchId);
+        if (!br) return null;
+        const pct = Math.round((br.doneCount / Math.max(1, br.subtreeSize)) * 100);
+        return (
+          <div
+            className="hover-hud"
+            style={{
+              left: Math.min(window.innerWidth - 316, hoverPos.x + 16),
+              top: Math.max(58, Math.min(window.innerHeight - 115, hoverPos.y - 12)),
+            }}
+          >
+            <div className="hover-title">[{br.scopeTag}] {br.cleanTitle}</div>
+            <div className="hover-meta">
+              <span>{br.subtreeSize} tasks</span>
+              <span>· {br.doneCount}/{br.subtreeSize} done ({pct}%)</span>
+              <span>· {br.dominantDomain}</span>
+              <span>· {br.project}</span>
+            </div>
+            <div className="hover-meta">
+              <span>{formatShortDate(br.minMs)} → {formatShortDate(br.maxMs)}</span>
+              {br.activeCount > 0 && <span>· ◉ {br.activeCount} active</span>}
+            </div>
+            <div className="hover-hint">Click canopy header to focus &amp; frame this branch</div>
+          </div>
+        );
+      })()}
 
       {hoveredNode && hoverPos && (
         <div

@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   buildMaceLayout,
+  collectBranchIds,
+  collectBranchTimestamps,
   collectLineageTimestamps,
   computeEdgeLineage,
   computeLineage,
+  extractScopeTag,
+  getNodeAncestry,
+  getNodeSiblings,
   tierOf,
 } from "./maceLayout";
 import { buildTimeScale, DAY_MS, parseTaskTime } from "./time";
@@ -264,5 +269,99 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
     // Only pinned task c1 and its ancestor r1 survive in Pins mode
     expect(byPins.nodes.map((n) => n.id).sort()).toEqual(["c1", "r1"]);
     expect(byPins.countries.map((c) => c.project)).toEqual(["Phi"]);
+  });
+
+  it("extracts BranchSummary canopies, scope tags, domains, phases, and tree stepping helpers", () => {
+    const nodes: TaskNode[] = [
+      makeNode({
+        id: "b_root",
+        title: "[INDEX] Multicam timeline sync",
+        domain: "media",
+        phase_type: "build",
+        status: "done_main",
+        created_at: "2026-11-01T00:00:00Z",
+      }),
+      makeNode({
+        id: "b_c1",
+        parent_id: "b_root",
+        title: "[INDEX] Audio alignment",
+        domain: "media",
+        phase_type: "build",
+        status: "done_main",
+        created_at: "2026-11-02T00:00:00Z",
+      }),
+      makeNode({
+        id: "b_c2",
+        parent_id: "b_root",
+        title: "[INDEX] Frame drift fix",
+        domain: "media",
+        phase_type: "fix",
+        status: "claimed",
+        assigned_to: "Phi",
+        created_at: "2026-11-03T00:00:00Z",
+      }),
+      makeNode({
+        id: "b_gc1",
+        parent_id: "b_c2",
+        title: "Verify 24fps drift",
+        domain: "media",
+        phase_type: "test",
+        status: "pending",
+        created_at: "2026-11-04T00:00:00Z",
+      }),
+      makeNode({
+        id: "single",
+        title: "Isolated note",
+        domain: "harness",
+        phase_type: "research",
+        created_at: "2026-11-05T00:00:00Z",
+      }),
+      makeNode({
+        id: "peer",
+        project_id: "CUT",
+        title: "Peer edge target",
+        domain: "architect",
+        phase_type: "build",
+        created_at: "2026-11-06T00:00:00Z",
+      }),
+    ];
+    const edges: Edge[] = [{ source_id: "b_c2", target_id: "peer", predicate: "depends_on" }];
+
+    expect(extractScopeTag("[INDEX] Multicam timeline sync")).toEqual({
+      tag: "INDEX",
+      clean: "Multicam timeline sync",
+    });
+
+    const layout = buildMaceLayout(nodes, edges, { direction: "up", foldGaps: false });
+    expect(layout.branches.length).toBe(1);
+    const br = layout.branches[0];
+    expect(br.rootId).toBe("b_root");
+    expect(br.scopeTag).toBe("INDEX");
+    expect(br.cleanTitle).toBe("Multicam timeline sync");
+    expect(br.dominantDomain).toBe("media");
+    expect(br.subtreeSize).toBe(4);
+    expect(br.doneCount).toBe(2);
+    expect(br.activeCount).toBe(1);
+    expect(layout.isolatedSingleCount).toBe(1);
+    expect(layout.domains[0]).toEqual({ name: "media", count: 4 });
+
+    // Ancestry breadcrumb: root -> b_c2 -> b_gc1
+    const anc = getNodeAncestry(layout, "b_gc1");
+    expect(anc.map((n) => n.id)).toEqual(["b_root", "b_c2", "b_gc1"]);
+
+    // Siblings ordered by world X
+    const sibs = getNodeSiblings(layout, "b_c1");
+    expect(sibs.siblings.map((n) => n.id).sort()).toEqual(["b_c1", "b_c2"]);
+    expect(sibs.index).toBeGreaterThanOrEqual(0);
+
+    // Isolate Branch collects tree + 1-hop edge neighbor ("peer"), excluding unrelated "single"
+    const isolated = collectBranchIds(layout, "b_root", true);
+    expect(isolated.has("b_root")).toBe(true);
+    expect(isolated.has("b_gc1")).toBe(true);
+    expect(isolated.has("peer")).toBe(true);
+    expect(isolated.has("single")).toBe(false);
+
+    const bTs = collectBranchTimestamps(nodes, edges, "b_root");
+    expect(bTs.length).toBe(4); // core 4 tree nodes (keeps Focus Fold tight without distant edge seams)
   });
 });

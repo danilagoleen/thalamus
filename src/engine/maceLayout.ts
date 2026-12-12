@@ -66,6 +66,28 @@ export type CountryRegion = {
   epicIds: string[];
 };
 
+export type BranchSummary = {
+  rootId: string;
+  title: string;
+  cleanTitle: string;
+  project: string;
+  groupKey: string;
+  scopeTag: string;
+  dominantDomain: string;
+  dominantPhase: string;
+  subtreeSize: number;
+  directChildrenCount: number;
+  doneCount: number;
+  activeCount: number;
+  alertCount: number;
+  minMs: number;
+  maxMs: number;
+  bounds: { minX: number; maxX: number; minY: number; maxY: number };
+  memberIds: string[];
+};
+
+export type FacetCount = { name: string; count: number };
+
 export type MaceLayout = {
   groupBy: GroupMode;
   nodes: LayoutNode[];
@@ -74,6 +96,12 @@ export type MaceLayout = {
   edgesByNode: Map<string, Edge[]>;
   countries: CountryRegion[];
   countryByProject: Map<string, CountryRegion>;
+  branches: BranchSummary[];
+  branchByRoot: Map<string, BranchSummary>;
+  domains: FacetCount[];
+  phases: FacetCount[];
+  branchingNodeCount: number;
+  isolatedSingleCount: number;
   capsuleNodes: LayoutNode[];
   futureCapsuleCount: number;
   activeAgents: LayoutNode[];
@@ -130,6 +158,33 @@ const ACTIVE_STATUSES = new Set(["claimed", "in_progress", "running"]);
 const ALERT_STATUSES = new Set(["needs_fix", "blocked", "failed"]);
 const DONE_STATUSES = new Set(["done_main", "done", "verified", "done_worktree"]);
 const RECON0_RE = /\b(recon\s*0|recon0|рекон\s*0)\b/i;
+const TITLE_TAG_RE = /^\s*\[([^\]]{1,24})\]\s*(.*)$/;
+
+export function extractScopeTag(title: string): { tag: string | null; clean: string } {
+  const m = TITLE_TAG_RE.exec(title);
+  if (!m) return { tag: null, clean: title.trim() };
+  const rawTag = m[1].trim().replace(/\s+/g, " ");
+  const clean = (m[2] ?? "").trim() || title.trim();
+  return { tag: rawTag ? rawTag.toUpperCase().slice(0, 18) : null, clean };
+}
+
+function normFacet(val: string | null | undefined, fallback = "(none)"): string {
+  const s = (val ?? "").trim().toLowerCase();
+  return s || fallback;
+}
+
+function topKey(counts: Map<string, number>, fallback: string): string {
+  let best = fallback;
+  let bestN = -1;
+  for (const [k, n] of counts.entries()) {
+    if (k === "(none)" && best !== "(none)" && bestN > 0) continue;
+    if (n > bestN || (n === bestN && k < best)) {
+      best = k;
+      bestN = n;
+    }
+  }
+  return best;
+}
 
 function normProject(p: string | null | undefined): string {
   const s = (p ?? "").trim();
@@ -921,6 +976,109 @@ export function buildMaceLayout(
     }
   }
 
+  // 9. Compute BranchSummary envelopes, domain/phase facets, and branching vs isolated counts
+  const domainCounts = new Map<string, number>();
+  const phaseCounts = new Map<string, number>();
+  const membersByRoot = new Map<string, LayoutNode[]>();
+  let isolatedSingleCount = 0;
+
+  for (const ln of layoutNodes) {
+    const dom = normFacet(ln.node.domain);
+    const ph = normFacet(ln.node.phase_type);
+    if (dom !== "(none)") domainCounts.set(dom, (domainCounts.get(dom) ?? 0) + 1);
+    if (ph !== "(none)") phaseCounts.set(ph, (phaseCounts.get(ph) ?? 0) + 1);
+
+    if (!membersByRoot.has(ln.rootId)) membersByRoot.set(ln.rootId, []);
+    membersByRoot.get(ln.rootId)!.push(ln);
+
+    if (ln.parentId === null && ln.subtreeSize === 1 && ln.edgeCount === 0) {
+      isolatedSingleCount++;
+    }
+  }
+
+  const branches: BranchSummary[] = [];
+  const branchByRoot = new Map<string, BranchSummary>();
+
+  for (const [rid, members] of membersByRoot.entries()) {
+    if (members.length < 2) continue;
+    const rootNode = byId.get(rid);
+    if (!rootNode) continue;
+
+    let bMinX = Infinity;
+    let bMaxX = -Infinity;
+    let bMinY = Infinity;
+    let bMaxY = -Infinity;
+    let bMinMs = Infinity;
+    let bMaxMs = -Infinity;
+    let doneCount = 0;
+    let activeCount = 0;
+    let alertCount = 0;
+    const bDomCounts = new Map<string, number>();
+    const bPhaseCounts = new Map<string, number>();
+    const bTagCounts = new Map<string, number>();
+
+    for (const m of members) {
+      if (m.x < bMinX) bMinX = m.x;
+      if (m.x > bMaxX) bMaxX = m.x;
+      if (m.y < bMinY) bMinY = m.y;
+      if (m.y > bMaxY) bMaxY = m.y;
+      if (m.createdMs < bMinMs) bMinMs = m.createdMs;
+      if (m.createdMs > bMaxMs) bMaxMs = m.createdMs;
+      if (DONE_STATUSES.has(m.node.status)) doneCount++;
+      if (m.isActiveAgent) activeCount++;
+      if (ALERT_STATUSES.has(m.node.status)) alertCount++;
+
+      const dom = normFacet(m.node.domain);
+      if (dom !== "(none)") bDomCounts.set(dom, (bDomCounts.get(dom) ?? 0) + 1);
+      const ph = normFacet(m.node.phase_type);
+      if (ph !== "(none)") bPhaseCounts.set(ph, (bPhaseCounts.get(ph) ?? 0) + 1);
+      const parsed = extractScopeTag(m.node.title);
+      if (parsed.tag) bTagCounts.set(parsed.tag, (bTagCounts.get(parsed.tag) ?? 0) + 1);
+    }
+
+    const dominantDomain = topKey(bDomCounts, normFacet(rootNode.node.domain));
+    const dominantPhase = topKey(bPhaseCounts, normFacet(rootNode.node.phase_type));
+    const rootTag = extractScopeTag(rootNode.node.title);
+    const scopeTag =
+      rootTag.tag ??
+      (bTagCounts.size > 0
+        ? topKey(bTagCounts, "")
+        : dominantDomain !== "(none)"
+          ? dominantDomain.toUpperCase()
+          : rootNode.project.toUpperCase());
+
+    const summary: BranchSummary = {
+      rootId: rid,
+      title: rootNode.node.title,
+      cleanTitle: rootTag.clean,
+      project: rootNode.project,
+      groupKey: rootNode.groupKey,
+      scopeTag,
+      dominantDomain,
+      dominantPhase,
+      subtreeSize: members.length,
+      directChildrenCount: rootNode.directChildrenCount,
+      doneCount,
+      activeCount,
+      alertCount,
+      minMs: Number.isFinite(bMinMs) ? bMinMs : rootNode.createdMs,
+      maxMs: Number.isFinite(bMaxMs) ? bMaxMs : rootNode.createdMs,
+      bounds: { minX: bMinX, maxX: bMaxX, minY: bMinY, maxY: bMaxY },
+      memberIds: members.map((m) => m.id),
+    };
+    branches.push(summary);
+    branchByRoot.set(rid, summary);
+  }
+
+  branches.sort((a, b) => b.subtreeSize - a.subtreeSize || b.maxMs - a.maxMs || a.rootId.localeCompare(b.rootId));
+
+  const domains: FacetCount[] = [...domainCounts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const phases: FacetCount[] = [...phaseCounts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
   if (!Number.isFinite(minX)) {
     minX = 0;
     maxX = 800;
@@ -936,6 +1094,12 @@ export function buildMaceLayout(
     edgesByNode,
     countries: countryRegions,
     countryByProject,
+    branches,
+    branchByRoot,
+    domains,
+    phases,
+    branchingNodeCount: layoutNodes.length - isolatedSingleCount,
+    isolatedSingleCount,
     capsuleNodes,
     futureCapsuleCount,
     activeAgents,
@@ -1027,4 +1191,132 @@ export function computeEdgeLineage(layout: MaceLayout, sel: SelectedEdge): Linea
     relatedEdges,
     allHighlighted,
   };
+}
+
+/**
+ * Return ordered lineage breadcrumb path `[root, ..., parent, current]` for any node in the layout.
+ */
+export function getNodeAncestry(layout: MaceLayout, id: string): LayoutNode[] {
+  const path: LayoutNode[] = [];
+  const seen = new Set<string>();
+  let cur: LayoutNode | undefined = layout.byId.get(id);
+  let guard = 0;
+  while (cur && !seen.has(cur.id) && guard++ < 64) {
+    seen.add(cur.id);
+    path.push(cur);
+    cur = cur.parentId ? layout.byId.get(cur.parentId) : undefined;
+  }
+  path.reverse();
+  return path;
+}
+
+/**
+ * Return siblings of `id` ordered left-to-right by world X (for tactile ←/→ tree stepping).
+ * For root nodes, steps across branching roots in the same territory (or all roots if none branch).
+ */
+export function getNodeSiblings(
+  layout: MaceLayout,
+  id: string,
+): { siblings: LayoutNode[]; index: number } {
+  const ln = layout.byId.get(id);
+  if (!ln) return { siblings: [], index: -1 };
+
+  let siblings: LayoutNode[] = [];
+  if (ln.parentId) {
+    const parent = layout.byId.get(ln.parentId);
+    if (parent) {
+      siblings = parent.childrenIds
+        .map((cid) => layout.byId.get(cid))
+        .filter((x): x is LayoutNode => Boolean(x))
+        .sort((a, b) => a.x - b.x || a.createdMs - b.createdMs);
+    }
+  } else {
+    const reg = layout.countryByProject.get(ln.groupKey);
+    if (reg) {
+      const pool = reg.epicIds.includes(id) ? reg.epicIds : reg.rootIds;
+      siblings = pool
+        .map((rid) => layout.byId.get(rid))
+        .filter((x): x is LayoutNode => Boolean(x))
+        .sort((a, b) => a.x - b.x || a.createdMs - b.createdMs);
+    }
+  }
+
+  const index = siblings.findIndex((s) => s.id === id);
+  return { siblings, index };
+}
+
+/**
+ * Collect all node IDs belonging to a branch rooted at `rootId` (and optionally 1-hop task_edges neighbors).
+ */
+export function collectBranchIds(
+  layout: MaceLayout,
+  rootId: string,
+  includeEdgeNeighbors = true,
+): Set<string> {
+  const out = new Set<string>();
+  const branch = layout.branchByRoot.get(rootId);
+  if (branch) {
+    for (const id of branch.memberIds) out.add(id);
+  } else if (layout.byId.has(rootId)) {
+    const stack = [rootId];
+    while (stack.length) {
+      const cur = stack.pop()!;
+      if (out.has(cur)) continue;
+      out.add(cur);
+      const ln = layout.byId.get(cur);
+      if (ln) {
+        for (const c of ln.childrenIds) stack.push(c);
+      }
+    }
+  }
+
+  if (includeEdgeNeighbors) {
+    const core = [...out];
+    for (const id of core) {
+      for (const e of layout.edgesByNode.get(id) ?? []) {
+        const other = e.source_id === id ? e.target_id : e.source_id;
+        if (layout.byId.has(other)) out.add(other);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Pre-layout pure helper: collect all timestamps of a branch rooted at `rootId`
+ * (core tree members only so distant cross-project edges don't distort time-fold seams).
+ */
+export function collectBranchTimestamps(
+  rawNodes: TaskNode[],
+  _rawEdges: Edge[],
+  rootId: string,
+): number[] {
+  const byId = new Map<string, TaskNode>();
+  const childrenOf = new Map<string, string[]>();
+  for (const n of rawNodes) {
+    byId.set(n.id, n);
+    childrenOf.set(n.id, []);
+  }
+  if (!byId.has(rootId)) return [];
+  for (const n of rawNodes) {
+    if (n.parent_id && n.parent_id !== n.id && byId.has(n.parent_id)) {
+      childrenOf.get(n.parent_id)!.push(n.id);
+    }
+  }
+  const visited = new Set<string>();
+  const stack = [rootId];
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    for (const c of childrenOf.get(id) ?? []) stack.push(c);
+  }
+  const ts: number[] = [];
+  for (const id of visited) {
+    const n = byId.get(id);
+    if (!n) continue;
+    const t = parseTaskTime(n.created_at, n.id);
+    if (t !== null) ts.push(t);
+  }
+  return ts;
 }
