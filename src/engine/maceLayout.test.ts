@@ -436,4 +436,34 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
       expect(pos.y).toBe(layout.byId.get(id)!.y);
     }
   });
+
+  it("Option A X-axis: distance from central Project Trunk strictly increases with hierarchy depth (1->2->3->GOAL, zero vertical sticks)", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "e1", title: "[INDEX] Recon base", created_at: "2026-11-01T00:00:00Z" }),
+      makeNode({ id: "e2", parent_id: "e1", title: "[INDEX] Architecture", created_at: "2026-11-02T00:00:00Z" }),
+      makeNode({ id: "e3", parent_id: "e2", title: "[INDEX] Implementation", created_at: "2026-11-03T00:00:00Z" }),
+      makeNode({ id: "e4", parent_id: "e3", title: "[INDEX] QA Verification", created_at: "2026-11-04T00:00:00Z" }),
+      makeNode({ id: "other_r", title: "[261002] Other topic root", created_at: "2026-11-01T06:00:00Z" }),
+      makeNode({ id: "other_c", parent_id: "other_r", title: "[261002] Child", created_at: "2026-11-02T06:00:00Z" }),
+    ];
+    const layout = buildMaceLayout(nodes, [], { direction: "up", foldGaps: false });
+    const reg = layout.countries[0];
+    const trunkX = reg.trunkX;
+    const dist = (id: string) => Math.abs(layout.byId.get(id)!.x - trunkX);
+
+    // Every step deeper grows strictly outward away from the Project Trunk!
+    expect(dist("e2")).toBeGreaterThan(dist("e1") + 20);
+    expect(dist("e3")).toBeGreaterThan(dist("e2") + 20);
+    expect(dist("e4")).toBeGreaterThan(dist("e3") + 20);
+
+    // Whole chain stays cleanly on its own hemisphere (side = -1 or +1)
+    const s = layout.byId.get("e1")!.side;
+    expect(s === -1 || s === 1).toBe(true);
+    expect(layout.byId.get("e2")!.side).toBe(s);
+    expect(layout.byId.get("e3")!.side).toBe(s);
+    expect(layout.byId.get("e4")!.side).toBe(s);
+
+    // Balanced tree: second unrelated topic bough balances onto the opposite hemisphere
+    expect(layout.byId.get("other_r")!.side).toBe(-s);
+  });
 });

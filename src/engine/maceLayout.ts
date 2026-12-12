@@ -39,6 +39,8 @@ export type LayoutNode = {
   x: number; // world X
   y: number; // world Y (= timeScale.timeToY(createdMs))
   endY: number | null; // world Y of completed_at / closed_at
+  side: -1 | 0 | 1; // hemisphere off the project's central trunk (-1 left, +1 right, 0 center)
+  boughTag: string; // semantic topic cluster / bough label
   ringRadius: number; // strictly reflects directChildrenCount (0 for leaves)
   isHub: boolean; // directChildrenCount > 0
   isMajor: boolean; // directChildrenCount >= 3 || subtreeSize >= 5 || has_pin || priority <= 1 || active/alert
@@ -51,6 +53,8 @@ export type CountryRegion = {
   x0: number;
   x1: number;
   cx: number;
+  trunkX: number; // dominant central Project Trunk X coordinate
+  bundledEdgeCount: number; // number of task_edges touching this project (drives trunk vascular weight)
   yMin: number;
   yMax: number;
   originTaskId: string | null; // Recon 0 if present, else earliest task of territory
@@ -833,32 +837,17 @@ export function buildMaceLayout(
   const projRank = new Map<string, number>();
   orderedProjs.forEach((p, i) => projRank.set(p, i));
 
-  // 5. Tidy sibling width calculation per tree node (generous botanical spread)
-  const LEAF_STEP = 34;
-  const widthMap = new Map<string, number>();
-  const calcWidth = (id: string): number => {
-    const kids = childrenOf.get(id) ?? [];
-    if (kids.length === 0) {
-      widthMap.set(id, LEAF_STEP);
-      return LEAF_STEP;
-    }
-    let total = 0;
-    for (const c of kids) total += calcWidth(c);
-    const capped =
-      total > LEAF_STEP * 6
-        ? LEAF_STEP * (6 + Math.log2(total / (LEAF_STEP * 6)) * 2.85)
-        : total;
-    const minBranchW = kids.length >= 2 ? LEAF_STEP * 1.9 : LEAF_STEP * 1.35;
-    widthMap.set(id, Math.max(minBranchW, capped));
-    return widthMap.get(id)!;
-  };
-  for (const rid of roots) calcWidth(rid);
-
-  // 6. Pass 1: Initial X assignment per Country (semantically seriated epics + organic crowns + standalones)
+  // 5. Option A Radial-Bough-from-Trunk Layout:
+  //    - Every Project is ONE living tree with ONE dominant central Project Trunk (`trunkX`).
+  //    - Gemma semantic clusters form coherent boughs sprouting left (-1) & right (+1) off the trunk.
+  //    - Distance from trunk `|x - trunkX|` STRICTLY encodes hierarchy depth (`depth 0` hugs trunk ->
+  //      `depth 1, 2, 3...` sweeps radially outward toward the crown tips: 1 -> 2 -> 3 -> 4 -> 5 -> GOAL).
+  //    - Zero vertical sticks, zero arbitrary shelf packing!
   const xMap = new Map<string, number>();
-  const COUNTRY_GAP = 136;
-  const EPIC_GAP = 32;
-  let xCursor = 100;
+  const sideMap = new Map<string, -1 | 0 | 1>();
+  const boughTagMap = new Map<string, string>();
+  const COUNTRY_GAP = 148;
+  let xCursor = 120;
 
   const countryRegions: CountryRegion[] = [];
   const countryByProject = new Map<string, CountryRegion>();
@@ -882,63 +871,22 @@ export function buildMaceLayout(
     return wSum > 0 ? sum / wSum : fallbackRank;
   };
 
-  // Weighted subtree barycenter using either project rank (Pass 1) or actual X (Pass 2)
-  const placeSubtreeX = (
-    id: string,
-    centerX: number,
-    availWidth: number,
-    myProjRank: number,
-    useLiveX: boolean,
-  ) => {
-    xMap.set(id, centerX);
-    const kids = (childrenOf.get(id) ?? []).slice();
-    if (kids.length === 0) return;
-
-    const scoreKid = (kid: string): number => {
-      if (!useLiveX) return weightedProjRank(kid, myProjRank);
-      const links = weightedNeighbors.get(kid);
-      if (!links || links.length === 0) return centerX;
-      let sum = 0;
-      let wSum = 0;
-      for (const { otherId, weight } of links) {
-        if (otherId === id) continue;
-        const ox = xMap.get(otherId);
-        if (ox !== undefined) {
-          sum += ox * weight;
-          wSum += weight;
-        }
+  // Count task_edges per group for trunk vascular richness
+  const bundledEdgesByProj = new Map<string, number>();
+  for (const e of edges) {
+    const a = nodeById.get(e.source_id);
+    const b = nodeById.get(e.target_id);
+    if (a) {
+      const pa = groupKeyOf(a, groupBy);
+      bundledEdgesByProj.set(pa, (bundledEdgesByProj.get(pa) ?? 0) + 1);
+    }
+    if (b) {
+      const pb = groupKeyOf(b, groupBy);
+      if (!a || pb !== groupKeyOf(a, groupBy)) {
+        bundledEdgesByProj.set(pb, (bundledEdgesByProj.get(pb) ?? 0) + 1);
       }
-      return wSum > 0 ? sum / wSum : centerX;
-    };
-
-    kids.sort((a, b) => {
-      const sa = scoreKid(a);
-      const sb = scoreKid(b);
-      if (Math.abs(sa - sb) > (useLiveX ? 8 : 0.05)) return sa - sb;
-      return (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0) || a.localeCompare(b);
-    });
-
-    if (kids.length === 1) {
-      // Gentle botanical stem sway on single-child chains so trunks never look like rigid vertical poles
-      const k = kids[0];
-      const depth = depthMap.get(k) ?? 1;
-      const swayDir = depth % 2 === 1 ? 1 : -1;
-      const sway = Math.min(9, availWidth * 0.16) * swayDir;
-      placeSubtreeX(k, centerX + sway, availWidth * 0.94, myProjRank, useLiveX);
-      return;
     }
-
-    const rawTotal = kids.reduce((acc, k) => acc + (widthMap.get(k) ?? LEAF_STEP), 0);
-    const span = Math.max(availWidth, Math.min(rawTotal, LEAF_STEP * 15));
-    const scale = rawTotal > 0 ? span / rawTotal : 1;
-
-    let left = centerX - span / 2;
-    for (const k of kids) {
-      const kw = (widthMap.get(k) ?? LEAF_STEP) * scale;
-      placeSubtreeX(k, left + kw / 2, kw * 0.94, myProjRank, useLiveX);
-      left += kw;
-    }
-  };
+  }
 
   const PHI = 0.618033988749895;
 
@@ -974,7 +922,8 @@ export function buildMaceLayout(
     if (!Number.isFinite(latestMs)) latestMs = originMs;
 
     const rawEpics = pRoots.filter((rid) => (childrenOf.get(rid)?.length ?? 0) > 0);
-    // Lift node-level semantic + edge links to epic-to-epic affinity so [INDEX] / [261002] trees cluster together!
+
+    // Lift node-level Gemma semantic + explicit edge links to epic-to-epic affinity
     const epicSet = new Set(rawEpics);
     const epicAffinity = new Map<string, Map<string, number>>();
     const epicRankPull = new Map<string, number>();
@@ -998,6 +947,7 @@ export function buildMaceLayout(
         }
       }
     }
+
     const epics = orderEpicsBySemanticAffinity(
       rawEpics,
       epicAffinity,
@@ -1006,41 +956,251 @@ export function buildMaceLayout(
       parsedMs,
       subtreeSize,
     );
+
+    // Group epics into coherent topic boughs WITHOUT transitive mega-cluster collapse:
+    // 1) Epics sharing the exact same primary [TAG] (e.g. "INDEX" or "261002") form a topic bough.
+    // 2) Untagged epics attach to their single strongest Gemma/edge neighbor's bough (if weight >= 2.4).
+    // Result: [INDEX] stays on one clean hemisphere and [261002] balances onto the opposite hemisphere!
+    const epicTag = new Map<string, string>();
+    for (const eid of epics) {
+      const rawT = extractScopeTag(nodeById.get(eid)?.title ?? "").tag ?? "";
+      // Take primary leading token so "[INDEX 261002]" stays distinct from pure "[261002]" if needed,
+      // while grouping "[INDEX]" variants cleanly
+      const primary = rawT.split(/[\s:/_-]+/)[0] || "";
+      epicTag.set(eid, primary);
+    }
+
+    const clusters = new Map<string, string[]>();
+    const untagged: string[] = [];
+    for (const eid of epics) {
+      const t = epicTag.get(eid) ?? "";
+      if (t) {
+        if (!clusters.has(t)) clusters.set(t, []);
+        clusters.get(t)!.push(eid);
+      } else {
+        untagged.push(eid);
+      }
+    }
+    for (const eid of untagged) {
+      let bestTag = "";
+      let bestW = 2.2;
+      const neigh = epicAffinity.get(eid);
+      if (neigh) {
+        for (const [other, w] of neigh.entries()) {
+          const ot = epicTag.get(other) ?? "";
+          if (ot && w > bestW) {
+            bestW = w;
+            bestTag = ot;
+          }
+        }
+      }
+      const bucket = bestTag || `__solo_${eid}`;
+      if (!clusters.has(bucket)) clusters.set(bucket, []);
+      clusters.get(bucket)!.push(eid);
+    }
+
+    // Balance whole semantic bough clusters across left (-1) & right (+1) hemispheres of the Project Trunk
+    // If a single tag dominates > 65% of the project's mass (e.g. HARNESS), split it evenly into left/right sub-boughs
+    // ordered by Gemma semantic seriation so both sides of the trunk stay symmetrical and balanced!
+    const rawClusterList = [...clusters.entries()].map(([key, members]) => {
+      const mass = members.reduce((acc, id) => acc + (subtreeSize.get(id) ?? 1), 0);
+      const topTag = key.startsWith("__solo_") ? proj.toUpperCase() : key;
+      return { members, mass, topTag };
+    });
+    const totalEpicMass = rawClusterList.reduce((acc, cl) => acc + cl.mass, 0);
+    const clusterList: { members: string[]; mass: number; avgPull: number; topTag: string }[] = [];
+    for (const cl of rawClusterList) {
+      if (cl.members.length >= 2 && totalEpicMass > 0 && cl.mass > totalEpicMass * 0.62) {
+        const half = Math.ceil(cl.members.length / 2);
+        const partA = cl.members.slice(0, half);
+        const partB = cl.members.slice(half);
+        for (const part of [partA, partB]) {
+          if (part.length === 0) continue;
+          const mass = part.reduce((acc, id) => acc + (subtreeSize.get(id) ?? 1), 0);
+          const avgPull =
+            part.reduce((acc, id) => acc + ((epicRankPull.get(id) ?? myRank) - myRank), 0) / part.length;
+          clusterList.push({ members: part, mass, avgPull, topTag: cl.topTag });
+        }
+      } else {
+        const avgPull =
+          cl.members.reduce((acc, id) => acc + ((epicRankPull.get(id) ?? myRank) - myRank), 0) /
+          Math.max(1, cl.members.length);
+        clusterList.push({ members: cl.members, mass: cl.mass, avgPull, topTag: cl.topTag });
+      }
+    }
+    clusterList.sort((a, b) => b.mass - a.mass || a.topTag.localeCompare(b.topTag));
+
+    const epicSide = new Map<string, -1 | 1>();
+    const epicBoughTag = new Map<string, string>();
+    let leftMass = 0;
+    let rightMass = 0;
+
+    for (const cl of clusterList) {
+      let side: -1 | 1;
+      if (Math.abs(cl.avgPull) > 0.25 && Math.abs(leftMass - rightMass) < cl.mass * 2.5) {
+        side = cl.avgPull < 0 ? -1 : 1;
+      } else {
+        side = leftMass <= rightMass ? -1 : 1;
+      }
+      if (side === -1) leftMass += cl.mass;
+      else rightMass += cl.mass;
+      for (const eid of cl.members) {
+        epicSide.set(eid, side);
+        epicBoughTag.set(eid, cl.topTag);
+      }
+    }
+
+    // Place every epic growing STRICTLY radially outward from trunk (relX = 0) along its side
+    const relXMap = new Map<string, number>();
+    const maxReach = Math.max(230, Math.min(470, 165 + Math.sqrt(pNodes.length) * 16));
+    const compressReach = (absX: number): number =>
+      absX <= maxReach ? absX : maxReach + Math.log2(1 + (absX - maxReach) / 48) * 34;
+
+    // Sort epics by subtreeSize descending so heaviest backbone epics hug closest to the trunk!
+    const epicsByMass = [...epics].sort(
+      (a, b) => (subtreeSize.get(b) ?? 1) - (subtreeSize.get(a) ?? 1) || (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0),
+    );
+    const rootLaneY: Record<"-1" | "1", number[]> = { "-1": [], "1": [] };
+
+    const placeRadialSubtree = (
+      id: string,
+      parentRelX: number,
+      side: -1 | 1,
+      bTag: string,
+      depth: number,
+    ) => {
+      const signed = side * compressReach(Math.abs(parentRelX));
+      relXMap.set(id, signed);
+      sideMap.set(id, side);
+      boughTagMap.set(id, bTag);
+
+      const kids = (childrenOf.get(id) ?? []).slice();
+      if (kids.length === 0) return;
+
+      // Order children so main continuing branch (largest subtree, then earliest) leads cleanly outward
+      kids.sort(
+        (a, b) =>
+          (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0) ||
+          (subtreeSize.get(b) ?? 1) - (subtreeSize.get(a) ?? 1) ||
+          a.localeCompare(b),
+      );
+
+      const baseStep = Math.max(32, 62 - depth * 7);
+      const absParent = Math.abs(signed);
+
+      if (kids.length === 1) {
+        // Sweeps diagonally outward & upward from trunk (1 -> 2 -> 3 -> 4 -> 5 -> GOAL), NEVER a vertical stick!
+        placeRadialSubtree(kids[0], absParent + baseStep, side, bTag, depth + 1);
+        return;
+      }
+
+      // Multiple children fan outward at distinct radial radii so siblings are always separated & strictly > parent
+      const kCount = kids.length;
+      const spreadSpan = Math.min(baseStep * 1.45, 20 + kCount * 15);
+      for (let i = 0; i < kCount; i++) {
+        const frac = kCount === 1 ? 0.5 : i / (kCount - 1);
+        const childAbs = absParent + Math.max(26, baseStep * 0.72) + frac * spreadSpan;
+        placeRadialSubtree(kids[i], childAbs, side, bTag, depth + 1);
+      }
+    };
+
+    for (const eid of epicsByMass) {
+      const side = epicSide.get(eid) ?? 1;
+      const bTag = epicBoughTag.get(eid) ?? proj.toUpperCase();
+      const ey = timeScale.timeToY(parsedMs.get(eid) ?? fallbackMs);
+      const lanes = rootLaneY[String(side) as "-1" | "1"];
+      let lane = 0;
+      while (lane < lanes.length && Math.abs(ey - lanes[lane]) < 26) {
+        lane++;
+      }
+      lanes[lane] = ey;
+      // Depth-0 root hugs the dominant central Project Trunk!
+      const rootAbs = 28 + Math.min(48, lane * 14);
+      placeRadialSubtree(eid, rootAbs, side, bTag, 0);
+    }
+
+    // Place standalone single tasks as quiet bark buds along the trunk (biased to their Gemma semantic neighbor's side!)
     const singles = pRoots
       .filter((rid) => (childrenOf.get(rid)?.length ?? 0) === 0)
       .sort((a, b) => (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0));
     singlesByProject.set(proj, singles);
 
-    const countryStartX = xCursor;
-    let innerX = countryStartX;
-
-    for (const rid of epics) {
-      const w = Math.max(84, widthMap.get(rid) ?? 84);
-      placeSubtreeX(rid, innerX + w / 2, w, myRank, false);
-      innerX += w + EPIC_GAP;
-    }
-
-    const minCountryWidth = Math.max(156, Math.min(360, Math.sqrt(singles.length) * 44));
-    if (innerX - countryStartX < minCountryWidth) {
-      innerX = countryStartX + minCountryWidth;
-    }
-
-    const countryWidth = innerX - countryStartX;
-    const countryCenterX = countryStartX + countryWidth / 2;
-
-    const padX = Math.min(34, countryWidth * 0.12);
-    const usableW = Math.max(40, countryWidth - padX * 2);
     singles.forEach((sid, idx) => {
-      const frac = (idx * PHI + 0.23) % 1;
-      const bell = 0.5 + (frac - 0.5) * 0.9;
-      xMap.set(sid, countryStartX + padX + bell * usableW);
+      // Check Gemma / edge neighbor hemisphere inside this project
+      let sideVote = 0;
+      let bestTag = "";
+      let bestW = 0;
+      for (const { otherId, weight } of weightedNeighbors.get(sid) ?? []) {
+        const os = sideMap.get(otherId);
+        if (os) {
+          sideVote += os * weight;
+          if (weight > bestW) {
+            bestW = weight;
+            bestTag = boughTagMap.get(otherId) ?? "";
+          }
+        }
+      }
+      const s: -1 | 1 =
+        Math.abs(sideVote) > 0.1 ? (sideVote < 0 ? -1 : 1) : idx % 2 === 0 ? -1 : 1;
+      const frac = (idx * PHI + 0.17) % 1;
+      const barkOffset = 18 + frac * 42;
+      relXMap.set(sid, s * barkOffset);
+      sideMap.set(sid, s);
+      boughTagMap.set(sid, bestTag || extractScopeTag(nodeById.get(sid)?.title ?? "").tag || proj.toUpperCase());
     });
+
+    // Gentle same-Y horizontal collision relaxation strictly preserving radial side & depth monotonicity
+    const projNodeIds = pNodes.map((n) => n.id);
+    const byY = projNodeIds
+      .map((id) => ({
+        id,
+        y: timeScale.timeToY(parsedMs.get(id) ?? fallbackMs),
+        depth: depthMap.get(id) ?? 0,
+      }))
+      .sort((a, b) => a.y - b.y);
+    for (let i = 0; i < byY.length; i++) {
+      const a = byY[i];
+      for (let j = i + 1; j < byY.length && byY[j].y - a.y < 16; j++) {
+        const b = byY[j];
+        const xa = relXMap.get(a.id) ?? 0;
+        const xb = relXMap.get(b.id) ?? 0;
+        const sa = sideMap.get(a.id) ?? 1;
+        const sb = sideMap.get(b.id) ?? 1;
+        if (sa !== sb) continue;
+        if (Math.abs(xb - xa) < 18) {
+          // Push the deeper (or later) node gently further outward away from trunk
+          const target = b.depth >= a.depth ? b.id : a.id;
+          const base = relXMap.get(target) ?? 0;
+          const s = sideMap.get(target) ?? 1;
+          relXMap.set(target, base + s * 18);
+        }
+      }
+    }
+
+    // Measure balanced canopy span around trunk (relX = 0) and place into world coordinates
+    let minRelX = -82;
+    let maxRelX = 82;
+    for (const id of projNodeIds) {
+      const rx = relXMap.get(id);
+      if (rx === undefined) continue;
+      if (rx - 22 < minRelX) minRelX = rx - 22;
+      if (rx + 22 > maxRelX) maxRelX = rx + 22;
+    }
+
+    const trunkX = xCursor - minRelX;
+    const countryStartX = trunkX + minRelX;
+    const countryEndX = trunkX + maxRelX;
+    for (const id of projNodeIds) {
+      xMap.set(id, trunkX + (relXMap.get(id) ?? 0));
+    }
 
     const region: CountryRegion = {
       project: proj,
       x0: countryStartX,
-      x1: innerX,
-      cx: countryCenterX,
+      x1: countryEndX,
+      cx: trunkX,
+      trunkX,
+      bundledEdgeCount: bundledEdgesByProj.get(proj) ?? 0,
       yMin: Infinity,
       yMax: -Infinity,
       originTaskId,
@@ -1057,84 +1217,7 @@ export function buildMaceLayout(
     };
     countryRegions.push(region);
     countryByProject.set(proj, region);
-    xCursor = innerX + COUNTRY_GAP;
-  }
-
-  // 7. Pass 2: Weighted Sugiyama-X refinement using live world X of neighbors!
-  //    a) Refine subtree child fans with live world X (preserving Pass 1 semantic neighborhood order)
-  //    b) Pull edge-linked & semantically linked standalone tasks toward their neighborhood X
-  //    c) Gently relax same-time horizontal overlaps among standalones
-  for (const reg of countryRegions) {
-    const myRank = projRank.get(reg.project) ?? 0;
-    if (reg.epicIds.length > 1) {
-      // Preserve Pass 1 semantic neighborhood order while letting Pass 2 refine subtree child fan with live X
-      let innerX = reg.x0;
-      for (const eid of reg.epicIds) {
-        const w = Math.max(84, widthMap.get(eid) ?? 84);
-        placeSubtreeX(eid, innerX + w / 2, w, myRank, true);
-        innerX += w + EPIC_GAP;
-      }
-    } else if (reg.epicIds.length === 1) {
-      const eid = reg.epicIds[0];
-      const w = Math.max(84, widthMap.get(eid) ?? 84);
-      placeSubtreeX(eid, xMap.get(eid) ?? reg.cx, w, myRank, true);
-    }
-  }
-
-  // Pull edge-linked standalones toward their weighted neighbor X (2 relaxation sweeps)
-  for (let sweep = 0; sweep < 2; sweep++) {
-    for (const reg of countryRegions) {
-      const singles = singlesByProject.get(reg.project) ?? [];
-      const pad = Math.min(24, (reg.x1 - reg.x0) * 0.1);
-      const loX = reg.x0 + pad;
-      const hiX = Math.max(loX + 20, reg.x1 - pad);
-      for (const sid of singles) {
-        const links = weightedNeighbors.get(sid);
-        if (!links || links.length === 0) continue;
-        let sum = 0;
-        let wSum = 0;
-        for (const { otherId, weight } of links) {
-          const ox = xMap.get(otherId);
-          if (ox !== undefined) {
-            sum += ox * weight;
-            wSum += weight;
-          }
-        }
-        if (wSum > 0) {
-          const targetX = Math.max(loX, Math.min(hiX, sum / wSum));
-          const curX = xMap.get(sid) ?? reg.cx;
-          xMap.set(sid, curX + (targetX - curX) * 0.82);
-        }
-      }
-    }
-  }
-
-  // Gentle horizontal collision relaxation for standalones at nearly identical timestamps
-  for (const reg of countryRegions) {
-    const singles = singlesByProject.get(reg.project) ?? [];
-    if (singles.length < 2) continue;
-    const loX = reg.x0 + 14;
-    const hiX = Math.max(loX + 20, reg.x1 - 14);
-    const items = singles.map((id) => ({
-      id,
-      y: timeScale.timeToY(parsedMs.get(id) ?? fallbackMs),
-    }));
-    items.sort((a, b) => a.y - b.y);
-    for (let i = 0; i < items.length; i++) {
-      const a = items[i];
-      for (let j = i + 1; j < items.length && items[j].y - a.y < 16; j++) {
-        const b = items[j];
-        const xa = xMap.get(a.id) ?? reg.cx;
-        const xb = xMap.get(b.id) ?? reg.cx;
-        const dx = xb - xa;
-        if (Math.abs(dx) < 16) {
-          const push = (16 - Math.abs(dx)) * 0.52;
-          const dir = dx >= 0 ? 1 : -1;
-          xMap.set(a.id, Math.max(loX, Math.min(hiX, xa - dir * push)));
-          xMap.set(b.id, Math.max(loX, Math.min(hiX, xb + dir * push)));
-        }
-      }
-    }
+    xCursor = countryEndX + COUNTRY_GAP;
   }
 
   // 8. Assemble LayoutNode records & compute bounds (including Future Horizon capsule tips!)
@@ -1199,6 +1282,8 @@ export function buildMaceLayout(
       x,
       y,
       endY,
+      side: sideMap.get(n.id) ?? 0,
+      boughTag: boughTagMap.get(n.id) ?? proj.toUpperCase(),
       ringRadius,
       isHub,
       isMajor,
@@ -1649,9 +1734,9 @@ export function computeFocusBloomTargets(
       return (la?.x ?? 0) - (lb?.x ?? 0) || (la?.createdMs ?? 0) - (lb?.createdMs ?? 0);
     });
     if (kids.length === 1) {
-      // Gentle open arc on linear chains during bloom so nodes don't stack on one vertical line
-      const sway = (depth % 2 === 0 ? 1 : -1) * 26;
-      placeBloom(kids[0], cx + sway, availW, depth + 1);
+      // Sweeps outward along the bough's natural hemisphere during Focus Bloom (1 -> 2 -> 3 -> GOAL)
+      const dirSide = ln.side !== 0 ? ln.side : depth % 2 === 0 ? 1 : -1;
+      placeBloom(kids[0], cx + dirSide * 44, availW, depth + 1);
       return;
     }
     const rawTotal = kids.reduce((acc, k) => acc + (bloomWidth.get(k) ?? BLOOM_LEAF_STEP), 0);

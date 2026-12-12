@@ -271,24 +271,6 @@ function sampleCubic(
   return pts;
 }
 
-function sampleQuad(
-  x0: number,
-  y0: number,
-  cx: number,
-  cy: number,
-  x1: number,
-  y1: number,
-  steps = 6,
-): [number, number][] {
-  const pts: [number, number][] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const mt = 1 - t;
-    pts.push([mt * mt * x0 + 2 * mt * t * cx + t * t * x1, mt * mt * y0 + 2 * mt * t * cy + t * t * y1]);
-  }
-  return pts;
-}
-
 function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
   const dx = x2 - x1;
   const dy = y2 - y1;
@@ -310,7 +292,7 @@ function edgeStyle(predicate: string): { rgb: string; dash: number[]; width: num
       return { rgb: "212, 214, 222", dash: [1.5, 3], width: 1.05 };
     case "supersedes":
     case "duplicate_of":
-      return { rgb: "217, 190, 130", dash: [5, 4], width: 1.0 };
+      return { rgb: "224, 226, 234", dash: [5, 4], width: 1.0 };
     default:
       // related_to: refined long-dash lateral arc for clear X-direction legibility
       return { rgb: "194, 198, 206", dash: [9, 5], width: 0.95 };
@@ -931,7 +913,7 @@ export default function MaceCanvas({
 
     if (sNowY >= 40 && sNowY <= h - 30) {
       ctx.save();
-      ctx.strokeStyle = "rgba(217, 190, 130, 0.44)";
+      ctx.strokeStyle = "rgba(236, 238, 246, 0.44)";
       ctx.lineWidth = 1;
       ctx.setLineDash([6, 4]);
       ctx.beginPath();
@@ -940,7 +922,7 @@ export default function MaceCanvas({
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillStyle = "rgba(217, 190, 130, 0.78)";
+      ctx.fillStyle = "rgba(236, 238, 246, 0.78)";
       ctx.textAlign = "right";
       ctx.textBaseline = "bottom";
       ctx.fillText(`NOW · ${formatShortDate(layout.timeScale.nowMs)}`, w - 18, sNowY - 3);
@@ -1033,46 +1015,115 @@ export default function MaceCanvas({
       const sx1 = toScreenX(c.x1, cam, w);
       if (sx1 < RULER_W - 140 || sx0 > w + 140) continue;
 
-      const scx = toScreenX(c.cx, cam, w);
+      const scx = toScreenX(c.trunkX, cam, w);
       const sOriginY = toScreenY(c.originY, cam, h);
       const sLatestY = toScreenY(c.latestY, cam, h);
       const isFocusedProj = focusedProject === c.project;
-      const baseSpine = tier === "countries" ? 0.22 : 0.12;
-      const spineAlpha =
-        baseSpine * (1 - focusDim) + (isFocusedProj ? 0.16 : 0.035) * focusDim;
 
-      // Graceful vertical time spine from each project's real originMs -> latestMs
-      ctx.save();
-      ctx.strokeStyle = `rgba(208, 212, 222, ${spineAlpha})`;
-      ctx.lineWidth = 1.05;
-      ctx.setLineDash([2, 5]);
-      ctx.beginPath();
-      ctx.moveTo(scx, sOriginY);
-      ctx.lineTo(scx, sLatestY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
+      // DOMINANT ORGANIC PROJECT TRUNK (the architectural spine of the tree, matching VETKA blueprint!)
+      const trunkSpan = Math.abs(sLatestY - sOriginY);
+      if (trunkSpan > 4) {
+        const wRoot = Math.max(5.5, Math.min(16, 4.8 + Math.sqrt(c.count) * 0.42 + Math.sqrt(c.bundledEdgeCount) * 0.25));
+        const wCrown = Math.max(2.0, Math.min(5.2, 1.8 + Math.sqrt(c.count) * 0.13));
+        const bodyBase = tier === "countries" ? 0.14 : 0.11;
+        const rimBase = tier === "countries" ? 0.44 : 0.30;
+        const bodyAlpha = bodyBase * (1 - focusDim) + (isFocusedProj ? 0.18 : 0.03) * focusDim;
+        const rimAlpha = rimBase * (1 - focusDim) + (isFocusedProj ? 0.50 : 0.08) * focusDim;
 
-      // Botanical MACE Tree Skeleton ("каркас деревьев"): delicate curved ribs radiating from each project's spine!
-      if (c.epicIds.length > 0 && tier !== "streets") {
-        const baseRibAlpha = tier === "countries" ? 0.22 : 0.15;
-        const ribAlpha =
-          baseRibAlpha * (1 - focusDim) + (isFocusedProj ? 0.12 : 0.025) * focusDim;
-        ctx.strokeStyle = `rgba(204, 208, 218, ${ribAlpha})`;
-        ctx.lineWidth = 0.85;
+        ctx.save();
+        // Tapered trunk polygon from root flare at sOriginY to slender crown tip at sLatestY
+        const rootDir = dir === "up" ? 1 : -1;
+        const flareH = Math.min(26, trunkSpan * 0.14);
+        const flareW = wRoot * 1.48;
+        ctx.beginPath();
+        ctx.moveTo(scx - flareW * 0.5, sOriginY + rootDir * 2);
+        ctx.quadraticCurveTo(scx - wRoot * 0.55, sOriginY - rootDir * flareH * 0.5, scx - wRoot * 0.5, sOriginY - rootDir * flareH);
+        ctx.lineTo(scx - wCrown * 0.5, sLatestY);
+        ctx.lineTo(scx + wCrown * 0.5, sLatestY);
+        ctx.lineTo(scx + wRoot * 0.5, sOriginY - rootDir * flareH);
+        ctx.quadraticCurveTo(scx + wRoot * 0.55, sOriginY - rootDir * flareH * 0.5, scx + flareW * 0.5, sOriginY + rootDir * 2);
+        ctx.closePath();
+        ctx.fillStyle = `rgba(220, 224, 236, ${bodyAlpha})`;
+        ctx.fill();
+
+        // Crisp twin vascular bark rims along left & right edges of the trunk
+        ctx.strokeStyle = `rgba(234, 238, 248, ${rimAlpha})`;
+        ctx.lineWidth = isFocusedProj ? 1.25 : 1.0;
+        ctx.beginPath();
+        ctx.moveTo(scx - flareW * 0.5, sOriginY + rootDir * 2);
+        ctx.quadraticCurveTo(scx - wRoot * 0.55, sOriginY - rootDir * flareH * 0.5, scx - wRoot * 0.5, sOriginY - rootDir * flareH);
+        ctx.lineTo(scx - wCrown * 0.5, sLatestY);
+        ctx.moveTo(scx + flareW * 0.5, sOriginY + rootDir * 2);
+        ctx.quadraticCurveTo(scx + wRoot * 0.55, sOriginY - rootDir * flareH * 0.5, scx + wRoot * 0.5, sOriginY - rootDir * flareH);
+        ctx.lineTo(scx + wCrown * 0.5, sLatestY);
+        ctx.stroke();
+
+        // Delicate heartwood vascular fiber inside trunk (brighter when bundled edges pass through)
+        const grainAlpha = rimAlpha * (c.bundledEdgeCount > 0 ? 0.52 : 0.28);
+        ctx.strokeStyle = `rgba(216, 220, 232, ${grainAlpha})`;
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        ctx.moveTo(scx, sOriginY);
+        ctx.lineTo(scx, sLatestY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Organic Bough Shoulders sprouting directly out of the dominant Project Trunk into each epic root!
+      if (c.epicIds.length > 0) {
+        const baseShoulderAlpha = tier === "countries" ? 0.34 : 0.26;
         for (const eid of c.epicIds) {
           const en = layout.byId.get(eid);
           if (!en || !visible.has(eid)) continue;
           const ep = worldPosOf(en);
           const ex = toScreenX(ep.x, cam, w);
           const ey = toScreenY(ep.y, cam, h);
+          const inLin = lineage?.allHighlighted.has(eid) ?? false;
+          const isHov = hoverAlpha > 0.02 && hGlow.ids.has(eid);
+          const sAlpha = inLin
+            ? baseShoulderAlpha * (1 - focusDim) + 0.74 * focusDim
+            : isHov
+              ? baseShoulderAlpha + hoverAlpha * 0.42
+              : baseShoulderAlpha * (1 - focusDim) + 0.045 * focusDim;
           const spineAnchorY =
             dir === "up"
               ? Math.min(sOriginY, ey + 34)
               : Math.max(sOriginY, ey - 34);
+          const wTrunkJoin = Math.min(3.4, 1.3 + Math.sqrt(en.subtreeSize) * 0.26);
+          const wRootJoin = Math.min(2.1, 0.75 + Math.sqrt(en.subtreeSize) * 0.16);
+          drawTaperedBezier(
+            ctx,
+            scx,
+            spineAnchorY,
+            scx,
+            ey + (spineAnchorY - ey) * 0.28,
+            scx + (ex - scx) * 0.55,
+            ey,
+            ex,
+            ey,
+            wTrunkJoin,
+            wRootJoin,
+            `rgba(222, 226, 236, ${sAlpha})`,
+          );
+        }
+      }
+
+      // Whisper-delicate bark stems for standalone single buds along the trunk (nothing floats unattached!)
+      if (tier !== "countries") {
+        const budAlpha = 0.12 * (1 - focusDim) + (isFocusedProj ? 0.08 : 0.02) * focusDim;
+        ctx.strokeStyle = `rgba(202, 206, 218, ${budAlpha})`;
+        ctx.lineWidth = 0.65;
+        for (const rid of c.rootIds) {
+          const rn = layout.byId.get(rid);
+          if (!rn || rn.directChildrenCount > 0 || !visible.has(rid)) continue;
+          const rp = worldPosOf(rn);
+          const rx = toScreenX(rp.x, cam, w);
+          const ry = toScreenY(rp.y, cam, h);
+          if (Math.abs(rx - scx) > 160 || ry < -20 || ry > h + 20) continue;
+          const anchorY = dir === "up" ? Math.min(sOriginY, ry + 10) : Math.max(sOriginY, ry - 10);
           ctx.beginPath();
-          ctx.moveTo(scx, spineAnchorY);
-          ctx.quadraticCurveTo(scx, ey, ex, ey);
+          ctx.moveTo(scx, anchorY);
+          ctx.quadraticCurveTo(scx, ry, rx, ry);
           ctx.stroke();
         }
       }
@@ -1229,7 +1280,7 @@ export default function MaceCanvas({
         ctx.fillRect(barX, sy0 + 3, barW, 1.5);
         ctx.fillStyle =
           b.activeCount > 0
-            ? "rgba(217, 190, 130, 0.72)"
+            ? "rgba(246, 248, 252, 0.82)"
             : `rgba(220, 222, 228, ${isActiveBranch ? 0.65 : 0.36})`;
         ctx.fillRect(barX, sy0 + 3, Math.round(barW * pct), 1.5);
       }
@@ -1408,17 +1459,20 @@ export default function MaceCanvas({
       ctx.restore();
     }
 
-    // 6. Texture-Differentiated `task_edges` (Balanced X vs Y contrast; NO text spam!)
-    const drawTaskEdge = (
+    // 6. Hierarchical Trunk-Bundled `task_edges` (Danny Holten style along Project Trunks!):
+    //    - At rest: ZERO direct dashed cobweb cutting across branches & Streets cards!
+    //    - On Calm Hover or 1-Click Focus Bloom: connected relations glow smoothly THROUGH the Project Trunk(s)
+    //      like luminous vascular impulses (source -> trunkA -> trunkB -> target).
+    const drawBundledTaskEdge = (
       e: Edge,
       highlighted: boolean,
       isExactSelected: boolean,
       hoverBoost = 0,
     ) => {
+      if (!highlighted && hoverBoost <= 0.02) return;
       const a = layout.byId.get(e.source_id);
       const b = layout.byId.get(e.target_id);
       if (!a || !b) return;
-      if (!highlighted && hoverBoost <= 0.02 && (!visible.has(a.id) || !visible.has(b.id))) return;
 
       const pa = worldPosOf(a);
       const pb = worldPosOf(b);
@@ -1427,31 +1481,46 @@ export default function MaceCanvas({
       const bx = toScreenX(pb.x, cam, w);
       const by = toScreenY(pb.y, cam, h);
       if (
-        Math.max(ax, bx) < RULER_W - 60 ||
-        Math.min(ax, bx) > w + 60 ||
-        Math.max(ay, by) < -60 ||
-        Math.min(ay, by) > h + 60
+        Math.max(ax, bx) < RULER_W - 80 ||
+        Math.min(ax, bx) > w + 80 ||
+        Math.max(ay, by) < -80 ||
+        Math.min(ay, by) > h + 80
       ) {
         return;
       }
 
-      const mx = (ax + bx) / 2;
-      const my = (ay + by) / 2;
-      const dist = Math.hypot(bx - ax, by - ay);
-      const lift = Math.min(110, Math.max(24, dist * 0.22));
-      const cpx = mx;
-      const cpy = my - lift;
-      const st = edgeStyle(e.predicate);
+      const regA = layout.countryByProject.get(a.groupKey);
+      const regB = layout.countryByProject.get(b.groupKey);
+      const txA = regA ? toScreenX(regA.trunkX, cam, w) : (ax + bx) * 0.5;
+      const txB = regB ? toScreenX(regB.trunkX, cam, w) : (ax + bx) * 0.5;
 
-      // Boosted lateral visibility so horizontal relations stand legibly alongside vertical trunks
-      const baseAlpha = tier === "countries" ? 0.20 : 0.34;
+      // Build smooth trunk-bundled cubic Bezier routing through the trunk spine(s):
+      // pulls control points smoothly onto the project trunk(s) so edges travel along the trunk, never slicing raw across boughs!
+      const beta = 0.78; // bundling strength toward trunk
+      let c1x: number;
+      let c1y: number;
+      let c2x: number;
+      let c2y: number;
+      if (a.groupKey === b.groupKey) {
+        c1x = ax + (txA - ax) * beta;
+        c1y = ay + (by - ay) * 0.16;
+        c2x = bx + (txA - bx) * beta;
+        c2y = by - (by - ay) * 0.16;
+      } else {
+        // Cross-project: route into source trunk, bridge smoothly to target trunk, then exit to target
+        const midY = (ay + by) * 0.5;
+        c1x = txA;
+        c1y = ay + (midY - ay) * 0.65;
+        c2x = txB;
+        c2y = by + (midY - by) * 0.65;
+      }
+
+      const st = edgeStyle(e.predicate);
       const alpha = isExactSelected
         ? 0.96
         : highlighted
-          ? 0.86
-          : hasFocus
-            ? 0.035
-            : Math.min(0.9, baseAlpha + hoverBoost * 0.56);
+          ? Math.max(0.25, 0.84 * Math.max(focusDim, 0.45))
+          : Math.min(0.86, hoverBoost * 0.82);
 
       ctx.save();
       ctx.strokeStyle = isExactSelected ? "#ffffff" : `rgba(${st.rgb}, ${alpha})`;
@@ -1459,42 +1528,36 @@ export default function MaceCanvas({
         ? 2.1
         : highlighted
           ? st.width * 1.35
-          : st.width + hoverBoost * 0.65;
+          : st.width * (0.95 + hoverBoost * 0.45);
       ctx.setLineDash(st.dash);
       ctx.beginPath();
       ctx.moveTo(ax, ay);
-      ctx.quadraticCurveTo(cpx, cpy, bx, by);
+      ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Directional arrowhead for flow predicates (`depends_on`, `next_after`, `regression_of`, or focused)
-      const isFlow =
-        e.predicate === "depends_on" ||
-        e.predicate === "next_after" ||
-        e.predicate === "regression_of";
-      if (highlighted || hoverBoost > 0.25 || (isFlow && tier !== "countries")) {
-        const ang = Math.atan2(by - cpy, bx - cpx);
-        const aLen = highlighted || hoverBoost > 0.25 ? 6.5 : 4.8;
-        const tx = bx - Math.cos(ang) * 7;
-        const ty = by - Math.sin(ang) * 7;
-        ctx.fillStyle = isExactSelected ? "#ffffff" : `rgba(${st.rgb}, ${Math.min(0.96, alpha * 1.35)})`;
-        ctx.beginPath();
-        ctx.moveTo(tx, ty);
-        ctx.lineTo(tx - Math.cos(ang - 0.45) * aLen, ty - Math.sin(ang - 0.45) * aLen);
-        ctx.lineTo(tx - Math.cos(ang + 0.45) * aLen, ty - Math.sin(ang + 0.45) * aLen);
-        ctx.closePath();
-        ctx.fill();
-      }
+      // Directional arrowhead near target endpoint
+      const ang = Math.atan2(by - c2y, bx - c2x);
+      const aLen = isExactSelected ? 7 : 6;
+      const tipX = bx - Math.cos(ang) * 7;
+      const tipY = by - Math.sin(ang) * 7;
+      ctx.fillStyle = isExactSelected ? "#ffffff" : `rgba(${st.rgb}, ${Math.min(0.96, alpha * 1.25)})`;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(tipX - Math.cos(ang - 0.45) * aLen, tipY - Math.sin(ang - 0.45) * aLen);
+      ctx.lineTo(tipX - Math.cos(ang + 0.45) * aLen, tipY - Math.sin(ang + 0.45) * aLen);
+      ctx.closePath();
+      ctx.fill();
 
-      // Form-over-Text discipline: ONLY show a tiny predicate badge on the exact clicked/hovered edge!
+      // Form-over-Text: ONLY show tiny predicate badge on the exact clicked/hovered edge
       const isExactHovered =
         hoverEdge?.kind === "edge" &&
         hoverEdge.edge.source_id === e.source_id &&
         hoverEdge.edge.target_id === e.target_id &&
         hoverEdge.edge.predicate === e.predicate;
       if (isExactSelected || isExactHovered) {
-        const labelX = 0.25 * ax + 0.5 * cpx + 0.25 * bx;
-        const labelY = 0.25 * ay + 0.5 * cpy + 0.25 * by;
+        const labelX = 0.125 * ax + 0.375 * c1x + 0.375 * c2x + 0.125 * bx;
+        const labelY = 0.125 * ay + 0.375 * c1y + 0.375 * c2y + 0.125 * by;
         ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
         const tw = ctx.measureText(e.predicate).width + 10;
         ctx.fillStyle = "rgba(10, 10, 13, 0.94)";
@@ -1506,13 +1569,13 @@ export default function MaceCanvas({
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(e.predicate, labelX, labelY);
-        placedBoxes.push([labelX - tw / 2 - 4, labelY - 10, labelX + tw / 2 + 4, labelY + 10]);
+        textBoxes.push([labelX - tw / 2 - 4, labelY - 10, labelX + tw / 2 + 4, labelY + 10]);
       }
       ctx.restore();
 
       edgeHits.push({
         sel: { kind: "edge", edge: e },
-        pts: sampleQuad(ax, ay, cpx, cpy, bx, by, 6),
+        pts: sampleCubic(ax, ay, c1x, c1y, c2x, c2y, bx, by, 8),
       });
     };
 
@@ -1523,16 +1586,18 @@ export default function MaceCanvas({
       }
     }
 
-    if (showEdges) {
+    // Hover-revealed trunk-bundled task_edges (zero clutter at rest!)
+    if (showEdges && hoverAlpha > 0.02) {
       for (const e of layout.edges) {
         const k = `${e.source_id}|${e.target_id}|${e.predicate}`;
         if (focusedEdgeKeys.has(k)) continue;
-        const hBoost = hoverAlpha > 0.02 && hGlow.edgeKeys.has(`e:${k}`) ? hoverAlpha : 0;
-        drawTaskEdge(e, false, false, hBoost);
+        if (hGlow.edgeKeys.has(`e:${k}`)) {
+          drawBundledTaskEdge(e, false, false, hoverAlpha);
+        }
       }
     }
 
-    // Focus time hairline + highlighted task_edges on top (only on explicit click focus)
+    // Focus time hairline + trunk-bundled highlighted task_edges on explicit click
     if (lineage) {
       const focusNode = layout.byId.get(lineage.focusId);
       if (focusNode) {
@@ -1549,9 +1614,11 @@ export default function MaceCanvas({
         }
       }
 
-      for (const e of lineage.relatedEdges) {
-        const isExact = edgeEquals(activeEdge, { kind: "edge", edge: e });
-        drawTaskEdge(e, true, isExact, 0);
+      if (showEdges) {
+        for (const e of lineage.relatedEdges) {
+          const isExact = edgeEquals(activeEdge, { kind: "edge", edge: e });
+          drawBundledTaskEdge(e, true, isExact, 0);
+        }
       }
     }
 
@@ -1657,6 +1724,8 @@ export default function MaceCanvas({
 
         if (!collides && cx0 >= RULER_W + 2 && cx1 <= w - 4 && cy0 >= 50 && cy1 <= h - 40) {
           placedBoxes.push([cx0 - 2, cy0 - 2, cx1 + 2, cy1 + 2]);
+          // Reserve card footprint in textBoxes too so Pass 8 hub labels NEVER overlap Streets cards!
+          textBoxes.push([cx0 - 4, cy0 - 4, cx1 + 4, cy1 + 4]);
           deferredStreetsCards.push({ ln, sx, sy, isFocus, isSelected, isHit, isPulled });
           hits.push({ id: ln.id, kind: "rect", x0: cx0, y0: cy0, x1: cx1, y1: cy1 });
           continue;
@@ -1793,20 +1862,34 @@ export default function MaceCanvas({
       );
       ctx.restore();
 
-      // Live Active-Agent Radar Beacon on claimed / in_progress / running tasks (sole warm gold accent)
+      // Slow Breathing Luminous White Pulse for active agents (motion > color; zero yellow!)
       if (ln.isActiveAgent && !dim) {
         ctx.save();
-        const beaconR = Math.max(coreR + 7, ringR + 5);
-        ctx.strokeStyle = "rgba(217, 190, 130, 0.72)";
+        const breath = 0.5 + 0.5 * Math.sin(performance.now() * 0.0022);
+        const beaconR = Math.max(coreR + 6.5, ringR + 4.5);
+
+        // Soft ambient white breathing aura
+        const auraR = beaconR + 10 + breath * 6;
+        const aura = ctx.createRadialGradient(sx, sy, coreR * 0.5, sx, sy, auraR);
+        aura.addColorStop(0, `rgba(255, 255, 255, ${0.14 + breath * 0.16})`);
+        aura.addColorStop(1, "rgba(255, 255, 255, 0)");
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(sx, sy, auraR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Steady breathing inner white ring
+        ctx.strokeStyle = `rgba(250, 252, 255, ${0.42 + breath * 0.48})`;
         ctx.lineWidth = 1.25;
         ctx.beginPath();
         ctx.arc(sx, sy, beaconR, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.strokeStyle = "rgba(217, 190, 130, 0.28)";
+        // Gently expanding & fading gossamer white sonar ring
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(1 - breath) * 0.44})`;
         ctx.lineWidth = 0.9;
         ctx.beginPath();
-        ctx.arc(sx, sy, beaconR + 5.5, 0, Math.PI * 2);
+        ctx.arc(sx, sy, beaconR + 2 + breath * 9, 0, Math.PI * 2);
         ctx.stroke();
 
         const callsign = `◉ ${ln.node.assigned_to || "active"}`;
@@ -1826,12 +1909,12 @@ export default function MaceCanvas({
           if (overlapsBeacon(by)) by = sy + beaconR + 4;
           if (by >= 48 && by + bh <= h - 36 && !overlapsBeacon(by)) {
             drawRoundedRect(ctx, bx, by, bw, bh, 4);
-            ctx.fillStyle = "rgba(18, 16, 12, 0.94)";
+            ctx.fillStyle = "rgba(14, 15, 19, 0.94)";
             ctx.fill();
-            ctx.strokeStyle = "rgba(217, 190, 130, 0.68)";
+            ctx.strokeStyle = `rgba(246, 248, 252, ${0.42 + breath * 0.36})`;
             ctx.lineWidth = 0.9;
             ctx.stroke();
-            ctx.fillStyle = "#e6cfa0";
+            ctx.fillStyle = `rgba(250, 252, 255, ${0.84 + breath * 0.16})`;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             ctx.fillText(callsign, sx, by + bh / 2);
@@ -2216,14 +2299,14 @@ export default function MaceCanvas({
       ctx.fillText(`▶ ${formatShortDate(hMs)}`, RULER_W / 2, rHoverY);
     }
 
-    // NOW marker on the left ruler
+    // NOW marker on the left ruler (pure monochrome alabaster-white)
     if (sNowY >= 52 && sNowY <= h - 46) {
-      ctx.fillStyle = "rgba(26, 22, 14, 0.96)";
+      ctx.fillStyle = "rgba(22, 23, 28, 0.96)";
       ctx.fillRect(3, sNowY - 8, RULER_W - 6, 16);
-      ctx.strokeStyle = "rgba(217, 190, 130, 0.78)";
+      ctx.strokeStyle = "rgba(240, 242, 250, 0.72)";
       ctx.lineWidth = 0.9;
       ctx.strokeRect(3.5, sNowY - 7.5, RULER_W - 7, 15);
-      ctx.fillStyle = "#ead4a4";
+      ctx.fillStyle = "#f2f4fa";
       ctx.textAlign = "center";
       ctx.fillText("NOW", RULER_W / 2, sNowY);
     }
@@ -2424,7 +2507,8 @@ export default function MaceCanvas({
       }
 
       renderFrame();
-      if (needsMore) {
+      // Keep gently alive while active agents breathe with white pulse (or while motion settles)
+      if (needsMore || layout.activeAgents.length > 0) {
         rafRef.current = requestAnimationFrame(loop);
       }
     };

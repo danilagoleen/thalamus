@@ -1,6 +1,6 @@
-// Johannes Itten x Fibonacci Form-over-Color monochrome obsidian grammar.
-// Status is communicated first by GEOMETRIC SHAPE & FILL, reserving color strictly for:
-//   - Warm muted gold (#d9be82): active agent working right now
+// Johannes Itten x Fibonacci pure monochrome obsidian grammar.
+// Status is communicated by GEOMETRIC SHAPE + MOTION (breathing white pulse = alive/active NOW),
+// reserving the SOLE color accent in the entire UI strictly for alerts:
 //   - Muted terracotta (#c87478): alert (needs_fix / blocked / failed)
 export type StatusShape = "solid" | "hollow" | "target" | "diamond" | "dashed" | "cross";
 
@@ -13,10 +13,10 @@ export type StatusMeta = {
 };
 
 export const STATUS_META: Record<string, StatusMeta> = {
-  // Active agent (sole warm accent)
-  claimed: { color: "#d9be82", glyph: "◉", shape: "target", group: "active", label: "claimed" },
-  in_progress: { color: "#d9be82", glyph: "◉", shape: "target", group: "active", label: "in_progress" },
-  running: { color: "#d9be82", glyph: "◉", shape: "target", group: "active", label: "running" },
+  // Active agent (pure breathing luminous white — motion > color!)
+  claimed: { color: "#f6f8fc", glyph: "◉", shape: "target", group: "active", label: "claimed" },
+  in_progress: { color: "#f6f8fc", glyph: "◉", shape: "target", group: "active", label: "in_progress" },
+  running: { color: "#f6f8fc", glyph: "◉", shape: "target", group: "active", label: "running" },
   // Alert (sole terracotta accent — red actually commands attention)
   needs_fix: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "needs_fix" },
   blocked: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "blocked" },
