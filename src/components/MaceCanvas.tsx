@@ -16,8 +16,10 @@ import {
   type SelectedEdge,
   type ZoomTier,
 } from "../engine/maceLayout";
+import { computeHoltenTrunkBeta } from "../engine/spectral";
 import {
   buildRulerTicks,
+  DAY_MS,
   formatDateTime,
   formatDuration,
   formatGapLabel,
@@ -109,8 +111,8 @@ function drawTaperedBezier(
   wStart: number,
   wEnd: number,
   fillStyle: string,
+  steps = 11,
 ) {
-  const steps = 11;
   const leftPts: [number, number][] = [];
   const rightPts: [number, number][] = [];
 
@@ -520,6 +522,7 @@ export default function MaceCanvas({
   const rulerHoverYRef = useRef<number | null>(null);
   const hysteresisRef = useRef(createLabelHysteresisState());
   const labelStatsRef = useRef({ cap: 8, drawn: 0 });
+  const trunkHuggingRef = useRef<number>(0);
 
   // Reset displaced positions if layout topology itself changes (e.g. groupBy/direction switch)
   useEffect(() => {
@@ -1004,6 +1007,7 @@ export default function MaceCanvas({
       scx: number;
       sy: number;
       sub: string;
+      poleSub: string | null;
       count: number;
       alpha: number;
       isFocusedProj: boolean;
@@ -1020,52 +1024,97 @@ export default function MaceCanvas({
       const sLatestY = toScreenY(c.latestY, cam, h);
       const isFocusedProj = focusedProject === c.project;
 
-      // DOMINANT ORGANIC PROJECT TRUNK (the architectural spine of the tree, matching VETKA blueprint!)
+      // v0.7 DATA-DRIVEN VASCULAR PROJECT TRUNK:
+      // Smooth sculpted silhouette whose thickness at height y strictly reflects real active lineages +
+      // real bundled task_edges + long-span trunk-hugging parent->child links (Leonardo area law; ZERO fake edges!).
       const trunkSpan = Math.abs(sLatestY - sOriginY);
-      if (trunkSpan > 4) {
-        const wRoot = Math.max(5.5, Math.min(16, 4.8 + Math.sqrt(c.count) * 0.42 + Math.sqrt(c.bundledEdgeCount) * 0.25));
-        const wCrown = Math.max(2.0, Math.min(5.2, 1.8 + Math.sqrt(c.count) * 0.13));
-        const bodyBase = tier === "countries" ? 0.14 : 0.11;
-        const rimBase = tier === "countries" ? 0.44 : 0.30;
-        const bodyAlpha = bodyBase * (1 - focusDim) + (isFocusedProj ? 0.18 : 0.03) * focusDim;
-        const rimAlpha = rimBase * (1 - focusDim) + (isFocusedProj ? 0.50 : 0.08) * focusDim;
+      if (trunkSpan > 4 && c.trunkProfile.length >= 2) {
+        const bodyBase = tier === "countries" ? 0.145 : 0.11;
+        const rimBase = tier === "countries" ? 0.46 : 0.31;
+        const bodyAlpha = bodyBase * (1 - focusDim) + (isFocusedProj ? 0.19 : 0.03) * focusDim;
+        const rimAlpha = rimBase * (1 - focusDim) + (isFocusedProj ? 0.52 : 0.08) * focusDim;
+        const widthScale = tier === "countries" ? 1.0 : tier === "cities" ? 0.9 : 0.8;
+
+        const pts = c.trunkProfile.map((st) => ({
+          sy: toScreenY(st.y, cam, h),
+          hw: Math.max(1.5, st.halfWidth * widthScale),
+          bundled: st.bundledEdges,
+          active: st.activeLineages,
+        }));
+
+        const traceSmoothSide = (sign: -1 | 1, reverse: boolean, moveFirst: boolean) => {
+          const n = pts.length;
+          if (!reverse) {
+            const x0 = scx + sign * pts[0].hw;
+            const y0 = pts[0].sy;
+            if (moveFirst) ctx.moveTo(x0, y0);
+            else ctx.lineTo(x0, y0);
+            for (let i = 1; i < n - 1; i++) {
+              const xc = scx + sign * pts[i].hw;
+              const yc = pts[i].sy;
+              const xn = scx + sign * pts[i + 1].hw;
+              const yn = pts[i + 1].sy;
+              ctx.quadraticCurveTo(xc, yc, (xc + xn) * 0.5, (yc + yn) * 0.5);
+            }
+            ctx.lineTo(scx + sign * pts[n - 1].hw, pts[n - 1].sy);
+          } else {
+            const xLast = scx + sign * pts[n - 1].hw;
+            const yLast = pts[n - 1].sy;
+            if (moveFirst) ctx.moveTo(xLast, yLast);
+            else ctx.lineTo(xLast, yLast);
+            for (let i = n - 2; i >= 1; i--) {
+              const xc = scx + sign * pts[i].hw;
+              const yc = pts[i].sy;
+              const xp = scx + sign * pts[i - 1].hw;
+              const yp = pts[i - 1].sy;
+              ctx.quadraticCurveTo(xc, yc, (xc + xp) * 0.5, (yc + yp) * 0.5);
+            }
+            ctx.lineTo(scx + sign * pts[0].hw, pts[0].sy);
+          }
+        };
 
         ctx.save();
-        // Tapered trunk polygon from root flare at sOriginY to slender crown tip at sLatestY
-        const rootDir = dir === "up" ? 1 : -1;
-        const flareH = Math.min(26, trunkSpan * 0.14);
-        const flareW = wRoot * 1.48;
+        // Filled organic vascular body
         ctx.beginPath();
-        ctx.moveTo(scx - flareW * 0.5, sOriginY + rootDir * 2);
-        ctx.quadraticCurveTo(scx - wRoot * 0.55, sOriginY - rootDir * flareH * 0.5, scx - wRoot * 0.5, sOriginY - rootDir * flareH);
-        ctx.lineTo(scx - wCrown * 0.5, sLatestY);
-        ctx.lineTo(scx + wCrown * 0.5, sLatestY);
-        ctx.lineTo(scx + wRoot * 0.5, sOriginY - rootDir * flareH);
-        ctx.quadraticCurveTo(scx + wRoot * 0.55, sOriginY - rootDir * flareH * 0.5, scx + flareW * 0.5, sOriginY + rootDir * 2);
+        traceSmoothSide(-1, false, true);
+        traceSmoothSide(1, true, false);
         ctx.closePath();
         ctx.fillStyle = `rgba(220, 224, 236, ${bodyAlpha})`;
         ctx.fill();
 
-        // Crisp twin vascular bark rims along left & right edges of the trunk
+        // Crisp twin vascular bark rims following the exact data-driven contour
         ctx.strokeStyle = `rgba(234, 238, 248, ${rimAlpha})`;
         ctx.lineWidth = isFocusedProj ? 1.25 : 1.0;
         ctx.beginPath();
-        ctx.moveTo(scx - flareW * 0.5, sOriginY + rootDir * 2);
-        ctx.quadraticCurveTo(scx - wRoot * 0.55, sOriginY - rootDir * flareH * 0.5, scx - wRoot * 0.5, sOriginY - rootDir * flareH);
-        ctx.lineTo(scx - wCrown * 0.5, sLatestY);
-        ctx.moveTo(scx + flareW * 0.5, sOriginY + rootDir * 2);
-        ctx.quadraticCurveTo(scx + wRoot * 0.55, sOriginY - rootDir * flareH * 0.5, scx + wRoot * 0.5, sOriginY - rootDir * flareH);
-        ctx.lineTo(scx + wCrown * 0.5, sLatestY);
+        traceSmoothSide(-1, false, true);
+        traceSmoothSide(1, false, true);
         ctx.stroke();
 
-        // Delicate heartwood vascular fiber inside trunk (brighter when bundled edges pass through)
-        const grainAlpha = rimAlpha * (c.bundledEdgeCount > 0 ? 0.52 : 0.28);
+        // Central pith fiber
+        const grainAlpha = rimAlpha * (c.bundledEdgeCount > 0 ? 0.48 : 0.25);
         ctx.strokeStyle = `rgba(216, 220, 232, ${grainAlpha})`;
-        ctx.lineWidth = 0.75;
+        ctx.lineWidth = 0.72;
         ctx.beginPath();
-        ctx.moveTo(scx, sOriginY);
-        ctx.lineTo(scx, sLatestY);
+        ctx.moveTo(scx, pts[0].sy);
+        ctx.lineTo(scx, pts[pts.length - 1].sy);
         ctx.stroke();
+
+        // Twin inner vascular fibers where real connectivity / active concurrency swells!
+        ctx.lineWidth = 0.65;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const p0 = pts[i];
+          const p1 = pts[i + 1];
+          const density = Math.max(p0.bundled + p0.active * 0.5, p1.bundled + p1.active * 0.5);
+          if (density < 2.5) continue;
+          const fiberAlpha = Math.min(0.42, rimAlpha * (0.24 + Math.min(0.55, density * 0.045)));
+          ctx.strokeStyle = `rgba(224, 228, 240, ${fiberAlpha})`;
+          ctx.beginPath();
+          ctx.moveTo(scx - p0.hw * 0.44, p0.sy);
+          ctx.lineTo(scx - p1.hw * 0.44, p1.sy);
+          ctx.moveTo(scx + p0.hw * 0.44, p0.sy);
+          ctx.lineTo(scx + p1.hw * 0.44, p1.sy);
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
@@ -1128,9 +1177,18 @@ export default function MaceCanvas({
         }
       }
 
+      // Subtle Fiedler Semantic Pole header line ("<- INDEX · 261002 ->" or honest one-sided "THALAMUS ->")
+      const poleSub =
+        !c.isOneSided && c.leftPoleLabel && c.rightPoleLabel
+          ? `← ${c.leftPoleLabel} · ${c.rightPoleLabel} →`
+          : c.isOneSided && (c.rightPoleLabel || c.leftPoleLabel) && c.epicIds.length >= 1
+            ? `${c.rightPoleLabel || c.leftPoleLabel} →`
+            : null;
+
       // Real Project Origin Root Anchor at (scx, sOriginY)
       const anchorVisible = sOriginY >= 46 && sOriginY <= h - 40;
       const showMinor = tier !== "countries" || c.count >= 4 || sx1 - sx0 >= 56;
+      const originNearby = anchorVisible && Math.abs(sLatestY - sOriginY) < 130;
 
       if (anchorVisible && showMinor) {
         const anchorAlpha = hasFocus ? (isFocusedProj ? 0.85 : 0.22) : tier === "countries" ? 0.9 : 0.65;
@@ -1154,6 +1212,7 @@ export default function MaceCanvas({
           scx,
           sy: by,
           sub: `${formatShortDate(c.originMs)} · ${c.count}`,
+          poleSub: originNearby ? poleSub : null,
           count: c.count,
           alpha: anchorAlpha,
           isFocusedProj,
@@ -1161,7 +1220,6 @@ export default function MaceCanvas({
       }
 
       // Top Territory Landmark Header (always clear & unburied above the project's trees!)
-      const originNearby = anchorVisible && Math.abs(sLatestY - sOriginY) < 130;
       if (showMinor && !originNearby && (tier === "countries" || !anchorVisible)) {
         const crownWorldY = dir === "up" ? c.yMin - 24 : c.yMax + 24;
         const sCrownY = Math.max(66, Math.min(h - 68, toScreenY(crownWorldY, cam, h)));
@@ -1178,6 +1236,7 @@ export default function MaceCanvas({
           scx,
           sy: sCrownY,
           sub: `${c.count} · ${pct}%`,
+          poleSub,
           count: c.count,
           alpha: crownAlpha,
           isFocusedProj,
@@ -1341,6 +1400,8 @@ export default function MaceCanvas({
       ctx.strokeStyle = `rgba(212, 214, 222, ${fanAlpha})`;
       ctx.lineWidth = 0.72;
       for (const d of desc) {
+        // Keep cross-project descendant rays quiet until hovered or focused (prevents horizontal streaks across forest!)
+        if (d.groupKey !== hub.groupKey && !hubHighlighted && !hubHovered) continue;
         const dp = worldPosOf(d);
         const dx = toScreenX(dp.x, cam, w);
         const dy = toScreenY(dp.y, cam, h);
@@ -1357,7 +1418,11 @@ export default function MaceCanvas({
       }
     }
 
-    // 5. Leonardo Tapered Botanical Trunks (Parent -> Child): bold roots tapering smoothly into fine twigs!
+    // 5. Leonardo Tapered Botanical Trunks + Danny Holten (2006) Time-Proportional Trunk-Hugging:
+    //    - Short-span children (<= 3d): branch directly from parent -> child as crisp local twigs.
+    //    - Long-span children (> 3d): hug back smoothly into the Project Trunk near parent.y, rise
+    //      inside the vascular trunk, and emerge at child.y — zero diagonal slashes across intermediate branches!
+    let trunkHuggingDrawn = 0;
     for (const ln of layout.nodes) {
       if (!ln.parentId || !visible.has(ln.id) || !visible.has(ln.parentId)) continue;
       const parent = layout.byId.get(ln.parentId);
@@ -1385,9 +1450,11 @@ export default function MaceCanvas({
       const isHoveredBranch =
         hoverAlpha > 0.02 && hGlow.edgeKeys.has(`p:${parent.id}|${ln.id}`);
 
+      const isCrossProject = parent.groupKey !== ln.groupKey;
       // Filigree-first hierarchy: at rest, parent->child curves stay whisper-delicate so the organic MACE tree
-      // skeleton breathes without blazing white vertical poles; trunks gracefully thicken & illuminate on hover / Focus Bloom!
-      const restAlpha = tier === "countries" ? 0.16 : 0.21;
+      // skeleton breathes without blazing white vertical poles; cross-project bridges stay ultra-quiet at rest
+      // so they never slash horizontally across unrelated projects until hovered or clicked!
+      const restAlpha = isCrossProject ? 0.038 : tier === "countries" ? 0.16 : 0.21;
       const alpha = isSelectedBranch
         ? 0.92
         : hasSearch
@@ -1396,7 +1463,7 @@ export default function MaceCanvas({
             ? restAlpha * (1 - focusDim) + 0.72 * focusDim
             : isHoveredBranch
               ? restAlpha + hoverAlpha * 0.44
-              : restAlpha * (1 - focusDim) + 0.04 * focusDim;
+              : restAlpha * (1 - focusDim) + (isCrossProject ? 0.015 : 0.04) * focusDim;
 
       const wStartRest = Math.min(1.85, 0.78 + Math.sqrt(parent.subtreeSize) * 0.16);
       const wEndRest = Math.min(1.15, 0.48 + Math.sqrt(ln.subtreeSize) * 0.11);
@@ -1408,12 +1475,38 @@ export default function MaceCanvas({
       const wStart = (wStartRest + (wStartBloom - wStartRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
       const wEnd = (wEndRest + (wEndBloom - wEndRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
 
-      // Earlier MACE S-curve flaring so branches fan organically rather than stacking vertically
       const dy = cy - py;
-      const c1x = px + (cx - px) * 0.14;
-      const c1y = py + dy * 0.34;
-      const c2x = cx;
-      const c2y = cy - dy * 0.56;
+      const deltaDays = Math.abs(ln.createdMs - parent.createdMs) / DAY_MS;
+      const rawBeta = computeHoltenTrunkBeta(deltaDays, Math.abs(dy), inLin, focusDim);
+      const beta = isCrossProject ? Math.max(rawBeta, inLin ? 0.42 : 0.76) : rawBeta;
+
+      let c1x = px + (cx - px) * 0.14;
+      let c1y = py + dy * 0.34;
+      let c2x = cx;
+      let c2y = cy - dy * 0.56;
+
+      if (beta > 0.04) {
+        const regP = layout.countryByProject.get(parent.groupKey);
+        const regC = layout.countryByProject.get(ln.groupKey);
+        if (parent.groupKey === ln.groupKey && regC) {
+          const tx = toScreenX(regC.trunkX, cam, w);
+          const barkBias = (ln.side || parent.side || 0) * 2.5;
+          const trunkTargetX = tx + barkBias;
+          c1x = px + (trunkTargetX - px) * beta;
+          c2x = cx + (trunkTargetX - cx) * beta;
+          c1y = py + dy * (0.34 - 0.16 * beta);
+          c2y = cy - dy * (0.56 - 0.38 * beta);
+          trunkHuggingDrawn++;
+        } else if (regP && regC) {
+          const txP = toScreenX(regP.trunkX, cam, w);
+          const txC = toScreenX(regC.trunkX, cam, w);
+          c1x = px + (txP - px) * beta;
+          c2x = cx + (txC - cx) * beta;
+          c1y = py + dy * (0.34 - 0.14 * beta);
+          c2y = cy - dy * (0.56 - 0.34 * beta);
+          trunkHuggingDrawn++;
+        }
+      }
 
       const fillCol = isSelectedBranch
         ? "#f4f5fa"
@@ -1423,13 +1516,28 @@ export default function MaceCanvas({
             ? `rgba(238, 240, 246, ${alpha})`
             : `rgba(198, 202, 212, ${alpha})`;
 
-      drawTaperedBezier(ctx, px, py, c1x, c1y, c2x, c2y, cx, cy, wStart, wEnd, fillCol);
+      drawTaperedBezier(
+        ctx,
+        px,
+        py,
+        c1x,
+        c1y,
+        c2x,
+        c2y,
+        cx,
+        cy,
+        wStart,
+        wEnd,
+        fillCol,
+        beta > 0.15 ? 15 : 11,
+      );
 
       edgeHits.push({
         sel: selObj,
-        pts: sampleCubic(px, py, c1x, c1y, c2x, c2y, cx, cy, 6),
+        pts: sampleCubic(px, py, c1x, c1y, c2x, c2y, cx, cy, beta > 0.15 ? 8 : 6),
       });
     }
+    trunkHuggingRef.current = trunkHuggingDrawn;
 
     // 5b. Focus Bloom Glide Tethers: whisper-fine horizontal dashed trail for distant relatives pulled to the flanks
     if (focusBloom && focusBloom.pulledSet.size > 0) {
@@ -2033,12 +2141,15 @@ export default function MaceCanvas({
     deferredProjectLandmarks.sort((a, b) => (b.isFocusedProj ? 1 : 0) - (a.isFocusedProj ? 1 : 0) || b.count - a.count);
     for (const lm of deferredProjectLandmarks) {
       ctx.save();
+      const showPole = Boolean(lm.poleSub && (tier === "countries" || lm.isFocusedProj));
       ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       const tw1 = ctx.measureText(lm.project).width;
       ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
       const tw2 = ctx.measureText(lm.sub).width;
-      const bw = Math.max(tw1, tw2) + 16;
-      const bh = 28;
+      ctx.font = '500 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const tw3 = showPole && lm.poleSub ? ctx.measureText(lm.poleSub).width : 0;
+      const bw = Math.max(tw1, tw2, tw3) + 18;
+      const bh = showPole ? 40 : 28;
       const bx = Math.max(RULER_W + 6, Math.min(w - bw - 8, lm.scx - bw / 2));
       const by = Math.max(50, Math.min(h - 46 - bh, lm.sy - bh / 2));
 
@@ -2067,6 +2178,11 @@ export default function MaceCanvas({
         ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = `rgba(154, 158, 166, ${lm.alpha * 0.88})`;
         ctx.fillText(lm.sub, bx + bw / 2, by + 20.5);
+        if (showPole && lm.poleSub) {
+          ctx.font = '500 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillStyle = `rgba(196, 200, 212, ${lm.alpha * 0.78})`;
+          ctx.fillText(lm.poleSub, bx + bw / 2, by + 32.2);
+        }
       }
       ctx.restore();
     }
@@ -2085,7 +2201,18 @@ export default function MaceCanvas({
       const pillW = Math.min(248, ctx.measureText(ch.label).width + 12);
       const pillH = 15;
       const px = Math.max(RULER_W + 4, Math.min(w - pillW - 6, (ch.sx0 + ch.sx1) * 0.5 - pillW * 0.5));
-      const py = Math.max(52, Math.min(h - 46, ch.sy0 - pillH - 2));
+      let py = Math.max(52, Math.min(h - 46, ch.sy0 - pillH - 2));
+
+      // Even for the active branch pill, nudge cleanly past any Project Landmark box so they never collide!
+      if (ch.isActiveBranch) {
+        for (const [ax0, ay0, ax1, ay1] of landmarkBoxes) {
+          if (px < ax1 && px + pillW > ax0 && py < ay1 && py + pillH > ay0) {
+            const below = ay1 + 4;
+            const above = ay0 - pillH - 4;
+            py = below + pillH <= h - 46 ? below : Math.max(52, above);
+          }
+        }
+      }
 
       const overlaps =
         !ch.isActiveBranch &&
@@ -2145,13 +2272,19 @@ export default function MaceCanvas({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      if (future || isFocus || tier !== "countries") {
+      if ((future || isFocus || tier !== "countries") && ry >= 24 && ry <= h - 18) {
         const capLabel = `${future ? "⧗" : "✓"} ${formatShortDate(ln.capsuleRevealMs)}`;
         ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         const pw = ctx.measureText(capLabel).width + 12;
         const ph = 16;
-        const px = sx - pw / 2;
-        const py = ry - ph / 2;
+        let px = Math.max(RULER_W + 6, Math.min(w - pw - 8, sx - pw / 2));
+        const py = Math.max(54, Math.min(h - 46 - ph, ry - ph / 2));
+        // Nudge capsule pill cleanly beside any colliding Project Landmark pill (e.g. HARNESS crown)
+        for (const [ax0, ay0, ax1, ay1] of landmarkBoxes) {
+          if (px < ax1 && px + pw > ax0 && py < ay1 && py + ph > ay0) {
+            px = ax1 + 6 + pw <= w - 8 ? ax1 + 6 : Math.max(RULER_W + 6, ax0 - pw - 6);
+          }
+        }
         drawRoundedRect(ctx, px, py, pw, ph, 8);
         ctx.fillStyle = future ? "rgba(16, 16, 20, 0.95)" : "rgba(12, 12, 15, 0.86)";
         ctx.fill();
@@ -2163,7 +2296,7 @@ export default function MaceCanvas({
         ctx.fillStyle = future ? "#eef0f5" : `rgba(186, 188, 196, ${alpha})`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(capLabel, sx, ry);
+        ctx.fillText(capLabel, px + pw / 2, py + ph / 2);
         placedBoxes.push([px - 2, py - 2, px + pw + 2, py + ph + 2]);
         textBoxes.push([px - 3, py - 3, px + pw + 3, py + ph + 3]);
         hits.push({ id: ln.id, kind: "rect", x0: px, y0: py, x1: px + pw, y1: py + ph });
@@ -2540,13 +2673,26 @@ export default function MaceCanvas({
           hasClickFocus: Boolean(lineage),
           labelCap: labelStatsRef.current.cap,
           labelsDrawn: labelStatsRef.current.drawn,
-          countries: layout.countries.map((c) => ({
-            project: c.project,
-            count: c.count,
-            originMs: c.originMs,
-            originY: Math.round(c.originY),
-            epicIds: c.epicIds,
-          })),
+          longSpanParentCount: layout.longSpanParentCount,
+          trunkHuggingDrawn: trunkHuggingRef.current,
+          countries: layout.countries.map((c) => {
+            const widths = c.trunkProfile.map((s) => s.halfWidth);
+            return {
+              project: c.project,
+              count: c.count,
+              originMs: c.originMs,
+              originY: Math.round(c.originY),
+              epicIds: c.epicIds,
+              leftPoleLabel: c.leftPoleLabel,
+              rightPoleLabel: c.rightPoleLabel,
+              leftEpicCount: c.leftEpicCount,
+              rightEpicCount: c.rightEpicCount,
+              isOneSided: c.isOneSided,
+              algebraicConnectivity: +c.algebraicConnectivity.toFixed(3),
+              trunkWidthMin: widths.length ? Math.min(...widths) : 0,
+              trunkWidthMax: widths.length ? Math.max(...widths) : 0,
+            };
+          }),
           tier: tierOf(cam.zoom),
           zoom: +cam.zoom.toFixed(3),
           yStretch: +cam.yStretch.toFixed(3),

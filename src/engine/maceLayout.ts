@@ -10,7 +10,8 @@
  * - Pure TypeScript, zero DOM dependencies, 100% Vitest-testable.
  */
 import type { Edge, SemanticPair, TaskNode } from "../types";
-import { buildTimeScale, parseTaskTime, type TimeDirection, type TimeScale } from "./time";
+import { computeFiedlerBisection, deriveHemispherePoleLabels } from "./spectral";
+import { buildTimeScale, DAY_MS, parseTaskTime, type TimeDirection, type TimeScale } from "./time";
 
 export type ZoomTier = "countries" | "cities" | "streets";
 
@@ -48,6 +49,14 @@ export type LayoutNode = {
   rootId: string;
 };
 
+export type TrunkStation = {
+  y: number;
+  t: number; // 0 at originY -> 1 at latestY
+  halfWidth: number; // base visual half-width in px driven by real lineages + bundled edges
+  activeLineages: number;
+  bundledEdges: number;
+};
+
 export type CountryRegion = {
   project: string; // territory label (project_id in "project" mode, role in "role"/"pins" mode)
   x0: number;
@@ -55,6 +64,13 @@ export type CountryRegion = {
   cx: number;
   trunkX: number; // dominant central Project Trunk X coordinate
   bundledEdgeCount: number; // number of task_edges touching this project (drives trunk vascular weight)
+  trunkProfile: TrunkStation[]; // data-driven vascular width profile sampled along [originY, latestY]
+  leftPoleLabel: string | null; // semantic pole label for left (-1) Fiedler hemisphere
+  rightPoleLabel: string | null; // semantic pole label for right (+1) Fiedler hemisphere
+  leftEpicCount: number;
+  rightEpicCount: number;
+  isOneSided: boolean; // true when project is genuinely single-topic and grows honestly one-sided
+  algebraicConnectivity: number; // Fiedler λ₂ of primary component
   yMin: number;
   yMax: number;
   originTaskId: string | null; // Recon 0 if present, else earliest task of territory
@@ -106,6 +122,7 @@ export type MaceLayout = {
   phases: FacetCount[];
   branchingNodeCount: number;
   isolatedSingleCount: number;
+  longSpanParentCount: number; // real parent->child links with deltaDays > 3 (Holten trunk-hugging)
   semanticPairCount: number;
   semanticSource: "gemma" | "title-fallback" | "none";
   capsuleNodes: LayoutNode[];
@@ -957,98 +974,79 @@ export function buildMaceLayout(
       subtreeSize,
     );
 
-    // Group epics into coherent topic boughs WITHOUT transitive mega-cluster collapse:
-    // 1) Epics sharing the exact same primary [TAG] (e.g. "INDEX" or "261002") form a topic bough.
-    // 2) Untagged epics attach to their single strongest Gemma/edge neighbor's bough (if weight >= 2.4).
-    // Result: [INDEX] stays on one clean hemisphere and [261002] balances onto the opposite hemisphere!
+    // v0.7 Honest Miroslav Fiedler (1973) Spectral X-Poles:
+    // Replace artificial 50/50 slicing with the 2nd eigenvector of the normalized Laplacian L_sym
+    // on each project's real Gemma cosine + structural affinity graph.
     const epicTag = new Map<string, string>();
+    const projNormUpper = proj.trim().toUpperCase();
     for (const eid of epics) {
       const rawT = extractScopeTag(nodeById.get(eid)?.title ?? "").tag ?? "";
-      // Take primary leading token so "[INDEX 261002]" stays distinct from pure "[261002]" if needed,
-      // while grouping "[INDEX]" variants cleanly
       const primary = rawT.split(/[\s:/_-]+/)[0] || "";
       epicTag.set(eid, primary);
     }
 
-    const clusters = new Map<string, string[]>();
-    const untagged: string[] = [];
-    for (const eid of epics) {
-      const t = epicTag.get(eid) ?? "";
-      if (t) {
-        if (!clusters.has(t)) clusters.set(t, []);
-        clusters.get(t)!.push(eid);
-      } else {
-        untagged.push(eid);
-      }
-    }
-    for (const eid of untagged) {
-      let bestTag = "";
-      let bestW = 2.2;
-      const neigh = epicAffinity.get(eid);
-      if (neigh) {
-        for (const [other, w] of neigh.entries()) {
-          const ot = epicTag.get(other) ?? "";
-          if (ot && w > bestW) {
-            bestW = w;
-            bestTag = ot;
-          }
+    // Add gentle same-tag affinity ONLY for informative non-project-echo tags (e.g. [INDEX], [261002], [TDD])
+    // so genuine topic tags reinforce Gemma cosine while mega-tags like [HARNESS] inside HARNESS
+    // split honestly along their real Gemma semantic sub-topics!
+    for (let i = 0; i < epics.length; i++) {
+      const ta = epicTag.get(epics[i]) ?? "";
+      if (!ta || ta === projNormUpper) continue;
+      for (let j = i + 1; j < epics.length; j++) {
+        const tb = epicTag.get(epics[j]) ?? "";
+        if (ta === tb) {
+          addEpicAff(epics[i], epics[j], 0.95);
         }
       }
-      const bucket = bestTag || `__solo_${eid}`;
-      if (!clusters.has(bucket)) clusters.set(bucket, []);
-      clusters.get(bucket)!.push(eid);
     }
 
-    // Balance whole semantic bough clusters across left (-1) & right (+1) hemispheres of the Project Trunk
-    // If a single tag dominates > 65% of the project's mass (e.g. HARNESS), split it evenly into left/right sub-boughs
-    // ordered by Gemma semantic seriation so both sides of the trunk stay symmetrical and balanced!
-    const rawClusterList = [...clusters.entries()].map(([key, members]) => {
-      const mass = members.reduce((acc, id) => acc + (subtreeSize.get(id) ?? 1), 0);
-      const topTag = key.startsWith("__solo_") ? proj.toUpperCase() : key;
-      return { members, mass, topTag };
+    const fiedler = computeFiedlerBisection(epics, epicAffinity, {
+      masses: subtreeSize,
+      tags: epicTag,
+      timestamps: parsedMs,
     });
-    const totalEpicMass = rawClusterList.reduce((acc, cl) => acc + cl.mass, 0);
-    const clusterList: { members: string[]; mass: number; avgPull: number; topTag: string }[] = [];
-    for (const cl of rawClusterList) {
-      if (cl.members.length >= 2 && totalEpicMass > 0 && cl.mass > totalEpicMass * 0.62) {
-        const half = Math.ceil(cl.members.length / 2);
-        const partA = cl.members.slice(0, half);
-        const partB = cl.members.slice(half);
-        for (const part of [partA, partB]) {
-          if (part.length === 0) continue;
-          const mass = part.reduce((acc, id) => acc + (subtreeSize.get(id) ?? 1), 0);
-          const avgPull =
-            part.reduce((acc, id) => acc + ((epicRankPull.get(id) ?? myRank) - myRank), 0) / part.length;
-          clusterList.push({ members: part, mass, avgPull, topTag: cl.topTag });
-        }
-      } else {
-        const avgPull =
-          cl.members.reduce((acc, id) => acc + ((epicRankPull.get(id) ?? myRank) - myRank), 0) /
-          Math.max(1, cl.members.length);
-        clusterList.push({ members: cl.members, mass: cl.mass, avgPull, topTag: cl.topTag });
-      }
-    }
-    clusterList.sort((a, b) => b.mass - a.mass || a.topTag.localeCompare(b.topTag));
 
     const epicSide = new Map<string, -1 | 1>();
     const epicBoughTag = new Map<string, string>();
-    let leftMass = 0;
-    let rightMass = 0;
+    let leftEpicCount = 0;
+    let rightEpicCount = 0;
 
-    for (const cl of clusterList) {
-      let side: -1 | 1;
-      if (Math.abs(cl.avgPull) > 0.25 && Math.abs(leftMass - rightMass) < cl.mass * 2.5) {
-        side = cl.avgPull < 0 ? -1 : 1;
+    // Collect titles/tags per hemisphere to derive concise contrastive pole labels (e.g. <- INDEX · 261002 ->)
+    const leftPoleItems: { tag: string; title: string; weight: number }[] = [];
+    const rightPoleItems: { tag: string; title: string; weight: number }[] = [];
+
+    for (const eid of epics) {
+      const side = fiedler.sides.get(eid) ?? 1;
+      epicSide.set(eid, side);
+      const t = epicTag.get(eid) || projNormUpper;
+      epicBoughTag.set(eid, t);
+      const mass = subtreeSize.get(eid) ?? 1;
+      const title = nodeById.get(eid)?.title ?? "";
+      if (side === -1) {
+        leftEpicCount++;
+        leftPoleItems.push({ tag: epicTag.get(eid) ?? "", title, weight: mass });
       } else {
-        side = leftMass <= rightMass ? -1 : 1;
-      }
-      if (side === -1) leftMass += cl.mass;
-      else rightMass += cl.mass;
-      for (const eid of cl.members) {
-        epicSide.set(eid, side);
-        epicBoughTag.set(eid, cl.topTag);
+        rightEpicCount++;
+        rightPoleItems.push({ tag: epicTag.get(eid) ?? "", title, weight: mass });
       }
     }
+
+    // Also include direct child titles/tags in hemisphere vocabulary for rich contrastive pole naming
+    for (const n of pNodes) {
+      const rid = rootOf.get(n.id);
+      if (!rid || rid === n.id || !epicSide.has(rid)) continue;
+      const side = epicSide.get(rid)!;
+      const rawT = extractScopeTag(n.title).tag ?? "";
+      const primary = rawT.split(/[\s:/_-]+/)[0] || "";
+      const item = { tag: primary, title: n.title, weight: 1 };
+      if (side === -1) leftPoleItems.push(item);
+      else rightPoleItems.push(item);
+    }
+
+    const { leftPoleLabel, rightPoleLabel } = deriveHemispherePoleLabels(
+      proj,
+      leftPoleItems,
+      rightPoleItems,
+    );
 
     // Place every epic growing STRICTLY radially outward from trunk (relX = 0) along its side
     const relXMap = new Map<string, number>();
@@ -1125,6 +1123,9 @@ export function buildMaceLayout(
       .sort((a, b) => (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0));
     singlesByProject.set(proj, singles);
 
+    const projectIsOneSided =
+      epics.length > 0 ? fiedler.isOneSided : singles.length <= 5;
+
     singles.forEach((sid, idx) => {
       // Check Gemma / edge neighbor hemisphere inside this project
       let sideVote = 0;
@@ -1140,8 +1141,15 @@ export function buildMaceLayout(
           }
         }
       }
-      const s: -1 | 1 =
-        Math.abs(sideVote) > 0.1 ? (sideVote < 0 ? -1 : 1) : idx % 2 === 0 ? -1 : 1;
+      const s: -1 | 1 = projectIsOneSided
+        ? 1
+        : Math.abs(sideVote) > 0.1
+          ? sideVote < 0
+            ? -1
+            : 1
+          : idx % 2 === 0
+            ? -1
+            : 1;
       const frac = (idx * PHI + 0.17) % 1;
       const barkOffset = 18 + frac * 42;
       relXMap.set(sid, s * barkOffset);
@@ -1177,8 +1185,8 @@ export function buildMaceLayout(
       }
     }
 
-    // Measure balanced canopy span around trunk (relX = 0) and place into world coordinates
-    let minRelX = -82;
+    // Measure canopy span around trunk (relX = 0); honest one-sided projects don't waste empty left padding!
+    let minRelX = projectIsOneSided ? -34 : -82;
     let maxRelX = 82;
     for (const id of projNodeIds) {
       const rx = relXMap.get(id);
@@ -1201,6 +1209,13 @@ export function buildMaceLayout(
       cx: trunkX,
       trunkX,
       bundledEdgeCount: bundledEdgesByProj.get(proj) ?? 0,
+      trunkProfile: [],
+      leftPoleLabel,
+      rightPoleLabel,
+      leftEpicCount,
+      rightEpicCount,
+      isOneSided: projectIsOneSided,
+      algebraicConnectivity: fiedler.algebraicConnectivity,
       yMin: Infinity,
       yMax: -Infinity,
       originTaskId,
@@ -1319,11 +1334,33 @@ export function buildMaceLayout(
     }
   }
 
-  // 9. Compute BranchSummary envelopes, domain/phase facets, and branching vs isolated counts
+  // 9. Compute BranchSummary envelopes, domain/phase facets, branching vs isolated counts,
+  //    and v0.7 Data-Driven Vascular Project Trunk profiles (ZERO fake edges!).
   const domainCounts = new Map<string, number>();
   const phaseCounts = new Map<string, number>();
   const membersByRoot = new Map<string, LayoutNode[]>();
+  const nodesInGroup = new Map<string, LayoutNode[]>();
   let isolatedSingleCount = 0;
+  let longSpanParentCount = 0;
+
+  // Collect real vascular edge intervals per project:
+  // (a) real task_edges crossing height y, plus
+  // (b) real long-span parent->child links (deltaDays > 3) riding inside the trunk via Holten trunk-hugging.
+  const vascularSpansByProj = new Map<string, [number, number][]>();
+  const pushVascularSpan = (projKey: string, yA: number, yB: number) => {
+    const lo = Math.min(yA, yB);
+    const hi = Math.max(yA, yB);
+    if (!vascularSpansByProj.has(projKey)) vascularSpansByProj.set(projKey, []);
+    vascularSpansByProj.get(projKey)!.push([lo, hi]);
+  };
+
+  for (const e of edges) {
+    const a = byId.get(e.source_id);
+    const b = byId.get(e.target_id);
+    if (!a || !b) continue;
+    pushVascularSpan(a.groupKey, a.y, b.y);
+    if (b.groupKey !== a.groupKey) pushVascularSpan(b.groupKey, a.y, b.y);
+  }
 
   for (const ln of layoutNodes) {
     const dom = normFacet(ln.node.domain);
@@ -1334,9 +1371,122 @@ export function buildMaceLayout(
     if (!membersByRoot.has(ln.rootId)) membersByRoot.set(ln.rootId, []);
     membersByRoot.get(ln.rootId)!.push(ln);
 
+    if (!nodesInGroup.has(ln.groupKey)) nodesInGroup.set(ln.groupKey, []);
+    nodesInGroup.get(ln.groupKey)!.push(ln);
+
+    if (ln.parentId) {
+      const parent = byId.get(ln.parentId);
+      if (parent) {
+        const deltaDays = Math.abs(ln.createdMs - parent.createdMs) / DAY_MS;
+        if (deltaDays > 3) {
+          longSpanParentCount++;
+          pushVascularSpan(ln.groupKey, parent.y, ln.y);
+          if (parent.groupKey !== ln.groupKey) {
+            pushVascularSpan(parent.groupKey, parent.y, ln.y);
+          }
+        }
+      }
+    }
+
     if (ln.parentId === null && ln.subtreeSize === 1 && ln.edgeCount === 0) {
       isolatedSingleCount++;
     }
+  }
+
+  // Compute sampled vertical vascular trunkProfile (24 stations) for each CountryRegion
+  const TRUNK_SAMPLES = 24;
+  for (const reg of countryRegions) {
+    const spanY = Math.abs(reg.latestY - reg.originY);
+    if (spanY < 1 || reg.count === 0) {
+      reg.trunkProfile = [
+        { y: reg.originY, t: 0, halfWidth: 2.2, activeLineages: 0, bundledEdges: 0 },
+        { y: reg.latestY, t: 1, halfWidth: 1.8, activeLineages: 0, bundledEdges: 0 },
+      ];
+      continue;
+    }
+
+    const groupNodes = nodesInGroup.get(reg.project) ?? [];
+    // Real branching lineage spans (from earliest node to latest node of each branching tree in this project)
+    const lineageSpans: [number, number][] = [];
+    for (const eid of reg.epicIds) {
+      const mems = membersByRoot.get(eid);
+      if (!mems || mems.length < 2) continue;
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const m of mems) {
+        if (m.y < lo) lo = m.y;
+        if (m.y > hi) hi = m.y;
+        if (m.endY !== null) {
+          if (m.endY < lo) lo = m.endY;
+          if (m.endY > hi) hi = m.endY;
+        }
+      }
+      if (Number.isFinite(lo) && Number.isFinite(hi)) lineageSpans.push([lo, hi]);
+    }
+    const vSpans = vascularSpansByProj.get(reg.project) ?? [];
+    const stepAbs = spanY / Math.max(1, TRUNK_SAMPLES - 1);
+    const localWindow = Math.max(14, stepAbs * 0.9);
+
+    const rawActive: number[] = new Array(TRUNK_SAMPLES).fill(0);
+    const rawBundled: number[] = new Array(TRUNK_SAMPLES).fill(0);
+    const rawFlow: number[] = new Array(TRUNK_SAMPLES).fill(0);
+    const yStations: number[] = new Array(TRUNK_SAMPLES).fill(0);
+
+    for (let k = 0; k < TRUNK_SAMPLES; k++) {
+      const frac = k / (TRUNK_SAMPLES - 1);
+      const yk = reg.originY + (reg.latestY - reg.originY) * frac;
+      yStations[k] = yk;
+
+      let act = 0;
+      for (let i = 0; i < lineageSpans.length; i++) {
+        const [lo, hi] = lineageSpans[i];
+        if (yk >= lo - 2 && yk <= hi + 2) act++;
+      }
+
+      let bnd = 0;
+      for (let i = 0; i < vSpans.length; i++) {
+        const [lo, hi] = vSpans[i];
+        if (yk >= lo - 2 && yk <= hi + 2) bnd++;
+      }
+
+      let localBurst = 0;
+      for (let i = 0; i < groupNodes.length; i++) {
+        const gn = groupNodes[i];
+        if (Math.abs(gn.y - yk) <= localWindow) localBurst++;
+      }
+
+      rawActive[k] = act;
+      rawBundled[k] = bnd;
+      // Honest vascular flow: real open lineages + real bundled edges + local real task burst (zero fake edges!)
+      rawFlow[k] = act * 1.15 + bnd * 0.72 + localBurst * 0.28;
+    }
+
+    // 2-pass gentle 3-tap binomial smoothing for organic bark contours without hiding real swells/bottlenecks
+    let smooth = rawFlow.slice();
+    for (let pass = 0; pass < 2; pass++) {
+      const next = smooth.slice();
+      for (let k = 0; k < TRUNK_SAMPLES; k++) {
+        const prev = smooth[Math.max(0, k - 1)];
+        const curr = smooth[k];
+        const after = smooth[Math.min(TRUNK_SAMPLES - 1, k + 1)];
+        next[k] = prev * 0.25 + curr * 0.5 + after * 0.25;
+      }
+      smooth = next;
+    }
+
+    // Leonardo da Vinci area-preserving vascular radius: halfWidth ∝ sqrt(flow)
+    reg.trunkProfile = yStations.map((yk, k) => {
+      const t = k / (TRUNK_SAMPLES - 1);
+      const baseHalf = Math.min(11.5, 1.85 + Math.sqrt(Math.max(0, smooth[k])) * 1.48);
+      const halfWidth = k === 0 ? Math.min(13.5, baseHalf * 1.24) : baseHalf;
+      return {
+        y: yk,
+        t,
+        halfWidth: Math.round(halfWidth * 100) / 100,
+        activeLineages: rawActive[k],
+        bundledEdges: rawBundled[k],
+      };
+    });
   }
 
   const branches: BranchSummary[] = [];
@@ -1443,6 +1593,7 @@ export function buildMaceLayout(
     phases,
     branchingNodeCount: layoutNodes.length - isolatedSingleCount,
     isolatedSingleCount,
+    longSpanParentCount,
     semanticPairCount: activeSemanticPairs.length,
     semanticSource,
     capsuleNodes,
