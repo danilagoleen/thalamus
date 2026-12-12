@@ -525,13 +525,17 @@ export default function MaceCanvas({
     return { ids, edgeKeys, active: ids.size > 0 };
   }, [layout, hoverId, hoverEdge, hoverBranchId]);
 
-  // Smooth rAF spring positions for Focus Bloom + calm hover glow + VETKA Label Championship hysteresis
+  // Smooth rAF spring positions for Focus Bloom + calm hover glow + smooth focus dim + VETKA Label Championship hysteresis
   const displayPosRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const hoverGlowRef = useRef<{ ids: Set<string>; edgeKeys: Set<string>; alpha: number }>({
     ids: new Set(),
     edgeKeys: new Set(),
     alpha: 0,
   });
+  const focusDimRef = useRef<number>(0);
+  const bloomStartMsRef = useRef<number>(0);
+  const lastFrameMsRef = useRef<number>(0);
+  const rulerHoverYRef = useRef<number | null>(null);
   const hysteresisRef = useRef(createLabelHysteresisState());
   const labelStatsRef = useRef({ cap: 8, drawn: 0 });
 
@@ -540,6 +544,13 @@ export default function MaceCanvas({
     displayPosRef.current.clear();
     hysteresisRef.current = createLabelHysteresisState();
   }, [layout]);
+
+  // Record lead-in start timestamp whenever a new Focus Bloom activates (2-stage choreography: camera glides first, then petals unfurl)
+  useEffect(() => {
+    if (focusBloom) {
+      bloomStartMsRef.current = performance.now();
+    }
+  }, [focusBloom]);
 
   // Update retained hover glow targets whenever hover changes (retains last target during smooth fade-out)
   useEffect(() => {
@@ -556,19 +567,20 @@ export default function MaceCanvas({
   }, [layout, isolatedBranchRootId]);
 
   // Helper to frame a bounding box smoothly into the viewport using sublinear Y-zoom
+  // Keeps generous breathing room so surrounding project landmarks remain visible for spatial orientation
   const frameBounds = useCallback(
     (
       b: { minX: number; maxX: number; minY: number; maxY: number },
       minZoom = MIN_ZOOM,
-      maxZoom = 1.55,
+      maxZoom = 1.05,
     ) => {
-      const spanX = Math.max(260, b.maxX - b.minX + 200);
-      const spanY = Math.max(180, b.maxY - b.minY + 180);
+      const spanX = Math.max(320, b.maxX - b.minX + 300);
+      const spanY = Math.max(220, b.maxY - b.minY + 240);
       const usableW = Math.max(320, size.w - RULER_W - 140);
       const usableH = Math.max(240, size.h - 200);
       const zoom = Math.max(minZoom, Math.min(maxZoom, usableW / spanX));
       const yZoomTerm = Math.pow(zoom, Y_ZOOM_EXP);
-      const yStretch = Math.max(MIN_YSTRETCH, Math.min(4.2, usableH / (spanY * yZoomTerm)));
+      const yStretch = Math.max(MIN_YSTRETCH, Math.min(3.8, usableH / (spanY * yZoomTerm)));
       targetCamRef.current = {
         x: (b.minX + b.maxX) / 2,
         y: (b.minY + b.maxY) / 2,
@@ -793,7 +805,9 @@ export default function MaceCanvas({
     const ticks = buildRulerTicks(layout.timeScale, effectivePxPerDay, wyTop, wyBot);
 
     // CRITICAL v0.5: hasFocus is TRUE ONLY on explicit click (selectedId / selectedEdge), NEVER on hover!
+    // focusDim smoothly eases 0 -> 1 over ~600ms so clicking never feels like a jarring strobe blackout.
     const hasFocus = Boolean(lineage);
+    const focusDim = focusDimRef.current;
     const hasSearch = Boolean(searchMatches && searchMatches.size > 0);
     const hGlow = hoverGlowRef.current;
     const hoverAlpha = hGlow.alpha;
@@ -1023,19 +1037,15 @@ export default function MaceCanvas({
       const sOriginY = toScreenY(c.originY, cam, h);
       const sLatestY = toScreenY(c.latestY, cam, h);
       const isFocusedProj = focusedProject === c.project;
-      const spineAlpha = hasFocus
-        ? isFocusedProj
-          ? 0.14
-          : 0.035
-        : tier === "countries"
-          ? 0.14
-          : 0.08;
+      const baseSpine = tier === "countries" ? 0.22 : 0.12;
+      const spineAlpha =
+        baseSpine * (1 - focusDim) + (isFocusedProj ? 0.16 : 0.035) * focusDim;
 
-      // Subtle vertical timeline spine from each project's real originMs -> latestMs
+      // Graceful vertical time spine from each project's real originMs -> latestMs
       ctx.save();
-      ctx.strokeStyle = `rgba(204, 206, 214, ${spineAlpha})`;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([2, 6]);
+      ctx.strokeStyle = `rgba(208, 212, 222, ${spineAlpha})`;
+      ctx.lineWidth = 1.05;
+      ctx.setLineDash([2, 5]);
       ctx.beginPath();
       ctx.moveTo(scx, sOriginY);
       ctx.lineTo(scx, sLatestY);
@@ -1043,10 +1053,13 @@ export default function MaceCanvas({
       ctx.setLineDash([]);
       ctx.restore();
 
-      // Delicate lateral feeder ticks from the project's own spine to each epic root
+      // Botanical MACE Tree Skeleton ("каркас деревьев"): delicate curved ribs radiating from each project's spine!
       if (c.epicIds.length > 0 && tier !== "streets") {
-        ctx.strokeStyle = `rgba(196, 198, 206, ${hasFocus ? 0.03 : 0.095})`;
-        ctx.lineWidth = 0.7;
+        const baseRibAlpha = tier === "countries" ? 0.22 : 0.15;
+        const ribAlpha =
+          baseRibAlpha * (1 - focusDim) + (isFocusedProj ? 0.12 : 0.025) * focusDim;
+        ctx.strokeStyle = `rgba(204, 208, 218, ${ribAlpha})`;
+        ctx.lineWidth = 0.85;
         for (const eid of c.epicIds) {
           const en = layout.byId.get(eid);
           if (!en || !visible.has(eid)) continue;
@@ -1055,8 +1068,8 @@ export default function MaceCanvas({
           const ey = toScreenY(ep.y, cam, h);
           const spineAnchorY =
             dir === "up"
-              ? Math.min(sOriginY, ey + 28)
-              : Math.max(sOriginY, ey - 28);
+              ? Math.min(sOriginY, ey + 34)
+              : Math.max(sOriginY, ey - 34);
           ctx.beginPath();
           ctx.moveTo(scx, spineAnchorY);
           ctx.quadraticCurveTo(scx, ey, ex, ey);
@@ -1254,14 +1267,15 @@ export default function MaceCanvas({
 
       const hubHighlighted = lineage?.allHighlighted.has(hubId) ?? false;
       const hubHovered = hoverAlpha > 0.02 && hGlow.ids.has(hubId);
-      const dim = (hasFocus && !hubHighlighted) || (hasSearch && !searchMatches?.has(hubId));
-      const fanAlpha = dim
-        ? 0.035
-        : hubHighlighted
-          ? 0.42
-          : hubHovered
-            ? 0.18 + hoverAlpha * 0.24
-            : 0.16;
+      const baseFan = 0.21;
+      const fanAlpha =
+        hasSearch && !searchMatches?.has(hubId)
+          ? 0.04
+          : hubHighlighted
+            ? baseFan * (1 - focusDim) + 0.42 * focusDim
+            : hubHovered
+              ? baseFan + hoverAlpha * 0.24
+              : baseFan * (1 - focusDim) + 0.04 * focusDim;
 
       const desc: LayoutNode[] = [];
       const q = [...hub.childrenIds];
@@ -1319,24 +1333,29 @@ export default function MaceCanvas({
         (lineage?.allHighlighted.has(ln.id) && lineage?.allHighlighted.has(parent.id)) ?? false;
       const isHoveredBranch =
         hoverAlpha > 0.02 && hGlow.edgeKeys.has(`p:${parent.id}|${ln.id}`);
-      const alpha = isSelectedBranch
-        ? 0.96
-        : hasFocus
-          ? inLin
-            ? 0.86
-            : 0.055
-          : hasSearch
-            ? 0.12
-            : isHoveredBranch
-              ? Math.min(0.92, 0.34 + hoverAlpha * 0.52)
-              : 0.34;
 
-      // Leonardo/Fibonacci tapering: trunk thickness scales by sqrt(subtreeSize) at root and tapers thin toward twigs
-      const wStartBase = Math.min(4.2, 0.9 + Math.sqrt(parent.subtreeSize) * 0.42);
-      const wEndBase = Math.min(2.8, 0.62 + Math.sqrt(ln.subtreeSize) * 0.30);
-      const wBoost = isSelectedBranch ? 1.25 : inLin ? 1.15 : isHoveredBranch ? 1 + hoverAlpha * 0.25 : 1;
-      const wStart = wStartBase * wBoost;
-      const wEnd = wEndBase * wBoost;
+      // Filigree-first hierarchy: at rest, parent->child curves stay whisper-delicate so the organic MACE tree
+      // skeleton breathes without blazing white vertical poles; trunks gracefully thicken & illuminate on hover / Focus Bloom!
+      const restAlpha = tier === "countries" ? 0.16 : 0.21;
+      const alpha = isSelectedBranch
+        ? 0.92
+        : hasSearch
+          ? 0.10
+          : inLin
+            ? restAlpha * (1 - focusDim) + 0.72 * focusDim
+            : isHoveredBranch
+              ? restAlpha + hoverAlpha * 0.44
+              : restAlpha * (1 - focusDim) + 0.04 * focusDim;
+
+      const wStartRest = Math.min(1.85, 0.78 + Math.sqrt(parent.subtreeSize) * 0.16);
+      const wEndRest = Math.min(1.15, 0.48 + Math.sqrt(ln.subtreeSize) * 0.11);
+      const wStartBloom = Math.min(2.85, 1.05 + Math.sqrt(parent.subtreeSize) * 0.28);
+      const wEndBloom = Math.min(1.65, 0.62 + Math.sqrt(ln.subtreeSize) * 0.18);
+
+      const bloomMix = inLin ? focusDim : 0;
+      const hoverBoost = isHoveredBranch ? 1 + hoverAlpha * 0.34 : 1;
+      const wStart = (wStartRest + (wStartBloom - wStartRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
+      const wEnd = (wEndRest + (wEndBloom - wEndRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
 
       // Earlier MACE S-curve flaring so branches fan organically rather than stacking vertically
       const dy = cy - py;
@@ -1346,12 +1365,12 @@ export default function MaceCanvas({
       const c2y = cy - dy * 0.56;
 
       const fillCol = isSelectedBranch
-        ? "#ffffff"
+        ? "#f4f5fa"
         : inLin
-          ? `rgba(238, 240, 246, ${alpha})`
+          ? `rgba(232, 235, 242, ${alpha})`
           : isHoveredBranch
-            ? `rgba(244, 245, 250, ${alpha})`
-            : `rgba(202, 206, 214, ${alpha})`;
+            ? `rgba(238, 240, 246, ${alpha})`
+            : `rgba(198, 202, 212, ${alpha})`;
 
       drawTaperedBezier(ctx, px, py, c1x, c1y, c2x, c2y, cx, cy, wStart, wEnd, fillCol);
 
@@ -1656,7 +1675,17 @@ export default function MaceCanvas({
               : 3.0;
 
       ctx.save();
-      ctx.globalAlpha = dim ? 0.16 : isFocus || isSelected || isHovered ? 1 : pMeta.alpha;
+      const smoothDimAlpha = pMeta.alpha * (1 - focusDim) + 0.16 * focusDim;
+      ctx.globalAlpha =
+        isFocus || isSelected || isHovered
+          ? 1
+          : hasSearch && !isHit
+            ? 0.16
+            : hasScopeLens && !inScope
+              ? 0.16
+              : hasFocus && !inLin
+                ? smoothDimAlpha
+                : pMeta.alpha;
 
       // Calm Hover smooth luminous halo (zero strobe — illuminates hovered node + direct neighbors softly!)
       if (isHoverNeighbor && !dim) {
@@ -2141,32 +2170,60 @@ export default function MaceCanvas({
 
     ctx.restore();
 
-    // 9. Minimal Interactive Left Y Time Ruler (neutral graphite)
-    ctx.fillStyle = "rgba(8, 8, 11, 0.90)";
+    // 9. Crisp Interactive Left Y Time Ruler (precision architectural timeline scale — always legible & tactile!)
+    ctx.fillStyle = "rgba(15, 16, 20, 0.96)";
     ctx.fillRect(0, 0, RULER_W, h);
-    ctx.fillStyle = "rgba(210, 212, 220, 0.12)";
+    ctx.fillStyle = "rgba(222, 224, 232, 0.24)";
     ctx.fillRect(RULER_W - 1, 0, 1, h);
+
+    // Subtle live horizontal hover playhead line across the canvas when hovering the left timeline rail
+    const rHoverY = rulerHoverYRef.current;
+    if (rHoverY !== null && rHoverY >= 52 && rHoverY <= h - 42) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(226, 228, 236, 0.24)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(RULER_W, rHoverY);
+      ctx.lineTo(w, rHoverY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
 
     ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     for (const tk of ticks) {
       const sy = toScreenY(tk.y, cam, h);
-      if (sy < 52 || sy > h - 28) continue;
-      ctx.fillStyle = tk.major ? "rgba(206, 208, 216, 0.56)" : "rgba(164, 168, 176, 0.25)";
-      ctx.fillRect(RULER_W - (tk.major ? 7 : 4), Math.round(sy), tk.major ? 6 : 3, 1);
-      ctx.fillStyle = tk.major ? "rgba(210, 212, 220, 0.74)" : "rgba(154, 158, 166, 0.42)";
-      ctx.fillText(tk.label, RULER_W - 10, sy);
+      if (sy < 52 || sy > h - 46) continue;
+      ctx.fillStyle = tk.major ? "rgba(232, 234, 242, 0.78)" : "rgba(186, 190, 198, 0.42)";
+      ctx.fillRect(RULER_W - (tk.major ? 9 : 5), Math.round(sy), tk.major ? 8 : 4, 1);
+      ctx.fillStyle = tk.major ? "rgba(238, 240, 246, 0.90)" : "rgba(188, 192, 202, 0.68)";
+      ctx.fillText(tk.label, RULER_W - 11, sy);
+    }
+
+    // Live hover date chip on the left timeline rail
+    if (rHoverY !== null && rHoverY >= 52 && rHoverY <= h - 46) {
+      const hMs = layout.timeScale.yToTime(toWorldY(rHoverY, cam, h));
+      ctx.fillStyle = "rgba(24, 25, 31, 0.96)";
+      ctx.fillRect(2, rHoverY - 8.5, RULER_W - 4, 17);
+      ctx.strokeStyle = "rgba(228, 230, 238, 0.56)";
+      ctx.lineWidth = 0.85;
+      ctx.strokeRect(2.5, rHoverY - 8, RULER_W - 5, 16);
+      ctx.fillStyle = "#f0f2f7";
+      ctx.textAlign = "center";
+      ctx.fillText(`▶ ${formatShortDate(hMs)}`, RULER_W / 2, rHoverY);
     }
 
     // NOW marker on the left ruler
-    if (sNowY >= 52 && sNowY <= h - 28) {
-      ctx.fillStyle = "rgba(22, 19, 13, 0.94)";
+    if (sNowY >= 52 && sNowY <= h - 46) {
+      ctx.fillStyle = "rgba(26, 22, 14, 0.96)";
       ctx.fillRect(3, sNowY - 8, RULER_W - 6, 16);
-      ctx.strokeStyle = "rgba(217, 190, 130, 0.65)";
-      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = "rgba(217, 190, 130, 0.78)";
+      ctx.lineWidth = 0.9;
       ctx.strokeRect(3.5, sNowY - 7.5, RULER_W - 7, 15);
-      ctx.fillStyle = "#e6cfa0";
+      ctx.fillStyle = "#ead4a4";
       ctx.textAlign = "center";
       ctx.fillText("NOW", RULER_W / 2, sNowY);
     }
@@ -2174,13 +2231,13 @@ export default function MaceCanvas({
     // Active Playhead flag on the left ruler
     if (playheadMs !== null) {
       const py = toScreenY(layout.timeScale.timeToY(playheadMs), cam, h);
-      if (py >= 50 && py <= h - 28) {
-        ctx.fillStyle = "rgba(22, 22, 28, 0.96)";
+      if (py >= 50 && py <= h - 46) {
+        ctx.fillStyle = "rgba(26, 27, 34, 0.98)";
         ctx.fillRect(2, py - 9, RULER_W - 4, 18);
-        ctx.strokeStyle = "rgba(236, 238, 244, 0.82)";
+        ctx.strokeStyle = "rgba(242, 244, 250, 0.88)";
         ctx.lineWidth = 1;
         ctx.strokeRect(2.5, py - 8.5, RULER_W - 5, 17);
-        ctx.fillStyle = "#f4f5f9";
+        ctx.fillStyle = "#f8f9fc";
         ctx.textAlign = "center";
         ctx.fillText(`▶ ${formatShortDate(playheadMs)}`, RULER_W / 2, py);
       }
@@ -2190,26 +2247,31 @@ export default function MaceCanvas({
       const fn = layout.byId.get(lineage.focusId);
       if (fn) {
         const fy = toScreenY(fn.y, cam, h);
-        if (fy >= 52 && fy <= h - 28) {
-          ctx.fillStyle = "rgba(18, 18, 22, 0.96)";
+        if (fy >= 52 && fy <= h - 46) {
+          ctx.fillStyle = "rgba(22, 23, 28, 0.96)";
           ctx.fillRect(2, fy - 9, RULER_W - 5, 18);
-          ctx.strokeStyle = "rgba(228, 230, 236, 0.55)";
-          ctx.lineWidth = 0.8;
+          ctx.strokeStyle = "rgba(232, 234, 242, 0.65)";
+          ctx.lineWidth = 0.85;
           ctx.strokeRect(2.5, fy - 8.5, RULER_W - 6, 17);
-          ctx.fillStyle = "#eef0f5";
+          ctx.fillStyle = "#f2f4f9";
           ctx.textAlign = "center";
           ctx.fillText(formatShortDate(fn.createdMs), RULER_W / 2, fy);
         }
       }
     }
 
-    // Y-scale drag grip badge at bottom-left
-    ctx.fillStyle = "rgba(13, 13, 16, 0.94)";
+    // Live Y-scale readout + drag grip badge at bottom-left of timeline rail (always visible even at 1280x800!)
+    ctx.fillStyle = "rgba(182, 186, 196, 0.72)";
+    ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = "center";
+    ctx.fillText(`${Math.round(effectivePxPerDay)} px/d`, RULER_W / 2, h - 33);
+
+    ctx.fillStyle = "rgba(20, 21, 26, 0.96)";
     ctx.fillRect(4, h - 24, RULER_W - 9, 18);
-    ctx.strokeStyle = "rgba(210, 212, 220, 0.20)";
-    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = "rgba(218, 220, 228, 0.30)";
+    ctx.lineWidth = 0.85;
     ctx.strokeRect(4.5, h - 23.5, RULER_W - 10, 17);
-    ctx.fillStyle = "rgba(190, 194, 202, 0.72)";
+    ctx.fillStyle = "rgba(222, 224, 232, 0.86)";
     ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = "center";
     ctx.fillText("↕ Y / ▶", RULER_W / 2, h - 15);
@@ -2241,27 +2303,33 @@ export default function MaceCanvas({
     onCameraChange,
   ]);
 
-  // Smooth 60fps Animation Ticker: drives Camera lerp + Focus Bloom springs + Calm Hover fade
+  // Calm, Choreographed dt-based 60/120fps Animation Ticker (2.5-3x slower & frame-rate independent!):
+  // Stage 1 (0..220ms): camera glides gently & background softly dims while clicked tree holds its original shape.
+  // Stage 2 (220ms+): petals slowly unfurl around the anchored clicked node; Esc / empty click folds smoothly back.
   useEffect(() => {
     let alive = true;
-    const loop = () => {
+    lastFrameMsRef.current = performance.now();
+
+    const loop = (now: number) => {
       if (!alive) return;
+      const dt = Math.max(0.004, Math.min(0.05, (now - lastFrameMsRef.current) / 1000));
+      lastFrameMsRef.current = now;
       let needsMore = false;
 
-      // 1. Camera smooth easing
+      // 1. Calm cinematic camera glide (~3x slower than before: rate=3.2 -> ~950ms silky travel)
       const target = targetCamRef.current;
       if (target) {
         const cur = camRef.current;
-        const k = 0.22;
+        const k = 1 - Math.exp(-dt * 3.2);
         cur.x += (target.x - cur.x) * k;
         cur.y += (target.y - cur.y) * k;
         cur.zoom += (target.zoom - cur.zoom) * k;
         cur.yStretch += (target.yStretch - cur.yStretch) * k;
         if (
-          Math.abs(target.x - cur.x) < 0.5 &&
-          Math.abs(target.y - cur.y) < 0.5 &&
-          Math.abs(target.zoom - cur.zoom) < 0.004 &&
-          Math.abs(target.yStretch - cur.yStretch) < 0.004
+          Math.abs(target.x - cur.x) < 0.45 &&
+          Math.abs(target.y - cur.y) < 0.45 &&
+          Math.abs(target.zoom - cur.zoom) < 0.003 &&
+          Math.abs(target.yStretch - cur.yStretch) < 0.003
         ) {
           camRef.current = { ...target };
           targetCamRef.current = null;
@@ -2270,43 +2338,58 @@ export default function MaceCanvas({
         }
       }
 
-      // 2. Focus Bloom spring animation (strictly along X, preserving exact Y = time!)
+      // 2. Smooth background focus dim fade (~650ms dissolve — zero instant blackout!)
+      const dimTarget = lineage ? 1 : 0;
+      const dimDiff = dimTarget - focusDimRef.current;
+      if (Math.abs(dimDiff) > 0.01) {
+        focusDimRef.current += dimDiff * (1 - Math.exp(-dt * 3.4));
+        needsMore = true;
+      } else {
+        focusDimRef.current = dimTarget;
+      }
+
+      // 3. Staged Focus Bloom spring unfurl (220ms lead-in, then slow botanical unfurl rate=2.6; fold-back rate=2.9)
       const disp = displayPosRef.current;
-      const bloomK = 0.19;
       if (focusBloom) {
-        for (const [id, tgt] of focusBloom.targets.entries()) {
-          const ln = layout.byId.get(id);
-          if (!ln) continue;
-          const cur = disp.get(id) ?? { x: ln.x, y: ln.y };
-          const dx = tgt.x - cur.x;
-          if (Math.abs(dx) > 0.35) {
-            cur.x += dx * bloomK;
-            cur.y = tgt.y;
-            disp.set(id, cur);
-            needsMore = true;
-          } else {
-            disp.set(id, { x: tgt.x, y: tgt.y });
+        const elapsedMs = now - bloomStartMsRef.current;
+        if (elapsedMs < 220) {
+          // Stage 1 lead-in: keep waiting cleanly so the eye locks onto the original tree before petals open
+          needsMore = true;
+        } else {
+          const bloomK = 1 - Math.exp(-dt * 2.6);
+          for (const [id, tgt] of focusBloom.targets.entries()) {
+            const ln = layout.byId.get(id);
+            if (!ln) continue;
+            const cur = disp.get(id) ?? { x: ln.x, y: ln.y };
+            const dx = tgt.x - cur.x;
+            if (Math.abs(dx) > 0.35) {
+              cur.x += dx * bloomK;
+              cur.y = tgt.y;
+              disp.set(id, cur);
+              needsMore = true;
+            } else {
+              disp.set(id, { x: tgt.x, y: tgt.y });
+            }
           }
-        }
-        // Any previously displaced node no longer in focusBloom returns smoothly to true map X
-        for (const [id, cur] of [...disp.entries()]) {
-          if (focusBloom.targets.has(id)) continue;
-          const ln = layout.byId.get(id);
-          if (!ln) {
-            disp.delete(id);
-            continue;
-          }
-          const dx = ln.x - cur.x;
-          if (Math.abs(dx) > 0.35) {
-            cur.x += dx * bloomK;
-            cur.y = ln.y;
-            needsMore = true;
-          } else {
-            disp.delete(id);
+          for (const [id, cur] of [...disp.entries()]) {
+            if (focusBloom.targets.has(id)) continue;
+            const ln = layout.byId.get(id);
+            if (!ln) {
+              disp.delete(id);
+              continue;
+            }
+            const dx = ln.x - cur.x;
+            if (Math.abs(dx) > 0.35) {
+              cur.x += dx * bloomK;
+              cur.y = ln.y;
+              needsMore = true;
+            } else {
+              disp.delete(id);
+            }
           }
         }
       } else if (disp.size > 0) {
-        // Fold back smoothly to exact true map coordinates
+        const foldK = 1 - Math.exp(-dt * 2.9);
         for (const [id, cur] of [...disp.entries()]) {
           const ln = layout.byId.get(id);
           if (!ln) {
@@ -2315,7 +2398,7 @@ export default function MaceCanvas({
           }
           const dx = ln.x - cur.x;
           if (Math.abs(dx) > 0.35) {
-            cur.x += dx * bloomK;
+            cur.x += dx * foldK;
             cur.y = ln.y;
             needsMore = true;
           } else {
@@ -2324,12 +2407,13 @@ export default function MaceCanvas({
         }
       }
 
-      // 3. Calm Hover smooth fade-in (~180ms) / fade-out (~240ms) — zero strobe!
+      // 4. Calm Hover slow silky fade-in (~480ms) / fade-out (~780ms) — ~3x calmer!
       const hGlow = hoverGlowRef.current;
       const hTarget = hoverTargets.active ? 1 : 0;
       const hDiff = hTarget - hGlow.alpha;
-      if (Math.abs(hDiff) > 0.015) {
-        hGlow.alpha += hDiff * (hTarget > 0 ? 0.24 : 0.16);
+      if (Math.abs(hDiff) > 0.012) {
+        const hRate = hTarget > 0 ? 4.0 : 2.2;
+        hGlow.alpha += hDiff * (1 - Math.exp(-dt * hRate));
         needsMore = true;
       } else {
         hGlow.alpha = hTarget;
@@ -2349,7 +2433,7 @@ export default function MaceCanvas({
       alive = false;
       cancelAnimationFrame(rafRef.current);
     };
-  }, [renderFrame, layout, focusBloom, hoverTargets, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq]);
+  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq]);
 
   // Expose lightweight inspection hooks on window
   useEffect(() => {
@@ -2443,7 +2527,7 @@ export default function MaceCanvas({
         onSelectEdge(null);
         onSelectNode(id);
         const bloom = computeFocusBloomTargets(layout, [id], null);
-        if (bloom) frameBounds(bloom.bloomBounds, 0.55, 1.48);
+        if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return true;
       },
       selectEdgeByIndex: (idx = 0) => {
@@ -2662,7 +2746,13 @@ export default function MaceCanvas({
       if (hoverId !== null) setHoverId(null);
       if (hoverEdge !== null) setHoverEdge(null);
       if (hoverBranchId !== null) setHoverBranchId(null);
+      rulerHoverYRef.current = sy;
+      renderFrame();
       return;
+    }
+    if (rulerHoverYRef.current !== null) {
+      rulerHoverYRef.current = null;
+      renderFrame();
     }
 
     const hitNode = hitTestNode(sx, sy);
@@ -2715,9 +2805,9 @@ export default function MaceCanvas({
         onSelectEdge(null);
         onSelectNode(hitNode);
         if (ln?.isHub && !unfoldedIds.has(hitNode)) onToggleMatryoshka(hitNode);
-        // 1-Click Spring Focus Bloom: smoothly zoom & frame the bloomed tree + summoned flank relatives!
+        // 1-Click Choreographed Focus Bloom: gentle context-preserving zoom while clicked node stays anchored!
         const bloom = computeFocusBloomTargets(layout, [hitNode], null);
-        if (bloom) frameBounds(bloom.bloomBounds, 0.55, 1.48);
+        if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
       const hitCanopy = hitTestCanopy(sx, sy);
@@ -2726,7 +2816,7 @@ export default function MaceCanvas({
         if (onSelectBranch) onSelectBranch(hitCanopy);
         else onSelectNode(hitCanopy);
         const bloom = computeFocusBloomTargets(layout, [hitCanopy], null);
-        if (bloom) frameBounds(bloom.bloomBounds, 0.55, 1.48);
+        if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
       const hitE = hitTestEdge(sx, sy);
@@ -2738,7 +2828,7 @@ export default function MaceCanvas({
             ? [hitE.parentId, hitE.childId]
             : [hitE.edge.source_id, hitE.edge.target_id];
         const bloom = computeFocusBloomTargets(layout, ids, hitE);
-        if (bloom) frameBounds(bloom.bloomBounds, 0.52, 1.45);
+        if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
       onSelectNode(null);
@@ -2770,6 +2860,7 @@ export default function MaceCanvas({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerLeave={() => {
+          rulerHoverYRef.current = null;
           setHoverId(null);
           setHoverEdge(null);
           setHoverBranchId(null);

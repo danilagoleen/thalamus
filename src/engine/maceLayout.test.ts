@@ -425,8 +425,9 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
     const bRel = bloom!.targets.get("far_rel")!;
     const bR = bloom!.targets.get("r")!;
 
-    // Tree bloomed wider along X
+    // Tree bloomed wider along X while keeping the exact clicked node anchored at its true map X!
     expect(Math.abs(bC3.x - bC1.x)).toBeGreaterThan(origSpan);
+    expect(bloom!.targets.get("c2")!.x).toBeCloseTo(layout.byId.get("c2")!.x, 4);
     // Distant relative pulled significantly closer to the focused tree's flank
     expect(Math.abs(bRel.x - bR.x)).toBeLessThan(origDist);
     expect(bRel.pulled).toBe(true);

@@ -1617,8 +1617,8 @@ export function computeFocusBloomTargets(
   const coreSet = collectBranchIds(layout, primaryRootId, false);
   const targets = new Map<string, { x: number; y: number; pulled: boolean }>();
 
-  // Generous horizontal bloom layout for the focused tree (preserving exact Y = time)
-  const BLOOM_LEAF_STEP = 74;
+  // Generous yet recognizable horizontal bloom layout for the focused tree (preserving exact Y = time)
+  const BLOOM_LEAF_STEP = 60;
   const bloomWidth = new Map<string, number>();
   const calcBloomW = (id: string): number => {
     const ln = layout.byId.get(id);
@@ -1679,6 +1679,18 @@ export function computeFocusBloomTargets(
         const dir = dx >= 0 ? 1 : -1;
         coreNodes[i].pos.x -= dir * push;
         coreNodes[j].pos.x += dir * push;
+      }
+    }
+  }
+
+  // Pin the EXACT clicked node to its true map X so the tree blooms smoothly around what the user clicked
+  const clickedPos = targets.get(primaryNode.id);
+  if (clickedPos) {
+    const shiftX = primaryNode.x - clickedPos.x;
+    if (Math.abs(shiftX) > 0.01) {
+      for (const id of coreSet) {
+        const p = targets.get(id);
+        if (p) p.x += shiftX;
       }
     }
   }
