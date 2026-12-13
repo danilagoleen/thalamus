@@ -160,48 +160,59 @@ describe("Semantic Pole Label Extraction", () => {
   });
 });
 
-describe("Danny Holten Time-Proportional Trunk-Hugging", () => {
-  it("keeps short-span or short-pixel children as direct local twigs (beta = 0)", () => {
+describe("Soft Organic Holten Bezier Braiding (Zero Straight Rods)", () => {
+  it("keeps short-span or short-pixel children as open organic MACE curves (beta = 0)", () => {
     expect(computeHoltenTrunkBeta(0.5, 200, false)).toBe(0);
     expect(computeHoltenTrunkBeta(3.0, 200, false)).toBe(0);
     expect(computeHoltenTrunkBeta(12.0, 30, false)).toBe(0);
   });
 
-  it("ramps smoothly to 1.0 full trunk-hugging for long-span links and softens in Focus Bloom", () => {
-    const mid = computeHoltenTrunkBeta(5.5, 160, false);
-    const full = computeHoltenTrunkBeta(12, 180, false);
-    const bloomed = computeHoltenTrunkBeta(12, 180, true, 1.0);
+  it("caps organic braiding gently at 0.42 (never collapsing into a straight rod) and relaxes in Focus Bloom", () => {
+    const mid = computeHoltenTrunkBeta(7.5, 200, false);
+    const max = computeHoltenTrunkBeta(20, 220, false);
+    const bloomed = computeHoltenTrunkBeta(20, 220, true, 1.0);
 
-    expect(mid).toBeCloseTo(0.5, 2);
-    expect(full).toBeCloseTo(1.0, 2);
-    expect(bloomed).toBeCloseTo(0.45, 2);
+    expect(mid).toBeCloseTo(0.21, 2);
+    expect(max).toBeCloseTo(0.42, 2);
+    expect(bloomed).toBeCloseTo(0.42 * 0.35, 2);
   });
 
-  it("routes 3-segment C1 vascular channel literally INSIDE the trunk (overcoming 75% Bezier limit)", () => {
-    const geom = buildVascularPath({
+  it("braids long-span Bezier curves softly toward their real epic spine without forming straight pipes", () => {
+    const direct = buildVascularPath({
       x0: 320,
       y0: 500,
       x1: 380,
       y1: 200,
-      beta: 1.0,
-      trunkX0: 500,
-      trunkX1: 500,
-      barkBias0: -2,
-      barkBias1: -2,
+      beta: 0,
+      spineX0: 500,
+      spineX1: 500,
+      strandOffset: 0,
       crossProject: false,
     });
-    expect(geom.kind).toBe("trunk-channel");
-    if (geom.kind === "trunk-channel") {
-      // Entry and exit anchors sit literally on the trunk wall (500 - 2 = 498)!
-      expect(geom.xIn).toBe(498);
-      expect(geom.xOut).toBe(498);
-      expect(geom.yIn).toBeLessThan(500);
-      expect(geom.yOut).toBeGreaterThan(200);
-      expect(geom.yIn).toBeGreaterThan(geom.yOut);
-    }
-    const pts = sampleVascularPath(geom, 6);
-    const midPt = pts[Math.floor(pts.length / 2)];
-    expect(midPt[0]).toBeCloseTo(498, 3);
+    const braided = buildVascularPath({
+      x0: 320,
+      y0: 500,
+      x1: 380,
+      y1: 200,
+      beta: 0.42,
+      spineX0: 500,
+      spineX1: 500,
+      strandOffset: 3,
+      crossProject: false,
+    });
+
+    expect(direct.kind).toBe("direct");
+    expect(braided.kind).toBe("braided");
+    // Braided control points pull gently toward spineX (500) without locking rigidly onto 500
+    expect(braided.c1x).toBeGreaterThan(direct.c1x);
+    expect(braided.c1x).toBeLessThan(480);
+    expect(braided.c2x).toBeGreaterThan(direct.c2x);
+    expect(braided.c2x).toBeLessThan(480);
+
+    const pts = sampleVascularPath(braided, 8);
+    expect(pts.length).toBe(9);
+    expect(pts[0]).toEqual([320, 500]);
+    expect(pts[pts.length - 1]).toEqual([380, 200]);
   });
 });
 

@@ -57,7 +57,7 @@ body,
   flex-wrap: nowrap;
   gap: 6px;
   pointer-events: none;
-  z-index: 10;
+  z-index: 25;
 }
 
 .hud-pill {
