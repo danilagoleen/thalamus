@@ -160,24 +160,24 @@ describe("Semantic Pole Label Extraction", () => {
   });
 });
 
-describe("Soft Organic Holten Bezier Braiding (Zero Straight Rods)", () => {
-  it("keeps short-span or short-pixel children as open organic MACE curves (beta = 0)", () => {
+describe("Hybrid v0.8 Soft Vascular Bezier Braiding + Outward Swells", () => {
+  it("keeps short & medium branches as outward-swelling MACE Bezier curves (beta = 0)", () => {
     expect(computeHoltenTrunkBeta(0.5, 200, false)).toBe(0);
-    expect(computeHoltenTrunkBeta(3.0, 200, false)).toBe(0);
-    expect(computeHoltenTrunkBeta(12.0, 30, false)).toBe(0);
+    expect(computeHoltenTrunkBeta(4.0, 200, false)).toBe(0);
+    expect(computeHoltenTrunkBeta(12.0, 60, false)).toBe(0);
   });
 
-  it("caps organic braiding gently at 0.42 (never collapsing into a straight rod) and relaxes in Focus Bloom", () => {
-    const mid = computeHoltenTrunkBeta(7.5, 200, false);
+  it("caps vascular braiding smoothly at 0.68 (never collapsing into a rigid straight pipe) and relaxes in Focus Bloom", () => {
+    const mid = computeHoltenTrunkBeta(9.0, 200, false);
     const max = computeHoltenTrunkBeta(20, 220, false);
     const bloomed = computeHoltenTrunkBeta(20, 220, true, 1.0);
 
-    expect(mid).toBeCloseTo(0.21, 2);
-    expect(max).toBeCloseTo(0.42, 2);
-    expect(bloomed).toBeCloseTo(0.42 * 0.35, 2);
+    expect(mid).toBeCloseTo(0.34, 2);
+    expect(max).toBeCloseTo(0.68, 2);
+    expect(bloomed).toBeCloseTo(0.68 * 0.38, 2);
   });
 
-  it("braids long-span Bezier curves softly toward their real epic spine without forming straight pipes", () => {
+  it("braids long-span Bezier curves softly toward the shared centerline without locking onto a 1px rod", () => {
     const direct = buildVascularPath({
       x0: 320,
       y0: 500,
@@ -194,20 +194,21 @@ describe("Soft Organic Holten Bezier Braiding (Zero Straight Rods)", () => {
       y0: 500,
       x1: 380,
       y1: 200,
-      beta: 0.42,
+      beta: 0.68,
       spineX0: 500,
       spineX1: 500,
-      strandOffset: 3,
+      strandOffset: 4,
       crossProject: false,
     });
 
     expect(direct.kind).toBe("direct");
+    expect(direct.c2x).toBe(380); // outward-swelling MACE Bezier!
     expect(braided.kind).toBe("braided");
-    // Braided control points pull gently toward spineX (500) without locking rigidly onto 500
-    expect(braided.c1x).toBeGreaterThan(direct.c1x);
-    expect(braided.c1x).toBeLessThan(480);
-    expect(braided.c2x).toBeGreaterThan(direct.c2x);
-    expect(braided.c2x).toBeLessThan(480);
+    // Braided control points pull cleanly into the central vascular river without locking rigidly at 500
+    expect(braided.c1x).toBeGreaterThan(direct.c1x + 80);
+    expect(braided.c1x).toBeLessThan(490);
+    expect(braided.c2x).toBeGreaterThan(direct.c2x + 60);
+    expect(braided.c2x).toBeLessThan(490);
 
     const pts = sampleVascularPath(braided, 8);
     expect(pts.length).toBe(9);

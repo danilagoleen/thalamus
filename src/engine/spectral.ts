@@ -555,18 +555,18 @@ export function deriveHemispherePoleLabels(
 }
 
 /**
- * Soft Organic Holten (2006 / 2009) Bezier Braiding strength β ∈ [0, 0.42]
- * for a `parent → child` edge spanning `deltaDays` days and `screenDy` pixels.
+ * Hybrid v0.8 Soft Vascular Bezier Braiding strength β ∈ [0, 0.68]
+ * (Danny Holten 2006 + Holten & van Wijk 2009 Force-Directed Edge Bundling).
  *
- * Unlike rigid straight-pipe trunk collapsing (which flattens trees into vertical glass rods),
- * capping β at 0.42 keeps EVERY lineage a living, flowing, braided cubic Bezier curve:
- * - Short-span children (`deltaDays <= 3` or `screenDy < 44px`): β = 0 (open organic MACE curve).
- * - Long-span children (`deltaDays > 3` ramping up to 12d+): β climbs gently to 0.42 so long
- *   strands braid softly along their own epic's real winding spine without slashing wildly across
- *   unrelated canopies AND without ever collapsing into a straight rod.
- * - Inside an active Focus Bloom (`inActiveBloom`), β softens further so petals unfurl freely.
+ * - Short & medium branches (`deltaDays <= 4` or `screenDy < 76px`): β = 0
+ *   (preserves classic MACE outward-swelling goblet Bezier curves!).
+ * - Long-span edges (`deltaDays > 4` ramping smoothly to 14d+): β climbs to 0.68 so real
+ *   parent->child strands curve gracefully INTO the shared central vascular river with organic
+ *   silk-strand spacing — creating a living braided trunk strictly from real edges WITHOUT
+ *   ever collapsing into a rigid straight glass pipe (β = 1.0).
+ * - Inside an active Focus Bloom (`inActiveBloom`), β relaxes cleanly so petals breathe wide.
  */
-export const MAX_ORGANIC_BRAID_BETA = 0.42;
+export const MAX_ORGANIC_BRAID_BETA = 0.68;
 
 export function computeHoltenTrunkBeta(
   deltaDays: number,
@@ -574,12 +574,12 @@ export function computeHoltenTrunkBeta(
   inActiveBloom: boolean,
   focusDim = 0,
 ): number {
-  if (deltaDays <= 3 || screenDy < 44) return 0;
-  const timeFactor = Math.min(1, Math.max(0, (deltaDays - 3) / 9));
-  const dyFactor = Math.min(1, Math.max(0, (screenDy - 44) / 80));
+  if (deltaDays <= 4 || screenDy < 76) return 0;
+  const timeFactor = Math.min(1, Math.max(0, (deltaDays - 4) / 10));
+  const dyFactor = Math.min(1, Math.max(0, (screenDy - 76) / 84));
   const rawBeta = timeFactor * dyFactor * MAX_ORGANIC_BRAID_BETA;
   if (inActiveBloom && focusDim > 0.01) {
-    return rawBeta * (1 - 0.65 * Math.min(1, focusDim));
+    return rawBeta * (1 - 0.62 * Math.min(1, focusDim));
   }
   return rawBeta;
 }
@@ -598,15 +598,14 @@ export type VascularPathGeometry = {
 };
 
 /**
- * Unified Organic Braided Bezier solver shared identically by Pass 4 (folded hubs)
+ * Unified Hybrid Organic Bezier solver shared identically by Pass 4 (folded hubs)
  * and Pass 5 (parent -> child) so zooming across Countries / Cities / Streets NEVER snaps curves!
  *
- * Every edge is a single smooth flowing C∞ cubic Bezier (zero straight vertical pipes, zero kinks):
- * - Children leaving a shared parent align tangentially near `(x0, y0)`, naturally braiding
- *   into a living, curving, multi-strand vascular trunk strictly from real database edges.
- * - Long-span edges (`beta > 0`) curve gently toward their own lineage's real winding spine
- *   (`spineX0`, `spineX1`) with a subtle `strandOffset` so parallel strands read as braided silk
- *   threads rather than collapsing onto a 1px wire.
+ * - Direct mode (`beta = 0`): Screenshot-2 winning outward-swelling MACE Bezier (`c2x = x1`,
+ *   sweeping gracefully outward into the botanical crown like fern fronds).
+ * - Braided mode (`beta ∈ (0, 0.68]`): Smoothly pulls control points toward the shared project
+ *   vascular centerline (`spineX0 + strandOffset`, `spineX1 + strandOffset`) on a SINGLE C∞ cubic
+ *   Bezier — braiding long-span real edges into a living central river without rigid straight rods.
  */
 export function buildVascularPath(params: {
   x0: number;
@@ -629,28 +628,21 @@ export function buildVascularPath(params: {
     spineX0,
     spineX1,
     strandOffset = 0,
-    hemisphereSide = 0,
     crossProject,
   } = params;
   const dx = x1 - x0;
   const dy = y1 - y0;
   const absDy = Math.abs(dy);
 
-  // Subtle organic botanical bow when a tall lineage spans vertically with small screen |dx|
-  // (eliminates straight vertical wire strings while staying 100% continuous across zoom!)
-  const verticalRatio = absDy > 56 ? Math.max(0, 1 - Math.abs(dx) / (absDy * 0.24)) : 0;
-  const bowDir = hemisphereSide !== 0 ? hemisphereSide : dx >= 0 ? 1 : -1;
-  const bowAmp = !crossProject && verticalRatio > 0 ? Math.min(20, absDy * 0.055) * verticalRatio : 0;
+  // Screenshot-2 winning outward-swelling MACE cubic Bezier:
+  // leaves parent smoothly upward, swells gracefully outward toward child's X (`c2x = x1`).
+  const baseC1x = x0 + dx * 0.14;
+  const baseC1y = y0 + dy * 0.34;
+  const baseC2x = x1;
+  const baseC2y = y1 - dy * 0.56;
 
-  // Base organic MACE cubic Bezier: rises tangentially out of parent so siblings braid naturally,
-  // then arcs gracefully into the child node.
-  const baseC1x = x0 + dx * 0.14 - bowDir * bowAmp * 0.35;
-  const baseC1y = y0 + dy * 0.42;
-  const baseC2x = x1 - dx * 0.08 + bowDir * bowAmp * 0.65;
-  const baseC2y = y1 - dy * 0.48;
-
-  const clampedBeta = Math.max(0, Math.min(0.65, beta));
-  if (clampedBeta <= 0.02 || spineX0 === null || spineX1 === null || absDy < 44) {
+  const clampedBeta = Math.max(0, Math.min(0.78, beta));
+  if (clampedBeta <= 0.02 || spineX0 === null || spineX1 === null || absDy < 72) {
     return {
       kind: "direct",
       x0,
@@ -665,13 +657,13 @@ export function buildVascularPath(params: {
     };
   }
 
-  // Soft Holten / Force-Directed Bezier pull toward the lineage's real winding spine (NEVER a rigid pipe!)
+  // Smooth multi-strand vascular pull toward the shared project centerline (NEVER a rigid pipe!)
   const target1x = spineX0 + strandOffset;
-  const target2x = spineX1 + strandOffset * 0.7;
+  const target2x = spineX1 + strandOffset * 0.85;
   const c1x = baseC1x + (target1x - baseC1x) * clampedBeta;
   const c2x = baseC2x + (target2x - baseC2x) * clampedBeta;
-  const c1y = y0 + dy * (0.42 - 0.10 * clampedBeta);
-  const c2y = y1 - dy * (0.48 - 0.10 * clampedBeta);
+  const c1y = y0 + dy * (0.34 - 0.08 * clampedBeta);
+  const c2y = y1 - dy * (0.56 - 0.14 * clampedBeta);
 
   return {
     kind: "braided",

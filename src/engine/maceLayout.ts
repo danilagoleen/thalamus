@@ -1050,21 +1050,20 @@ export function buildMaceLayout(
       rightPoleItems,
     );
 
-    // v0.7b Fluffed Continuous Fiedler 1D Canopy Placement (NO narrow vertical poles!):
-    // - Spread epics organically across their hemisphere using Miroslav Fiedler's continuous
-    //   1D spectral coordinates (`fiedler.coords`) blended with spectral rank so topics breathe!
-    // - Preserve Option A depth monotonicity (`|relX|` strictly increases with depth 1->2->3->GOAL).
-    // - Single-epic / one-sided projects anchor honestly at relX = 0 (zero empty pipe beside them!).
+    // v0.8 Hybrid Compact Radial Tree + Fiedler Semantic Poles (restores Screenshot-2 goblet silhouette!):
+    // - Multi-epic projects keep epic roots compactly hugged near the shared vascular centerline
+    //   (24..96px, subtly ordered by Fiedler spectrum) while children sweep radially outward
+    //   (`1 -> 2 -> 3 -> GOAL`), creating ONE unmistakable living tree with ZERO central void!
+    // - Single-epic projects (`THALAMUS-BETA`) anchor honestly right at `relX = 0` (zero fake pole!).
     const relXMap = new Map<string, number>();
-    const maxReach = Math.max(320, Math.min(680, 220 + Math.sqrt(pNodes.length) * 23));
+    const maxReach = Math.max(250, Math.min(490, 175 + Math.sqrt(pNodes.length) * 17));
     const compressReach = (absX: number): number =>
-      absX <= maxReach ? absX : maxReach + Math.log2(1 + (absX - maxReach) / 64) * 42;
+      absX <= maxReach ? absX : maxReach + Math.log2(1 + (absX - maxReach) / 52) * 36;
 
     const projectIsOneSided =
       epics.length > 0 ? fiedler.isOneSided : pRoots.length <= 5;
 
-    // Normalize continuous Fiedler coordinate magnitude per hemisphere into u ∈ [0, 1]
-    // (0 = semantic center / core backbone, 1 = strongly specialized pole epic)
+    // Normalize Fiedler magnitude gently per hemisphere into u ∈ [0, 1] (core backbone -> outer pole)
     const epicSpectralU = new Map<string, number>();
     for (const s of [-1, 1] as const) {
       const sideEpics = epics.filter((eid) => (epicSide.get(eid) ?? 1) === s);
@@ -1077,7 +1076,6 @@ export function buildMaceLayout(
       const maxAbs = Math.max(...absVals);
       const spanAbs = maxAbs - minAbs;
 
-      // Sort from closest-to-center (and heaviest mass on ties) outward toward the semantic pole
       const ranked = [...sideEpics].sort((a, b) => {
         const fa = Math.abs(fiedler.coords.get(a) ?? 0);
         const fb = Math.abs(fiedler.coords.get(b) ?? 0);
@@ -1087,12 +1085,11 @@ export function buildMaceLayout(
       ranked.forEach((eid, idx) => {
         const rankU = idx / Math.max(1, ranked.length - 1);
         const contU = spanAbs > 1e-5 ? (Math.abs(fiedler.coords.get(eid) ?? 0) - minAbs) / spanAbs : rankU;
-        // Weight monotonic Fiedler rank heavily (82%) so spectral outliers never crush dense canopies!
-        epicSpectralU.set(eid, rankU * 0.82 + contU * 0.18);
+        epicSpectralU.set(eid, rankU * 0.72 + contU * 0.28);
       });
     }
 
-    // Sort epics by subtreeSize descending so heaviest foundational epics claim clean inner lanes first
+    // Sort epics by subtreeSize descending so heaviest foundational epics hug closest to the vascular river!
     const epicsByMass = [...epics].sort(
       (a, b) => (subtreeSize.get(b) ?? 1) - (subtreeSize.get(a) ?? 1) || (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0),
     );
@@ -1113,7 +1110,6 @@ export function buildMaceLayout(
       const kids = (childrenOf.get(id) ?? []).slice();
       if (kids.length === 0) return;
 
-      // Order children so main continuing branch (earliest, largest subtree) leads cleanly outward
       kids.sort(
         (a, b) =>
           (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0) ||
@@ -1121,8 +1117,8 @@ export function buildMaceLayout(
           a.localeCompare(b),
       );
 
-      // Generous botanical growth step (fluffier canopies, strictly monotonic with depth!)
-      const baseStep = Math.max(40, 74 - depth * 8);
+      // Classic Screenshot-2 radial growth step (strictly monotonic outward with depth!)
+      const baseStep = Math.max(34, 64 - depth * 7);
       const absParent = Math.abs(signed);
 
       if (kids.length === 1) {
@@ -1130,25 +1126,22 @@ export function buildMaceLayout(
         return;
       }
 
-      // Multiple children fan smoothly outward with open breathing room (while still letting Focus Bloom widen further!)
       const kCount = kids.length;
-      const spreadSpan = Math.min(baseStep * 1.48, 22 + kCount * 16);
+      const spreadSpan = Math.min(baseStep * 1.46, 20 + kCount * 15);
       for (let i = 0; i < kCount; i++) {
         const frac = kCount === 1 ? 0.5 : i / (kCount - 1);
-        const childAbs = absParent + Math.max(30, baseStep * 0.72) + frac * spreadSpan;
+        const childAbs = absParent + Math.max(28, baseStep * 0.72) + frac * spreadSpan;
         placeRadialSubtree(kids[i], childAbs, side, bTag, depth + 1);
       }
     };
 
-    // Scale each hemisphere's root fluffing band proportionally to its own real epic count
-    // so dense hemispheres breathe generously without leaving dead voids on sparse sides!
+    // Compact root hugging band (24..96px) so the multi-epic project forms ONE coherent tree around trunkX!
     const sideBandOf = (s: -1 | 1): number => {
       if (epics.length <= 1) return 0;
       const cnt = s === -1 ? leftEpicCount : rightEpicCount;
-      if (cnt <= 1) return 24;
-      return Math.min(280, Math.max(58, 30 + Math.sqrt(cnt) * 52));
+      if (cnt <= 1) return 12;
+      return Math.min(54, Math.max(18, Math.sqrt(cnt) * 12));
     };
-    const maxRootBand = Math.max(sideBandOf(-1), sideBandOf(1));
 
     for (const eid of epicsByMass) {
       const side = epicSide.get(eid) ?? 1;
@@ -1156,24 +1149,23 @@ export function buildMaceLayout(
       const ey = timeScale.timeToY(parsedMs.get(eid) ?? fallbackMs);
       const lanes = rootLaneY[String(side) as "-1" | "1"];
       let lane = 0;
-      while (lane < lanes.length && Math.abs(ey - lanes[lane]) < 30) {
+      while (lane < lanes.length && Math.abs(ey - lanes[lane]) < 26) {
         lane++;
       }
       lanes[lane] = ey;
 
-      // Single-epic project anchors honestly right at relX = 0 (no gap beside a fake pole!);
-      // Multi-epic projects fluff roots generously across their Fiedler hemisphere!
+      // Single-epic project anchors honestly right at relX = 0;
+      // Multi-epic projects hug the central vascular river cleanly (24..108px) so branches sweep outward!
       const u = epicSpectralU.get(eid) ?? 0;
       const sideBand = sideBandOf(side);
       const rootAbs =
         epics.length === 1
           ? 0
-          : (projectIsOneSided ? 12 : 20) + u * sideBand + Math.min(72, lane * 20);
+          : (projectIsOneSided ? 18 : 24) + u * sideBand + Math.min(44, lane * 14);
       placeRadialSubtree(eid, rootAbs, side, bTag, 0);
     }
 
-    // Place standalone single tasks softly near their strongest Gemma/edge semantic neighbor's X
-    // (NO artificial bark-column piling onto a fictional pole!)
+    // Place standalone single tasks quietly nestled near the tree axis / their Gemma semantic neighbor
     const singles = pRoots
       .filter((rid) => (childrenOf.get(rid)?.length ?? 0) === 0)
       .sort((a, b) => (parsedMs.get(a) ?? 0) - (parsedMs.get(b) ?? 0));
@@ -1208,16 +1200,11 @@ export function buildMaceLayout(
             ? -1
             : 1;
       const frac = (idx * PHI + 0.17) % 1;
-      let targetRelX: number;
-      if (neighborWSum > 0.1) {
-        const meanAbs = Math.abs(neighborXSum / neighborWSum);
-        const jitter = (frac - 0.35) * 44;
-        targetRelX = s * Math.max(20, Math.min(maxReach * 0.92, meanAbs + jitter));
-      } else {
-        const spreadMax = Math.max(72, maxRootBand * 0.85);
-        targetRelX = s * (22 + frac * spreadMax);
-      }
-      relXMap.set(sid, targetRelX);
+      const barkOffset =
+        neighborWSum > 0.1
+          ? Math.max(18, Math.min(82, Math.abs(neighborXSum / neighborWSum) * 0.55 + 18 + frac * 24))
+          : 18 + frac * 46;
+      relXMap.set(sid, s * barkOffset);
       sideMap.set(sid, s);
       boughTagMap.set(sid, bestTag || extractScopeTag(nodeById.get(sid)?.title ?? "").tag || proj.toUpperCase());
     });
@@ -1233,31 +1220,30 @@ export function buildMaceLayout(
       .sort((a, b) => a.y - b.y);
     for (let i = 0; i < byY.length; i++) {
       const a = byY[i];
-      for (let j = i + 1; j < byY.length && byY[j].y - a.y < 18; j++) {
+      for (let j = i + 1; j < byY.length && byY[j].y - a.y < 16; j++) {
         const b = byY[j];
         const xa = relXMap.get(a.id) ?? 0;
         const xb = relXMap.get(b.id) ?? 0;
         const sa = sideMap.get(a.id) ?? 1;
         const sb = sideMap.get(b.id) ?? 1;
         if (sa !== sb) continue;
-        if (Math.abs(xb - xa) < 22) {
-          // Push the deeper (or later) node gently further outward away from semantic center
+        if (Math.abs(xb - xa) < 19) {
           const target = b.depth >= a.depth ? b.id : a.id;
           const base = relXMap.get(target) ?? 0;
           const s = sideMap.get(target) ?? 1;
-          relXMap.set(target, base + s * 22);
+          relXMap.set(target, base + s * 19);
         }
       }
     }
 
-    // Measure canopy span around semantic center (relX = 0)
-    let minRelX = projectIsOneSided ? -44 : -92;
-    let maxRelX = 92;
+    // Measure canopy span around central vascular axis (relX = 0)
+    let minRelX = projectIsOneSided ? -38 : -84;
+    let maxRelX = 84;
     for (const id of projNodeIds) {
       const rx = relXMap.get(id);
       if (rx === undefined) continue;
-      if (rx - 26 < minRelX) minRelX = rx - 26;
-      if (rx + 26 > maxRelX) maxRelX = rx + 26;
+      if (rx - 24 < minRelX) minRelX = rx - 24;
+      if (rx + 24 > maxRelX) maxRelX = rx + 24;
     }
 
     const trunkX = xCursor - minRelX;
@@ -1266,13 +1252,13 @@ export function buildMaceLayout(
     for (const id of projNodeIds) {
       xMap.set(id, trunkX + (relXMap.get(id) ?? 0));
     }
-    const originX = (originTaskId ? xMap.get(originTaskId) : undefined) ?? trunkX;
+    const originX = epics.length <= 1 ? ((originTaskId ? xMap.get(originTaskId) : undefined) ?? trunkX) : trunkX;
 
     const region: CountryRegion = {
       project: proj,
       x0: countryStartX,
       x1: countryEndX,
-      cx: (countryStartX + countryEndX) * 0.5,
+      cx: trunkX,
       trunkX,
       originX,
       bundledEdgeCount: bundledEdgesByProj.get(proj) ?? 0,

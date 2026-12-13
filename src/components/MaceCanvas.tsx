@@ -197,8 +197,8 @@ function deterministicStrandOffset(id: string): number {
     h ^= id.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
-  const slot = ((h >>> 0) % 9) - 4; // -4..+4
-  return slot * 1.65;
+  const slot = ((h >>> 0) % 13) - 6; // -6..+6
+  return slot * 1.45; // ±8.7px living silk vascular bundle spread (never collapses to a 1px rod!)
 }
 
 /**
@@ -1070,16 +1070,113 @@ export default function MaceCanvas({
       const sx1 = toScreenX(c.x1, cam, w);
       if (sx1 < RULER_W - 140 || sx0 > w + 140) continue;
 
-      // v0.7b Honest Topology: ZERO decorative vertical trunk pipe, ZERO fake shoulders or bark stems!
-      // Every visible trunk & branch emerges strictly from real braided parent->child Bezier edges.
-      // Anchor the Project Origin Root Diamond directly at the real origin task's position!
-      const originNode = c.originTaskId ? layout.byId.get(c.originTaskId) : undefined;
+      const isMultiEpic = c.epicIds.length >= 2;
+      const originNode = !isMultiEpic && c.originTaskId ? layout.byId.get(c.originTaskId) : undefined;
       const originPos = originNode ? worldPosOf(originNode) : { x: c.originX, y: c.originY };
       const sOriginX = toScreenX(originPos.x, cam, w);
       const sOriginY = toScreenY(originPos.y, cam, h);
-      const scx = toScreenX(c.cx, cam, w);
+      const scx = toScreenX(c.trunkX, cam, w);
       const sLatestY = toScreenY(c.latestY, cam, h);
       const isFocusedProj = focusedProject === c.project;
+
+      // v0.8 HYBRID MULTI-EPIC VASCULAR HAZE & SOFT ROOT JOINS:
+      // - Strictly ONLY on multi-epic projects (>= 2 independent roots inside one project_id)!
+      // - ZERO haze or fake pipe on single-epic projects like THALAMUS-BETA!
+      // - No harsh metal-pipe double rims: a whisper-soft organic vascular shadow behind the
+      //   real braided long-span parent->child & intra-project task_edges veins!
+      const trunkSpan = Math.abs(sLatestY - sOriginY);
+      if (isMultiEpic && trunkSpan > 8 && c.trunkProfile.length >= 2) {
+        const hazeBase = tier === "countries" ? 0.068 : 0.052;
+        const hazeAlpha = hazeBase * (1 - focusDim) + (isFocusedProj ? 0.095 : 0.014) * focusDim;
+        const widthScale = tier === "countries" ? 1.15 : tier === "cities" ? 1.05 : 0.9;
+
+        const pts = c.trunkProfile.map((st) => ({
+          sy: toScreenY(st.y, cam, h),
+          hw: Math.max(3.5, st.halfWidth * widthScale),
+        }));
+
+        const maxHw = Math.max(...pts.map((p) => p.hw), 8);
+        const traceSide = (sign: -1 | 1, reverse: boolean, moveFirst: boolean) => {
+          const n = pts.length;
+          if (!reverse) {
+            const x0 = scx + sign * pts[0].hw;
+            const y0 = pts[0].sy;
+            if (moveFirst) ctx.moveTo(x0, y0);
+            else ctx.lineTo(x0, y0);
+            for (let i = 1; i < n - 1; i++) {
+              const xc = scx + sign * pts[i].hw;
+              const yc = pts[i].sy;
+              const xn = scx + sign * pts[i + 1].hw;
+              const yn = pts[i + 1].sy;
+              ctx.quadraticCurveTo(xc, yc, (xc + xn) * 0.5, (yc + yn) * 0.5);
+            }
+            ctx.lineTo(scx + sign * pts[n - 1].hw, pts[n - 1].sy);
+          } else {
+            const xLast = scx + sign * pts[n - 1].hw;
+            const yLast = pts[n - 1].sy;
+            if (moveFirst) ctx.moveTo(xLast, yLast);
+            else ctx.lineTo(xLast, yLast);
+            for (let i = n - 2; i >= 1; i--) {
+              const xc = scx + sign * pts[i].hw;
+              const yc = pts[i].sy;
+              const xp = scx + sign * pts[i - 1].hw;
+              const yp = pts[i - 1].sy;
+              ctx.quadraticCurveTo(xc, yc, (xc + xp) * 0.5, (yc + yp) * 0.5);
+            }
+            ctx.lineTo(scx + sign * pts[0].hw, pts[0].sy);
+          }
+        };
+
+        ctx.save();
+        const hazeGrad = ctx.createLinearGradient(scx - maxHw, 0, scx + maxHw, 0);
+        hazeGrad.addColorStop(0, "rgba(220, 224, 238, 0)");
+        hazeGrad.addColorStop(0.5, `rgba(224, 228, 242, ${hazeAlpha})`);
+        hazeGrad.addColorStop(1, "rgba(220, 224, 238, 0)");
+        ctx.beginPath();
+        traceSide(-1, false, true);
+        traceSide(1, true, false);
+        ctx.closePath();
+        ctx.fillStyle = hazeGrad;
+        ctx.fill();
+
+        // Whisper-delicate organic root joins so independent parent_id=NULL epics feel rooted in the vascular river
+        const baseShoulder = tier === "countries" ? 0.16 : 0.13;
+        for (const eid of c.epicIds) {
+          const en = layout.byId.get(eid);
+          if (!en || !visible.has(eid)) continue;
+          const ep = worldPosOf(en);
+          const ex = toScreenX(ep.x, cam, w);
+          const ey = toScreenY(ep.y, cam, h);
+          const inLin = lineage?.allHighlighted.has(eid) ?? false;
+          const isHov = hoverAlpha > 0.02 && hGlow.ids.has(eid);
+          const sAlpha = inLin
+            ? baseShoulder * (1 - focusDim) + 0.52 * focusDim
+            : isHov
+              ? baseShoulder + hoverAlpha * 0.34
+              : baseShoulder * (1 - focusDim) + 0.025 * focusDim;
+          const spineAnchorY =
+            dir === "up"
+              ? Math.min(sOriginY, ey + 34)
+              : Math.max(sOriginY, ey - 34);
+          const wJoin = Math.min(2.2, 0.9 + Math.sqrt(en.subtreeSize) * 0.18);
+          const wTip = Math.min(1.4, 0.55 + Math.sqrt(en.subtreeSize) * 0.11);
+          drawTaperedBezier(
+            ctx,
+            scx,
+            spineAnchorY,
+            scx,
+            ey + (spineAnchorY - ey) * 0.28,
+            scx + (ex - scx) * 0.55,
+            ey,
+            ex,
+            ey,
+            wJoin,
+            wTip,
+            `rgba(218, 222, 234, ${sAlpha})`,
+          );
+        }
+        ctx.restore();
+      }
 
       // Subtle Fiedler Semantic Pole header line ("<- INDEX · 261002 ->" or honest one-sided "THALAMUS ->")
       const poleSub =
@@ -1277,10 +1374,11 @@ export default function MaceCanvas({
 
     for (const b of layout.branches) drawCrownArch(b);
 
-    // 4. Unified Organic Braided Bezier Solver (shared identically by Pass 4 folded hubs & Pass 5
-    //    parent -> child so zooming across Countries -> Cities -> Streets has ZERO curve snapping!):
-    //    Every visible trunk is woven strictly from REAL parent->child edges braiding softly along
-    //    their own epic's real winding spine (NO straight vertical pipes!).
+    // 4. Unified Hybrid Vascular + Outward MACE Bezier Solver (shared identically by Pass 4
+    //    folded hubs & Pass 5 parent -> child -> ZERO curve snap across Countries / Cities / Streets!):
+    //    - Short & medium links: Screenshot-2 outward-swelling MACE Bezier arcs!
+    //    - Long-span links (> 4d): curve smoothly INTO the shared project vascular river (`trunkX + strandOffset`)
+    //      with silky multi-strand bundling (`β <= 0.68`) so real edges themselves weave the living trunk!
     const resolveVascularGeom = (
       fromNode: LayoutNode,
       toNode: LayoutNode,
@@ -1293,24 +1391,18 @@ export default function MaceCanvas({
       const isCross = fromNode.groupKey !== toNode.groupKey;
       const deltaDays = Math.abs(toNode.createdMs - fromNode.createdMs) / DAY_MS;
       const rawBeta = computeHoltenTrunkBeta(deltaDays, Math.abs(ty - fy), inLin, focusDim);
-      const beta = isCross ? Math.max(rawBeta, inLin ? 0.24 : 0.42) : rawBeta;
+      const regA = layout.countryByProject.get(fromNode.groupKey);
+      const regB = layout.countryByProject.get(toNode.groupKey);
+      const isSingleEpicSameProj = !isCross && (regA?.epicIds.length ?? 0) <= 1;
+      // Single-epic projects like THALAMUS-BETA stay pure open outward Bezier lotus!
+      const beta = isSingleEpicSameProj
+        ? 0
+        : isCross
+          ? Math.max(rawBeta, inLin ? 0.35 : 0.62)
+          : rawBeta;
 
-      let spineX0: number | null = null;
-      let spineX1: number | null = null;
-      if (isCross) {
-        const regA = layout.countryByProject.get(fromNode.groupKey);
-        const regB = layout.countryByProject.get(toNode.groupKey);
-        spineX0 = regA ? toScreenX(sampleProjectSpineX(regA.trunkProfile, fromNode.y, regA.cx), cam, w) : null;
-        spineX1 = regB ? toScreenX(sampleProjectSpineX(regB.trunkProfile, toNode.y, regB.cx), cam, w) : null;
-      } else {
-        // Pull long-span edges softly along THIS epic's own real winding lineage axis (root -> parent -> child)
-        const rootNode = layout.byId.get(fromNode.rootId) ?? fromNode;
-        const rp = worldPosOf(rootNode);
-        const rx = toScreenX(rp.x, cam, w);
-        spineX0 = rx * 0.58 + fx * 0.42;
-        spineX1 = rx * 0.42 + tx * 0.58;
-      }
-
+      const spineX0 = regA ? toScreenX(regA.trunkX, cam, w) : null;
+      const spineX1 = regB ? toScreenX(regB.trunkX, cam, w) : null;
       const strandOffset = isCross ? 0 : deterministicStrandOffset(toNode.id);
       const geom = buildVascularPath({
         x0: fx,
@@ -1633,7 +1725,55 @@ export default function MaceCanvas({
       }
     }
 
-    // Hover-revealed trunk-bundled task_edges (zero clutter at rest!)
+    // 6a. Quiet Resting Intra-Project Vascular `task_edges` (v0.8 Hybrid):
+    //     Real same-project dependencies & relations braid softly through `trunkX + strandOffset`
+    //     at whisper alpha so the central trunk is physically woven from REAL database edges!
+    //     Cross-project edges stay 100% hidden at rest (revealed only on hover / Focus Bloom).
+    if (showEdges) {
+      const restEdgeAlpha =
+        (tier === "streets" ? 0.042 : 0.088) * (1 - focusDim) + 0.012 * focusDim;
+      if (restEdgeAlpha > 0.01) {
+        ctx.save();
+        ctx.lineWidth = 0.72;
+        ctx.strokeStyle = `rgba(216, 220, 234, ${restEdgeAlpha})`;
+        for (const e of layout.edges) {
+          const a = layout.byId.get(e.source_id);
+          const b = layout.byId.get(e.target_id);
+          if (!a || !b || a.groupKey !== b.groupKey) continue;
+          if (!isNodeFilteredIn(a) || !isNodeFilteredIn(b)) continue;
+          const reg = layout.countryByProject.get(a.groupKey);
+          if (!reg || reg.epicIds.length < 2) continue;
+
+          const pa = worldPosOf(a);
+          const pb = worldPosOf(b);
+          const ax = toScreenX(pa.x, cam, w);
+          const ay = toScreenY(pa.y, cam, h);
+          const bx = toScreenX(pb.x, cam, w);
+          const by = toScreenY(pb.y, cam, h);
+          if (
+            Math.max(ax, bx) < RULER_W - 60 ||
+            Math.min(ax, bx) > w + 60 ||
+            Math.max(ay, by) < -60 ||
+            Math.min(ay, by) > h + 60
+          ) {
+            continue;
+          }
+          const tx = toScreenX(reg.trunkX, cam, w) + deterministicStrandOffset(e.source_id + e.target_id);
+          const vBeta = 0.84;
+          const c1x = ax + (tx - ax) * vBeta;
+          const c1y = ay + (by - ay) * 0.2;
+          const c2x = bx + (tx - bx) * vBeta;
+          const c2y = by - (by - ay) * 0.2;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // Hover-revealed trunk-bundled task_edges (full predicate texture & arrowheads on hover!)
     if (showEdges && hoverAlpha > 0.02) {
       for (const e of layout.edges) {
         const k = `${e.source_id}|${e.target_id}|${e.predicate}`;
