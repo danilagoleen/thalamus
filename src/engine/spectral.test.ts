@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { Edge, SemanticPair, TaskNode } from "../types";
 import { buildMaceLayout } from "./maceLayout";
 import {
+  buildVascularPath,
   computeFiedlerBisection,
   computeHoltenTrunkBeta,
   deriveHemispherePoleLabels,
+  sampleVascularPath,
 } from "./spectral";
 
 function addSym(m: Map<string, Map<string, number>>, a: string, b: string, w: number) {
@@ -165,16 +167,41 @@ describe("Danny Holten Time-Proportional Trunk-Hugging", () => {
     expect(computeHoltenTrunkBeta(12.0, 30, false)).toBe(0);
   });
 
-  it("ramps smoothly to strong trunk-hugging (0.88) for long-span links and softens in Focus Bloom", () => {
-    const mid = computeHoltenTrunkBeta(6.5, 160, false);
-    const full = computeHoltenTrunkBeta(14, 180, false);
-    const bloomed = computeHoltenTrunkBeta(14, 180, true, 1.0);
+  it("ramps smoothly to 1.0 full trunk-hugging for long-span links and softens in Focus Bloom", () => {
+    const mid = computeHoltenTrunkBeta(5.5, 160, false);
+    const full = computeHoltenTrunkBeta(12, 180, false);
+    const bloomed = computeHoltenTrunkBeta(12, 180, true, 1.0);
 
-    expect(mid).toBeGreaterThan(0.3);
-    expect(mid).toBeLessThan(0.6);
-    expect(full).toBeCloseTo(0.88, 2);
-    expect(bloomed).toBeLessThan(full * 0.5);
-    expect(bloomed).toBeGreaterThan(0.2);
+    expect(mid).toBeCloseTo(0.5, 2);
+    expect(full).toBeCloseTo(1.0, 2);
+    expect(bloomed).toBeCloseTo(0.45, 2);
+  });
+
+  it("routes 3-segment C1 vascular channel literally INSIDE the trunk (overcoming 75% Bezier limit)", () => {
+    const geom = buildVascularPath({
+      x0: 320,
+      y0: 500,
+      x1: 380,
+      y1: 200,
+      beta: 1.0,
+      trunkX0: 500,
+      trunkX1: 500,
+      barkBias0: -2,
+      barkBias1: -2,
+      crossProject: false,
+    });
+    expect(geom.kind).toBe("trunk-channel");
+    if (geom.kind === "trunk-channel") {
+      // Entry and exit anchors sit literally on the trunk wall (500 - 2 = 498)!
+      expect(geom.xIn).toBe(498);
+      expect(geom.xOut).toBe(498);
+      expect(geom.yIn).toBeLessThan(500);
+      expect(geom.yOut).toBeGreaterThan(200);
+      expect(geom.yIn).toBeGreaterThan(geom.yOut);
+    }
+    const pts = sampleVascularPath(geom, 6);
+    const midPt = pts[Math.floor(pts.length / 2)];
+    expect(midPt[0]).toBeCloseTo(498, 3);
   });
 });
 

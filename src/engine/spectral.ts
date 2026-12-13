@@ -555,13 +555,14 @@ export function deriveHemispherePoleLabels(
 }
 
 /**
- * Danny Holten (2006) time-proportional trunk-hugging bundling strength β ∈ [0, 0.88]
+ * Danny Holten (2006) time-proportional trunk-hugging bundling strength β ∈ [0, 1.0]
  * for a `parent → child` edge spanning `deltaDays` days and `screenDy` pixels.
  *
- * - Short-span children (`deltaDays <= 3` or `screenDy < 44px`): β = 0 (direct tight local twig).
- * - Long-span children (`deltaDays > 3` ramping up to 10d+): β smoothly climbs to 0.88 so the
- *   curve tucks back into the dominant Project Trunk near `parent.y`, rises cleanly inside the
- *   trunk, and emerges at `child.y` — zero diagonal lines slashing across intermediate branches!
+ * - Short-span children (`deltaDays <= 3` or `screenDy < 40px`): β = 0 (direct tight local twig).
+ * - Long-span children (`deltaDays > 3` ramping up to 8d+): β smoothly climbs to 1.0 so the
+ *   3-segment C¹ vascular path enters the Project Trunk wall near `parent.y`, rides literally
+ *   INSIDE the trunk (100% merged — zero hanging curtains beside the trunk), and peels out
+ *   organically at `child.y`.
  * - Inside an active Focus Bloom (`inActiveBloom`), β softens gracefully so fanned petals breathe.
  */
 export function computeHoltenTrunkBeta(
@@ -570,12 +571,197 @@ export function computeHoltenTrunkBeta(
   inActiveBloom: boolean,
   focusDim = 0,
 ): number {
-  if (deltaDays <= 3 || screenDy < 44) return 0;
-  const timeFactor = Math.min(1, Math.max(0, (deltaDays - 3) / 7));
-  const dyFactor = Math.min(1, Math.max(0, (screenDy - 44) / 68));
-  const rawBeta = 0.88 * timeFactor * dyFactor;
+  if (deltaDays <= 3 || screenDy < 40) return 0;
+  const timeFactor = Math.min(1, Math.max(0, (deltaDays - 3) / 5));
+  const dyFactor = Math.min(1, Math.max(0, (screenDy - 40) / 52));
+  const rawBeta = timeFactor * dyFactor;
   if (inActiveBloom && focusDim > 0.01) {
-    return rawBeta * (1 - 0.6 * Math.min(1, focusDim));
+    return rawBeta * (1 - 0.55 * Math.min(1, focusDim));
   }
   return rawBeta;
+}
+
+export type VascularPathGeometry =
+  | {
+      kind: "direct";
+      x0: number;
+      y0: number;
+      c1x: number;
+      c1y: number;
+      c2x: number;
+      c2y: number;
+      x1: number;
+      y1: number;
+    }
+  | {
+      kind: "trunk-channel";
+      // Segment 1: smooth C¹ entry from (x0, y0) into trunk wall (xIn, yIn)
+      x0: number;
+      y0: number;
+      e1x: number;
+      e1y: number;
+      e2x: number;
+      e2y: number;
+      xIn: number;
+      yIn: number;
+      // Segment 2: vertical vascular ride inside trunk (same-project) or trunk-to-trunk bridge (xIn, yIn) -> (xOut, yOut)
+      xOut: number;
+      yOut: number;
+      // Segment 3: smooth C¹ exit shoulder from trunk wall (xOut, yOut) to (x1, y1)
+      o1x: number;
+      o1y: number;
+      o2x: number;
+      o2y: number;
+      x1: number;
+      y1: number;
+      crossProject: boolean;
+    };
+
+/**
+ * Unified C¹ Holten 3-segment vascular branch solver shared identically by Pass 4 (folded hubs)
+ * and Pass 5 (parent -> child) so zooming across Countries / Cities / Streets NEVER snaps curves!
+ *
+ * When β → 1.0, xIn = trunkChannelX and xOut = trunkChannelX so the middle segment runs
+ * 100% literally INSIDE the sculpted Project Trunk (overcoming the 75% Bernstein midpoint limit
+ * of a single cubic Bezier).
+ */
+export function buildVascularPath(params: {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  beta: number;
+  trunkX0: number | null;
+  trunkX1: number | null;
+  barkBias0: number;
+  barkBias1: number;
+  crossProject: boolean;
+}): VascularPathGeometry {
+  const { x0, y0, x1, y1, beta, trunkX0, trunkX1, barkBias0, barkBias1, crossProject } = params;
+  const dy = y1 - y0;
+  const absDy = Math.abs(dy);
+
+  if (beta <= 0.08 || trunkX0 === null || trunkX1 === null || absDy < 42) {
+    return {
+      kind: "direct",
+      x0,
+      y0,
+      c1x: x0 + (x1 - x0) * 0.14,
+      c1y: y0 + dy * 0.34,
+      c2x: x1,
+      c2y: y1 - dy * 0.56,
+      x1,
+      y1,
+    };
+  }
+
+  const signY = dy >= 0 ? 1 : -1;
+  const targetX0 = trunkX0 + barkBias0;
+  const targetX1 = trunkX1 + barkBias1;
+  const xIn = x0 + (targetX0 - x0) * beta;
+  const xOut = x1 + (targetX1 - x1) * beta;
+
+  // Compact organic entry/exit shoulders (clamped so there is ALWAYS a clean trunk-riding middle segment)
+  let inShoulder = Math.min(absDy * 0.3, Math.max(16, Math.min(46, Math.abs(xIn - x0) * 0.38)));
+  let outShoulder = Math.min(absDy * 0.3, Math.max(16, Math.min(46, Math.abs(x1 - xOut) * 0.38)));
+  const maxCombined = absDy * 0.72;
+  if (inShoulder + outShoulder > maxCombined) {
+    const scale = maxCombined / (inShoulder + outShoulder);
+    inShoulder *= scale;
+    outShoulder *= scale;
+  }
+
+  const yIn = y0 + signY * inShoulder;
+  const yOut = y1 - signY * outShoulder;
+
+  return {
+    kind: "trunk-channel",
+    x0,
+    y0,
+    // Entry cubic arrives strictly vertically tangent at (xIn, yIn)
+    e1x: x0 + (xIn - x0) * 0.48,
+    e1y: y0 + signY * inShoulder * 0.12,
+    e2x: xIn,
+    e2y: y0 + signY * inShoulder * 0.45,
+    xIn,
+    yIn,
+    xOut,
+    yOut,
+    // Exit cubic departs strictly vertically tangent from (xOut, yOut)
+    o1x: xOut,
+    o1y: y1 - signY * outShoulder * 0.45,
+    o2x: xOut + (x1 - xOut) * 0.52,
+    o2y: y1 - signY * outShoulder * 0.12,
+    x1,
+    y1,
+    crossProject,
+  };
+}
+
+/**
+ * Sample a VascularPathGeometry into screen polyline points for both hit-testing & smooth tapered ribbon rendering.
+ */
+export function sampleVascularPath(geom: VascularPathGeometry, segSteps = 6): [number, number][] {
+  const pushCubic = (
+    out: [number, number][],
+    ax: number,
+    ay: number,
+    c1x: number,
+    c1y: number,
+    c2x: number,
+    c2y: number,
+    bx: number,
+    by: number,
+    steps: number,
+    skipFirst: boolean,
+  ) => {
+    const start = skipFirst ? 1 : 0;
+    for (let i = start; i <= steps; i++) {
+      const t = i / steps;
+      const mt = 1 - t;
+      const x =
+        mt * mt * mt * ax + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * bx;
+      const y =
+        mt * mt * mt * ay + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * by;
+      out.push([x, y]);
+    }
+  };
+
+  const pts: [number, number][] = [];
+  if (geom.kind === "direct") {
+    pushCubic(pts, geom.x0, geom.y0, geom.c1x, geom.c1y, geom.c2x, geom.c2y, geom.x1, geom.y1, Math.max(6, segSteps), false);
+    return pts;
+  }
+
+  // Segment 1: parent -> trunk wall
+  pushCubic(pts, geom.x0, geom.y0, geom.e1x, geom.e1y, geom.e2x, geom.e2y, geom.xIn, geom.yIn, segSteps, false);
+
+  // Segment 2: inside trunk (straight vascular line) or cross-project S-bridge
+  if (!geom.crossProject || Math.abs(geom.xOut - geom.xIn) < 1) {
+    // 2 intermediate points along the trunk ride so tapering stays buttery smooth
+    const midSteps = 3;
+    for (let i = 1; i <= midSteps; i++) {
+      const t = i / midSteps;
+      pts.push([geom.xIn + (geom.xOut - geom.xIn) * t, geom.yIn + (geom.yOut - geom.yIn) * t]);
+    }
+  } else {
+    const midY = (geom.yIn + geom.yOut) * 0.5;
+    pushCubic(
+      pts,
+      geom.xIn,
+      geom.yIn,
+      geom.xIn,
+      midY,
+      geom.xOut,
+      midY,
+      geom.xOut,
+      geom.yOut,
+      segSteps,
+      true,
+    );
+  }
+
+  // Segment 3: trunk wall -> child
+  pushCubic(pts, geom.xOut, geom.yOut, geom.o1x, geom.o1y, geom.o2x, geom.o2y, geom.x1, geom.y1, segSteps, true);
+  return pts;
 }

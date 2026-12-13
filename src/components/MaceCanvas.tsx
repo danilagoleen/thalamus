@@ -16,7 +16,12 @@ import {
   type SelectedEdge,
   type ZoomTier,
 } from "../engine/maceLayout";
-import { computeHoltenTrunkBeta } from "../engine/spectral";
+import {
+  buildVascularPath,
+  computeHoltenTrunkBeta,
+  sampleVascularPath,
+  type VascularPathGeometry,
+} from "../engine/spectral";
 import {
   buildRulerTicks,
   DAY_MS,
@@ -149,6 +154,68 @@ function drawTaperedBezier(
   ctx.moveTo(leftPts[0][0], leftPts[0][1]);
   for (let i = 1; i <= steps; i++) ctx.lineTo(leftPts[i][0], leftPts[i][1]);
   for (let i = steps; i >= 0; i--) ctx.lineTo(rightPts[i][0], rightPts[i][1]);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/**
+ * Stroke a VascularPathGeometry smoothly using native canvas cubic Bezier + straight trunk segments
+ * (zero kinks, exact C¹ tangent join into the Project Trunk wall!).
+ */
+function strokeVascularPath(ctx: CanvasRenderingContext2D, geom: VascularPathGeometry) {
+  ctx.beginPath();
+  ctx.moveTo(geom.x0, geom.y0);
+  if (geom.kind === "direct") {
+    ctx.bezierCurveTo(geom.c1x, geom.c1y, geom.c2x, geom.c2y, geom.x1, geom.y1);
+  } else {
+    ctx.bezierCurveTo(geom.e1x, geom.e1y, geom.e2x, geom.e2y, geom.xIn, geom.yIn);
+    if (!geom.crossProject || Math.abs(geom.xOut - geom.xIn) < 1) {
+      ctx.lineTo(geom.xOut, geom.yOut);
+    } else {
+      const midY = (geom.yIn + geom.yOut) * 0.5;
+      ctx.bezierCurveTo(geom.xIn, midY, geom.xOut, midY, geom.xOut, geom.yOut);
+    }
+    ctx.bezierCurveTo(geom.o1x, geom.o1y, geom.o2x, geom.o2y, geom.x1, geom.y1);
+  }
+  ctx.stroke();
+}
+
+/**
+ * Draw a tapered botanical ribbon along an arbitrary sampled polyline (used for 3-segment Holten
+ * vascular paths in Pass 5 so long-span links taper seamlessly from parent -> trunk -> child!).
+ */
+function drawTaperedPolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: [number, number][],
+  wStart: number,
+  wEnd: number,
+  fillStyle: string,
+) {
+  const n = pts.length;
+  if (n < 2) return;
+  const leftPts: [number, number][] = [];
+  const rightPts: [number, number][] = [];
+
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1);
+    const pPrev = pts[Math.max(0, i - 1)];
+    const pNext = pts[Math.min(n - 1, i + 1)];
+    const dx = pNext[0] - pPrev[0];
+    const dy = pNext[1] - pPrev[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const taper = Math.pow(1 - t, 0.85);
+    const halfW = (wEnd + (wStart - wEnd) * taper) * 0.5;
+    leftPts.push([pts[i][0] + nx * halfW, pts[i][1] + ny * halfW]);
+    rightPts.push([pts[i][0] - nx * halfW, pts[i][1] - ny * halfW]);
+  }
+
+  ctx.fillStyle = fillStyle;
+  ctx.beginPath();
+  ctx.moveTo(leftPts[0][0], leftPts[0][1]);
+  for (let i = 1; i < n; i++) ctx.lineTo(leftPts[i][0], leftPts[i][1]);
+  for (let i = n - 1; i >= 0; i--) ctx.lineTo(rightPts[i][0], rightPts[i][1]);
   ctx.closePath();
   ctx.fill();
 }
@@ -1269,7 +1336,9 @@ export default function MaceCanvas({
       if (!isActiveBranch && b.subtreeSize < 6) return;
       if (tier === "streets" && !isActiveBranch) return;
 
-      // Compute live animated bounds if this branch is currently blooming
+      // Compute live animated bounds strictly within this branch's own project territory
+      // (prevents 1-2 cross-project children from stretching a crown arch 1000px across neighboring projects!)
+      const projReg = layout.countryByProject.get(b.groupKey);
       let bMinX = Infinity;
       let bMaxX = -Infinity;
       let bMinY = Infinity;
@@ -1277,6 +1346,7 @@ export default function MaceCanvas({
       for (const mid of b.memberIds) {
         const m = layout.byId.get(mid);
         if (!m) continue;
+        if (!isActiveBranch && m.groupKey !== b.groupKey) continue;
         const p = worldPosOf(m);
         if (p.x < bMinX) bMinX = p.x;
         if (p.x > bMaxX) bMaxX = p.x;
@@ -1284,6 +1354,10 @@ export default function MaceCanvas({
         if (p.y > bMaxY) bMaxY = p.y;
       }
       if (!Number.isFinite(bMinX)) return;
+      if (!isActiveBranch && projReg) {
+        bMinX = Math.max(bMinX, projReg.x0 - 14);
+        bMaxX = Math.min(bMaxX, projReg.x1 + 14);
+      }
 
       const padX = Math.max(12, Math.min(24, 14 * Math.sqrt(cam.zoom) + 5));
       const sx0 = toScreenX(bMinX, cam, w) - padX;
@@ -1366,7 +1440,41 @@ export default function MaceCanvas({
 
     for (const b of layout.branches) drawCrownArch(b);
 
-    // 4. MACE Geometric Filament Fans for folded hubs (graceful botanical spray)
+    // 4. Unified Vascular Folded-Hub Filaments (EXACT same 3-segment Holten vascular solver as Pass 5 ->
+    //    ZERO curve snapping when zooming smoothly across Countries -> Cities -> Streets!)
+    const resolveVascularGeom = (
+      fromNode: LayoutNode,
+      toNode: LayoutNode,
+      fx: number,
+      fy: number,
+      tx: number,
+      ty: number,
+      inLin: boolean,
+    ): { geom: VascularPathGeometry; isTrunkChannel: boolean } => {
+      const isCross = fromNode.groupKey !== toNode.groupKey;
+      const deltaDays = Math.abs(toNode.createdMs - fromNode.createdMs) / DAY_MS;
+      const rawBeta = computeHoltenTrunkBeta(deltaDays, Math.abs(ty - fy), inLin, focusDim);
+      const beta = isCross ? Math.max(rawBeta, inLin ? 0.45 : 0.88) : rawBeta;
+      const regA = layout.countryByProject.get(fromNode.groupKey);
+      const regB = layout.countryByProject.get(toNode.groupKey);
+      const trunkX0 = regA ? toScreenX(regA.trunkX, cam, w) : null;
+      const trunkX1 = regB ? toScreenX(regB.trunkX, cam, w) : null;
+      const sideBias = (toNode.side || fromNode.side || 0) * 2.2;
+      const geom = buildVascularPath({
+        x0: fx,
+        y0: fy,
+        x1: tx,
+        y1: ty,
+        beta,
+        trunkX0,
+        trunkX1,
+        barkBias0: isCross ? 0 : sideBias,
+        barkBias1: isCross ? 0 : sideBias,
+        crossProject: isCross,
+      });
+      return { geom, isTrunkChannel: geom.kind === "trunk-channel" };
+    };
+
     for (const hubId of foldedHubs) {
       const hub = layout.byId.get(hubId);
       if (!hub) continue;
@@ -1377,7 +1485,7 @@ export default function MaceCanvas({
 
       const hubHighlighted = lineage?.allHighlighted.has(hubId) ?? false;
       const hubHovered = hoverAlpha > 0.02 && hGlow.ids.has(hubId);
-      const baseFan = 0.21;
+      const baseFan = 0.20;
       const fanAlpha =
         hasSearch && !searchMatches?.has(hubId)
           ? 0.04
@@ -1388,11 +1496,13 @@ export default function MaceCanvas({
               : baseFan * (1 - focusDim) + 0.04 * focusDim;
 
       const desc: LayoutNode[] = [];
+      const inSubtree = new Set<string>([hubId]);
       const q = [...hub.childrenIds];
       while (q.length && desc.length < 44) {
         const cid = q.shift()!;
         const cn = layout.byId.get(cid);
         if (!cn) continue;
+        inSubtree.add(cid);
         desc.push(cn);
         for (const gc of cn.childrenIds) q.push(gc);
       }
@@ -1402,26 +1512,31 @@ export default function MaceCanvas({
       for (const d of desc) {
         // Keep cross-project descendant rays quiet until hovered or focused (prevents horizontal streaks across forest!)
         if (d.groupKey !== hub.groupKey && !hubHighlighted && !hubHovered) continue;
+        // Skip edges already rendered in Pass 5 (when both parent and child are visible)
+        const realParent = d.parentId && inSubtree.has(d.parentId) ? layout.byId.get(d.parentId) ?? hub : hub;
+        if (visible.has(d.id) && visible.has(realParent.id)) continue;
+
+        const fp = worldPosOf(realParent);
+        const fx = toScreenX(fp.x, cam, w);
+        const fy = toScreenY(fp.y, cam, h);
         const dp = worldPosOf(d);
         const dx = toScreenX(dp.x, cam, w);
         const dy = toScreenY(dp.y, cam, h);
-        const vSpan = dy - hy;
-        ctx.beginPath();
-        ctx.moveTo(hx, hy);
-        ctx.bezierCurveTo(hx + (dx - hx) * 0.16, hy + vSpan * 0.36, dx, dy - vSpan * 0.56, dx, dy);
-        ctx.stroke();
 
-        ctx.fillStyle = `rgba(222, 224, 232, ${fanAlpha * 1.5})`;
+        const { geom } = resolveVascularGeom(realParent, d, fx, fy, dx, dy, hubHighlighted);
+        strokeVascularPath(ctx, geom);
+
+        ctx.fillStyle = `rgba(222, 224, 232, ${fanAlpha * 1.45})`;
         ctx.beginPath();
         ctx.arc(dx, dy, 1.25, 0, Math.PI * 2);
         ctx.fill();
       }
     }
 
-    // 5. Leonardo Tapered Botanical Trunks + Danny Holten (2006) Time-Proportional Trunk-Hugging:
-    //    - Short-span children (<= 3d): branch directly from parent -> child as crisp local twigs.
-    //    - Long-span children (> 3d): hug back smoothly into the Project Trunk near parent.y, rise
-    //      inside the vascular trunk, and emerge at child.y — zero diagonal slashes across intermediate branches!
+    // 5. Leonardo Tapered Botanical Trunks + Unified 3-Segment Danny Holten (2006) Vascular Routing:
+    //    - Short-span children (<= 3d): direct local twigs curving smoothly parent -> child.
+    //    - Long-span children (> 3d): enter the Project Trunk wall near parent.y, ride 100% INSIDE the
+    //      sculpted trunk (zero hanging curtains!), and emerge organically at child.y.
     let trunkHuggingDrawn = 0;
     for (const ln of layout.nodes) {
       if (!ln.parentId || !visible.has(ln.id) || !visible.has(ln.parentId)) continue;
@@ -1451,9 +1566,6 @@ export default function MaceCanvas({
         hoverAlpha > 0.02 && hGlow.edgeKeys.has(`p:${parent.id}|${ln.id}`);
 
       const isCrossProject = parent.groupKey !== ln.groupKey;
-      // Filigree-first hierarchy: at rest, parent->child curves stay whisper-delicate so the organic MACE tree
-      // skeleton breathes without blazing white vertical poles; cross-project bridges stay ultra-quiet at rest
-      // so they never slash horizontally across unrelated projects until hovered or clicked!
       const restAlpha = isCrossProject ? 0.038 : tier === "countries" ? 0.16 : 0.21;
       const alpha = isSelectedBranch
         ? 0.92
@@ -1475,38 +1587,8 @@ export default function MaceCanvas({
       const wStart = (wStartRest + (wStartBloom - wStartRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
       const wEnd = (wEndRest + (wEndBloom - wEndRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
 
-      const dy = cy - py;
-      const deltaDays = Math.abs(ln.createdMs - parent.createdMs) / DAY_MS;
-      const rawBeta = computeHoltenTrunkBeta(deltaDays, Math.abs(dy), inLin, focusDim);
-      const beta = isCrossProject ? Math.max(rawBeta, inLin ? 0.42 : 0.76) : rawBeta;
-
-      let c1x = px + (cx - px) * 0.14;
-      let c1y = py + dy * 0.34;
-      let c2x = cx;
-      let c2y = cy - dy * 0.56;
-
-      if (beta > 0.04) {
-        const regP = layout.countryByProject.get(parent.groupKey);
-        const regC = layout.countryByProject.get(ln.groupKey);
-        if (parent.groupKey === ln.groupKey && regC) {
-          const tx = toScreenX(regC.trunkX, cam, w);
-          const barkBias = (ln.side || parent.side || 0) * 2.5;
-          const trunkTargetX = tx + barkBias;
-          c1x = px + (trunkTargetX - px) * beta;
-          c2x = cx + (trunkTargetX - cx) * beta;
-          c1y = py + dy * (0.34 - 0.16 * beta);
-          c2y = cy - dy * (0.56 - 0.38 * beta);
-          trunkHuggingDrawn++;
-        } else if (regP && regC) {
-          const txP = toScreenX(regP.trunkX, cam, w);
-          const txC = toScreenX(regC.trunkX, cam, w);
-          c1x = px + (txP - px) * beta;
-          c2x = cx + (txC - cx) * beta;
-          c1y = py + dy * (0.34 - 0.14 * beta);
-          c2y = cy - dy * (0.56 - 0.34 * beta);
-          trunkHuggingDrawn++;
-        }
-      }
+      const { geom, isTrunkChannel } = resolveVascularGeom(parent, ln, px, py, cx, cy, inLin);
+      if (isTrunkChannel) trunkHuggingDrawn++;
 
       const fillCol = isSelectedBranch
         ? "#f4f5fa"
@@ -1516,26 +1598,31 @@ export default function MaceCanvas({
             ? `rgba(238, 240, 246, ${alpha})`
             : `rgba(198, 202, 212, ${alpha})`;
 
-      drawTaperedBezier(
-        ctx,
-        px,
-        py,
-        c1x,
-        c1y,
-        c2x,
-        c2y,
-        cx,
-        cy,
-        wStart,
-        wEnd,
-        fillCol,
-        beta > 0.15 ? 15 : 11,
-      );
-
-      edgeHits.push({
-        sel: selObj,
-        pts: sampleCubic(px, py, c1x, c1y, c2x, c2y, cx, cy, beta > 0.15 ? 8 : 6),
-      });
+      if (geom.kind === "direct") {
+        drawTaperedBezier(
+          ctx,
+          geom.x0,
+          geom.y0,
+          geom.c1x,
+          geom.c1y,
+          geom.c2x,
+          geom.c2y,
+          geom.x1,
+          geom.y1,
+          wStart,
+          wEnd,
+          fillCol,
+          11,
+        );
+        edgeHits.push({
+          sel: selObj,
+          pts: sampleCubic(geom.x0, geom.y0, geom.c1x, geom.c1y, geom.c2x, geom.c2y, geom.x1, geom.y1, 6),
+        });
+      } else {
+        const pts = sampleVascularPath(geom, 6);
+        drawTaperedPolyline(ctx, pts, wStart, wEnd, fillCol);
+        edgeHits.push({ sel: selObj, pts });
+      }
     }
     trunkHuggingRef.current = trunkHuggingDrawn;
 
