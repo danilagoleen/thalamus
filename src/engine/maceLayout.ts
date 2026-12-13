@@ -626,6 +626,7 @@ export function buildMaceLayout(
   opts: {
     direction: TimeDirection;
     foldGaps: boolean;
+    unfoldedGapKeys?: Set<string>;
     basePxPerDay?: number;
     focusFoldTimestampsMs?: number[];
     groupBy?: GroupMode;
@@ -704,6 +705,7 @@ export function buildMaceLayout(
 
   const timeScale = buildTimeScale(validTs, {
     foldGaps: opts.foldGaps,
+    unfoldedGapKeys: opts.unfoldedGapKeys,
     direction: opts.direction,
     basePxPerDay: opts.basePxPerDay ?? 36,
     focusTimestampsMs: opts.focusFoldTimestampsMs,

@@ -31,6 +31,7 @@ import {
 } from "../engine/time";
 import { colorOf, glyphOf, priorityMeta, shapeOf, type StatusShape } from "../status";
 import type { Edge } from "../types";
+import { IconChevronLeft, IconChevronRight } from "./Icons";
 
 export type Camera = {
   x: number; // world X at viewport center
@@ -59,6 +60,11 @@ type Props = {
   onOpenWindow: (id: string) => void;
   onSelectBranch?: (rootId: string) => void;
   onCameraChange?: (tier: ZoomTier, zoom: number, effectivePxPerDay: number) => void;
+  onToggleGap?: (gapKey: string) => void;
+  onFoldAllGaps?: () => void;
+  hasExpandedGaps?: boolean;
+  onToggleProject?: (project: string) => void;
+  onClearProjects?: () => void;
   playheadMs?: number | null;
   playheadProject?: string | null;
   playheadWindowHours?: number;
@@ -94,6 +100,17 @@ type SpineHit = {
   y1: number;
   x0: number;
   x1: number;
+};
+
+type GapHit = {
+  key: string;
+  gapMs: number;
+  expanded: boolean;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  yMid: number;
 };
 
 const RULER_W = 64;
@@ -400,6 +417,11 @@ export default function MaceCanvas({
   onOpenWindow,
   onSelectBranch,
   onCameraChange,
+  onToggleGap,
+  onFoldAllGaps,
+  hasExpandedGaps = false,
+  onToggleProject,
+  onClearProjects,
   playheadMs = null,
   playheadProject = null,
   playheadWindowHours = 24,
@@ -578,6 +600,13 @@ export default function MaceCanvas({
   const hysteresisRef = useRef(createLabelHysteresisState());
   const labelStatsRef = useRef({ cap: 8, drawn: 0 });
   const trunkHuggingRef = useRef<number>(0);
+  const gapHitsRef = useRef<GapHit[]>([]);
+  const hoverGapKeyRef = useRef<string | null>(null);
+  const rulerFoldAllHitRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const hoverRulerFoldRef = useRef<boolean>(false);
+  const railBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const railEdgeMapRef = useRef<Map<string, "left" | "in" | "right">>(new Map());
+  const hoverRailProjectRef = useRef<string | null>(null);
 
   // Reset displaced positions if layout topology itself changes (e.g. groupBy/direction switch)
   useEffect(() => {
@@ -789,6 +818,182 @@ export default function MaceCanvas({
       return { tier, visible, foldedHubs };
     },
     [layout, isNodeFilteredIn, isolatedSet, focusBloom, lineage, searchMatches, unfoldedIds, foldedIds],
+  );
+
+  // Helper to smoothly frame or glide to a project territory from the Horizon Rail (2× click or off-screen arrow click)
+  const frameCountry = useCallback(
+    (project: string, preserveZoom = false) => {
+      const reg = layout.countryByProject.get(project);
+      if (!reg) return;
+      if (preserveZoom) {
+        const cur = camRef.current;
+        targetCamRef.current = {
+          ...cur,
+          x: reg.trunkX,
+          y: (reg.yMin + reg.yMax) * 0.5,
+        };
+      } else {
+        frameBounds(
+          { minX: reg.x0, maxX: reg.x1, minY: reg.yMin, maxY: reg.yMax },
+          0.34,
+          0.92,
+        );
+      }
+    },
+    [layout, frameBounds],
+  );
+
+  // Sync the single-line Territory Horizon Rail at 60/120fps via refs (zero React re-renders during pan/zoom!)
+  const syncHorizonRail = useCallback(
+    (cam: Camera, w: number) => {
+      const railW = Math.max(200, w - RULER_W - 64);
+      const leftReserve = visibleProjects !== null ? 52 : 0;
+      const countries = layout.countries;
+
+      type RailEntry = {
+        project: string;
+        count: number;
+        scx: number;
+        btnW: number;
+        el: HTMLButtonElement;
+      };
+
+      const offLeft: RailEntry[] = [];
+      const offRight: RailEntry[] = [];
+      const inView: RailEntry[] = [];
+
+      for (const c of countries) {
+        const el = railBtnRefs.current.get(c.project);
+        if (!el) continue;
+        const sx0 = toScreenX(c.x0, cam, w) - RULER_W;
+        const sx1 = toScreenX(c.x1, cam, w) - RULER_W;
+        const scx = toScreenX(c.trunkX, cam, w) - RULER_W;
+        const edge: "left" | "in" | "right" = sx1 < 14 ? "left" : sx0 > railW - 14 ? "right" : "in";
+        // Apply edge attribute BEFORE measuring offsetWidth so ‹ / › chevron width is included!
+        if (el.dataset.edge !== edge) el.dataset.edge = edge;
+        const btnW = Math.max(48, el.offsetWidth || 84);
+        const entry: RailEntry = { project: c.project, count: c.count, scx, btnW, el };
+        if (edge === "left") offLeft.push(entry);
+        else if (edge === "right") offRight.push(entry);
+        else inView.push(entry);
+      }
+
+      // Pack up to 2 highest-signal off-screen left markers cleanly at left edge with directional ‹ arrows
+      let leftEdgeEnd = leftReserve;
+      const maxEdge = w < 1340 ? 2 : 3;
+      const shownLeftSet = new Set(
+        [...offLeft]
+          .sort((a, b) => b.count - a.count)
+          .slice(0, maxEdge)
+          .map((e) => e.project),
+      );
+      const shownLeft = offLeft.filter((e) => shownLeftSet.has(e.project));
+      for (const e of offLeft) {
+        railEdgeMapRef.current.set(e.project, "left");
+        if (!shownLeftSet.has(e.project)) {
+          e.el.style.opacity = "0";
+          e.el.style.pointerEvents = "none";
+        }
+      }
+      for (const e of shownLeft) {
+        e.el.style.transform = `translate3d(${Math.round(leftEdgeEnd)}px, 0, 0)`;
+        e.el.style.opacity = "";
+        e.el.style.pointerEvents = "auto";
+        leftEdgeEnd += e.btnW + 6;
+      }
+
+      // Pack up to 2-3 highest-signal off-screen right markers cleanly at right edge with directional › arrows
+      let rightEdgeStart = railW;
+      const shownRightSet = new Set(
+        [...offRight]
+          .sort((a, b) => b.count - a.count)
+          .slice(0, maxEdge)
+          .map((e) => e.project),
+      );
+      const shownRight = offRight.filter((e) => shownRightSet.has(e.project));
+      for (const e of offRight) {
+        railEdgeMapRef.current.set(e.project, "right");
+        if (!shownRightSet.has(e.project)) {
+          e.el.style.opacity = "0";
+          e.el.style.pointerEvents = "none";
+        }
+      }
+      for (let i = shownRight.length - 1; i >= 0; i--) {
+        const e = shownRight[i];
+        rightEdgeStart -= e.btnW;
+        e.el.style.transform = `translate3d(${Math.round(rightEdgeStart)}px, 0, 0)`;
+        e.el.style.opacity = "";
+        e.el.style.pointerEvents = "auto";
+        rightEdgeStart -= 6;
+      }
+
+      // Position in-view territories on one crisp straight line centered on each column's trunkX.
+      // If the inner zone is tighter than all in-view pills combined, drop smallest-count 1-2 task territories first
+      // so major projects NEVER collide or clip!
+      const zoneL = leftEdgeEnd + (leftEdgeEnd > 0 ? 8 : 4);
+      const zoneR = rightEdgeStart - (rightEdgeStart < railW ? 8 : 4);
+      const gap = 6;
+      const availW = Math.max(0, zoneR - zoneL);
+
+      const keptInView = [...inView];
+      const totalWidthOf = (arr: RailEntry[]) =>
+        arr.reduce((sum, e) => sum + e.btnW, 0) + Math.max(0, arr.length - 1) * gap;
+
+      const droppedInView = new Set<string>();
+      while (keptInView.length > 1 && totalWidthOf(keptInView) > availW) {
+        // Drop lowest-count territory (preserving active filter targets!)
+        let dropIdx = -1;
+        let minScore = Infinity;
+        for (let i = 0; i < keptInView.length; i++) {
+          const item = keptInView[i];
+          const isPinnedActive = visibleProjects?.has(item.project) ? 10_000 : 0;
+          const score = item.count + isPinnedActive;
+          if (score < minScore) {
+            minScore = score;
+            dropIdx = i;
+          }
+        }
+        if (dropIdx < 0) break;
+        droppedInView.add(keptInView[dropIdx].project);
+        keptInView.splice(dropIdx, 1);
+      }
+
+      for (const e of inView) {
+        railEdgeMapRef.current.set(e.project, "in");
+        if (droppedInView.has(e.project)) {
+          e.el.style.opacity = "0";
+          e.el.style.pointerEvents = "none";
+        }
+      }
+
+      if (keptInView.length > 0) {
+        const xs = keptInView.map((e) => Math.max(zoneL, Math.min(zoneR - e.btnW, e.scx - e.btnW * 0.5)));
+        for (let i = 1; i < keptInView.length; i++) {
+          const minX = xs[i - 1] + keptInView[i - 1].btnW + gap;
+          if (xs[i] < minX) xs[i] = minX;
+        }
+        const last = keptInView.length - 1;
+        if (xs[last] + keptInView[last].btnW > zoneR) {
+          xs[last] = zoneR - keptInView[last].btnW;
+          for (let i = last - 1; i >= 0; i--) {
+            const maxX = xs[i + 1] - keptInView[i].btnW - gap;
+            if (xs[i] > maxX) xs[i] = maxX;
+          }
+        }
+        for (let i = 0; i < keptInView.length; i++) {
+          const e = keptInView[i];
+          if (xs[i] < zoneL - 1 || xs[i] + e.btnW > zoneR + 1) {
+            e.el.style.opacity = "0";
+            e.el.style.pointerEvents = "none";
+          } else {
+            e.el.style.transform = `translate3d(${Math.round(xs[i])}px, 0, 0)`;
+            e.el.style.opacity = "";
+            e.el.style.pointerEvents = "auto";
+          }
+        }
+      }
+    },
+    [layout, visibleProjects],
   );
 
   // Hit tables rebuilt every frame
@@ -1038,51 +1243,183 @@ export default function MaceCanvas({
       }
     }
 
-    // Gap-fold seams (anti-stacked)
+    // Interactive Gap-Fold Seams (v0.10 Direct Manipulation):
+    // - Folded gaps render as subtle zigzag seams + clickable `[~ 3d]` pills near the left Y-ruler.
+    //   Clicking a folded seam unfolds THAT individual gap!
+    // - Individually expanded gaps render a quiet vertical bracket along RULER_W + 6 + `[↕ 3d]` refold pill.
+    //   Clicking folds that gap back in; hotkey G / Y-ruler footer folds all gaps back.
+    const gapHits: GapHit[] = [];
+    const hoveredGapKey = hoverGapKeyRef.current;
     let lastFoldScreenY = -1e9;
-    const sortedFolds = layout.timeScale.folds
-      .map((f) => ({
-        fold: f,
-        yA: toScreenY(f.yStart, cam, h),
-        yB: toScreenY(f.yEnd, cam, h),
+    const sortedGaps = layout.timeScale.gaps
+      .map((g) => ({
+        gap: g,
+        yA: toScreenY(g.yStart, cam, h),
+        yB: toScreenY(g.yEnd, cam, h),
       }))
       .sort((a, b) => (a.yA + a.yB) / 2 - (b.yA + b.yB) / 2);
 
-    for (const { fold, yA, yB } of sortedFolds) {
+    for (const { gap, yA, yB } of sortedGaps) {
+      const yTop = Math.min(yA, yB);
+      const yBot = Math.max(yA, yB);
       const yMid = (yA + yB) / 2;
-      if (yMid < 52 || yMid > h - 46) continue;
-      if (yMid - lastFoldScreenY < 26) continue;
-      lastFoldScreenY = yMid;
+      const isHovGap = hoveredGapKey === gap.key;
+      const shortDur = formatGapLabel(gap.gapMs).replace(/^gap\s+/, "");
 
-      const amp = Math.min(4, Math.max(1.8, Math.abs(yB - yA) * 0.18));
-      ctx.strokeStyle = layout.timeScale.focusMode
-        ? "rgba(224, 226, 232, 0.28)"
-        : "rgba(196, 198, 206, 0.13)";
-      ctx.lineWidth = layout.timeScale.focusMode ? 0.95 : 0.75;
-      ctx.beginPath();
-      for (let x = RULER_W; x <= w; x += 12) {
-        const yOff = ((x / 12) | 0) % 2 === 0 ? -amp : amp;
-        if (x === RULER_W) ctx.moveTo(x, yMid + yOff);
-        else ctx.lineTo(x, yMid + yOff);
+      if (!gap.expanded) {
+        if (yMid < 52 || yMid > h - 48) continue;
+        if (!isHovGap && yMid - lastFoldScreenY < 24) continue;
+        lastFoldScreenY = yMid;
+
+        const amp = Math.min(4, Math.max(1.8, Math.abs(yB - yA) * 0.18));
+        ctx.strokeStyle = isHovGap
+          ? "rgba(242, 244, 252, 0.56)"
+          : layout.timeScale.focusMode
+            ? "rgba(224, 226, 232, 0.28)"
+            : "rgba(196, 198, 206, 0.13)";
+        ctx.lineWidth = isHovGap ? 1.2 : layout.timeScale.focusMode ? 0.95 : 0.75;
+        ctx.beginPath();
+        for (let x = RULER_W; x <= w; x += 12) {
+          const yOff = ((x / 12) | 0) % 2 === 0 ? -amp : amp;
+          if (x === RULER_W) ctx.moveTo(x, yMid + yOff);
+          else ctx.lineTo(x, yMid + yOff);
+        }
+        ctx.stroke();
+
+        // Crisp interactive zigzag seam pill right beside the timeline ruler
+        ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const durW = ctx.measureText(shortDur).width;
+        const pillX = RULER_W + 7;
+        const pillW = 20 + durW + 8;
+        const pillH = 16;
+        const pillY = yMid - pillH / 2;
+
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+        ctx.fillStyle = isHovGap ? "rgba(22, 24, 30, 0.96)" : "rgba(10, 10, 13, 0.90)";
+        ctx.fill();
+        ctx.strokeStyle = isHovGap
+          ? "rgba(242, 244, 252, 0.78)"
+          : layout.timeScale.focusMode
+            ? "rgba(224, 226, 232, 0.36)"
+            : "rgba(196, 198, 206, 0.22)";
+        ctx.lineWidth = isHovGap ? 1.0 : 0.75;
+        ctx.stroke();
+
+        // Mini crisp vector zigzag icon inside the pill
+        ctx.save();
+        ctx.strokeStyle = isHovGap ? "#f8f9fc" : "rgba(196, 200, 210, 0.72)";
+        ctx.lineWidth = 1.05;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(pillX + 5.5, yMid);
+        ctx.lineTo(pillX + 7.7, yMid - 2.4);
+        ctx.lineTo(pillX + 10.1, yMid + 2.4);
+        ctx.lineTo(pillX + 12.5, yMid - 2.4);
+        ctx.lineTo(pillX + 14.7, yMid);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = isHovGap
+          ? "#f8f9fc"
+          : layout.timeScale.focusMode
+            ? "rgba(232, 234, 240, 0.86)"
+            : "rgba(186, 188, 196, 0.70)";
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        ctx.fillText(shortDur, pillX + 19, yMid + 0.3);
+
+        // Hover hint pill beside it
+        if (isHovGap) {
+          const hint = "expand gap · G all";
+          ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+          const hw = ctx.measureText(hint).width + 12;
+          const hx = pillX + pillW + 6;
+          drawRoundedRect(ctx, hx, pillY, hw, pillH, 4);
+          ctx.fillStyle = "rgba(14, 15, 19, 0.96)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(226, 230, 242, 0.38)";
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+          ctx.fillStyle = "rgba(226, 230, 242, 0.88)";
+          ctx.fillText(hint, hx + 6, yMid + 0.3);
+        }
+
+        if (!layout.timeScale.focusMode) {
+          gapHits.push({
+            key: gap.key,
+            gapMs: gap.gapMs,
+            expanded: false,
+            x0: RULER_W - 14,
+            y0: pillY - 5,
+            x1: pillX + pillW + 8,
+            y1: pillY + pillH + 5,
+            yMid,
+          });
+        }
+      } else {
+        // Expanded gap span: draw a whisper-light vertical bracket along RULER_W + 6 with a clickable refold pill
+        const visTop = Math.max(52, yTop);
+        const visBot = Math.min(h - 48, yBot);
+        if (visBot - visTop < 16) continue;
+        const midVis = (visTop + visBot) * 0.5;
+
+        ctx.save();
+        ctx.strokeStyle = isHovGap ? "rgba(242, 244, 252, 0.65)" : "rgba(202, 206, 218, 0.22)";
+        ctx.lineWidth = isHovGap ? 1.1 : 0.85;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(RULER_W + 6.5, visTop + 2);
+        ctx.lineTo(RULER_W + 6.5, visBot - 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const lbl = `↕ ${shortDur}`;
+        const pillX = RULER_W + 10;
+        const pillW = ctx.measureText(lbl).width + 12;
+        const pillH = 15;
+        const pillY = midVis - pillH / 2;
+
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+        ctx.fillStyle = isHovGap ? "rgba(22, 24, 30, 0.96)" : "rgba(10, 10, 13, 0.86)";
+        ctx.fill();
+        ctx.strokeStyle = isHovGap ? "rgba(242, 244, 252, 0.78)" : "rgba(204, 208, 220, 0.26)";
+        ctx.lineWidth = isHovGap ? 1.0 : 0.75;
+        ctx.stroke();
+        ctx.fillStyle = isHovGap ? "#f8f9fc" : "rgba(196, 200, 212, 0.74)";
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        ctx.fillText(lbl, pillX + 6, midVis + 0.3);
+
+        if (isHovGap) {
+          const hint = "fold back · G all";
+          const hw = ctx.measureText(hint).width + 12;
+          const hx = pillX + pillW + 6;
+          drawRoundedRect(ctx, hx, pillY, hw, pillH, 4);
+          ctx.fillStyle = "rgba(14, 15, 19, 0.96)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(226, 230, 242, 0.38)";
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+          ctx.fillStyle = "rgba(226, 230, 242, 0.88)";
+          ctx.fillText(hint, hx + 6, midVis + 0.3);
+        }
+
+        gapHits.push({
+          key: gap.key,
+          gapMs: gap.gapMs,
+          expanded: true,
+          x0: RULER_W - 4,
+          y0: pillY - 3,
+          x1: pillX + pillW + 6,
+          y1: pillY + pillH + 3,
+          yMid: midVis,
+        });
       }
-      ctx.stroke();
-
-      const lbl = formatGapLabel(fold.gapMs);
-      ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-      const tw = ctx.measureText(lbl).width + 10;
-      ctx.fillStyle = "rgba(10, 10, 13, 0.9)";
-      ctx.fillRect(RULER_W + 10, yMid - 7.5, tw, 15);
-      ctx.strokeStyle = layout.timeScale.focusMode
-        ? "rgba(224, 226, 232, 0.36)"
-        : "rgba(196, 198, 206, 0.18)";
-      ctx.strokeRect(RULER_W + 10.5, yMid - 7, tw - 1, 14);
-      ctx.fillStyle = layout.timeScale.focusMode
-        ? "rgba(232, 234, 240, 0.85)"
-        : "rgba(186, 188, 196, 0.62)";
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "left";
-      ctx.fillText(lbl, RULER_W + 15, yMid);
     }
+    gapHitsRef.current = gapHits;
 
     // 3. v0.9 Calibrated 1px Per-Project Timeline Spines + Tufte Rug-Plot Event Ticks
     //    + Honest Horizontal Epic Birth Leaders (ZERO fake glowing trunk column!)
@@ -1098,18 +1435,9 @@ export default function MaceCanvas({
       label: string;
       alpha: number;
     }[] = [];
-    const deferredProjectLandmarks: {
-      project: string;
-      scx: number;
-      sy: number;
-      sub: string;
-      poleSub: string | null;
-      count: number;
-      alpha: number;
-      isFocusedProj: boolean;
-    }[] = [];
     const dir = layout.timeScale.direction;
     const hoveredSpine = spineHoverRef.current;
+    const hoveredRailProj = hoverRailProjectRef.current;
 
     for (const c of visibleCountries) {
       const sx0 = toScreenX(c.x0, cam, w);
@@ -1123,8 +1451,8 @@ export default function MaceCanvas({
       const sOriginY = toScreenY(originPos.y, cam, h);
       const scx = toScreenX(c.trunkX, cam, w);
       const sLatestY = toScreenY(c.latestY, cam, h);
-      const isFocusedProj = focusedProject === c.project;
-      const isSpineHovered = hoveredSpine?.project === c.project;
+      const isFocusedProj = focusedProject === c.project || hoveredRailProj === c.project;
+      const isSpineHovered = hoveredSpine?.project === c.project || hoveredRailProj === c.project;
       const isPlayheadProj = playheadMs !== null && playheadProject === c.project;
 
       // v0.9 CALIBRATED 1px PER-PROJECT TIMELINE SPINE + TUFTE RUG-PLOT:
@@ -1273,70 +1601,50 @@ export default function MaceCanvas({
         ctx.restore();
       }
 
-      // Subtle Fiedler Semantic Pole header line ("<- INDEX · 261002 ->" or honest one-sided "THALAMUS ->")
-      const poleSub =
-        !c.isOneSided && c.leftPoleLabel && c.rightPoleLabel
-          ? `← ${c.leftPoleLabel} · ${c.rightPoleLabel} →`
-          : c.isOneSided && (c.rightPoleLabel || c.leftPoleLabel) && c.epicIds.length >= 1
-            ? `${c.rightPoleLabel || c.leftPoleLabel} →`
-            : null;
-
       // Real Project Origin Root Anchor at the ACTUAL origin task (sOriginX, sOriginY)
-      const anchorVisible = sOriginY >= 46 && sOriginY <= h - 40;
+      // v0.10: Project names live on ONE unified bottom Territory Horizon Rail (zero duplicate floating crown/root boxes!).
+      // Keep only the honest Origin Diamond `◇` + whisper-quiet birth date stamp right at the root.
+      const anchorVisible = sOriginY >= 46 && sOriginY <= h - 46;
       const showMinor = tier !== "countries" || c.count >= 4 || sx1 - sx0 >= 56;
-      const originNearby = anchorVisible && Math.abs(sLatestY - sOriginY) < 130;
 
       if (anchorVisible && showMinor) {
-        const anchorAlpha = hasFocus ? (isFocusedProj ? 0.85 : 0.22) : tier === "countries" ? 0.9 : 0.65;
+        const anchorAlpha = hasFocus ? (isFocusedProj ? 0.85 : 0.22) : tier === "countries" ? 0.88 : 0.64;
         ctx.save();
         ctx.fillStyle = `rgba(226, 228, 234, ${anchorAlpha * 0.78})`;
         ctx.strokeStyle = `rgba(236, 238, 244, ${anchorAlpha})`;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(sOriginX, sOriginY - 4.5);
-        ctx.lineTo(sOriginX + 4.5, sOriginY);
-        ctx.lineTo(sOriginX, sOriginY + 4.5);
-        ctx.lineTo(sOriginX - 4.5, sOriginY);
+        ctx.moveTo(sOriginX, sOriginY - 4.2);
+        ctx.lineTo(sOriginX + 4.2, sOriginY);
+        ctx.lineTo(sOriginX, sOriginY + 4.2);
+        ctx.lineTo(sOriginX - 4.2, sOriginY);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
-        ctx.restore();
 
-        const by = dir === "up" ? Math.min(h - 52, sOriginY + 34) : Math.max(64, sOriginY - 34);
-        deferredProjectLandmarks.push({
-          project: c.project,
-          scx: sOriginX,
-          sy: by,
-          sub: `${formatShortDate(c.originMs)} · ${c.count}`,
-          poleSub: originNearby ? poleSub : null,
-          count: c.count,
-          alpha: anchorAlpha,
-          isFocusedProj,
-        });
+        // Quiet birth date micro-stamp right below/above the diamond (no duplicate project name!)
+        const dateLbl = formatShortDate(c.originMs);
+        const dateY = dir === "up" ? Math.min(h - 48, sOriginY + 14) : Math.max(58, sOriginY - 14);
+        ctx.font = '8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = `rgba(164, 168, 178, ${anchorAlpha * 0.78})`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(dateLbl, sOriginX, dateY);
+        ctx.restore();
       }
 
-      // Top Territory Landmark Header (centered over the fluffed-out project canopy!)
-      if (showMinor && !originNearby && (tier === "countries" || !anchorVisible)) {
-        const crownWorldY = dir === "up" ? c.yMin - 34 : c.yMax + 34;
-        const sCrownY = Math.max(58, Math.min(h - 68, toScreenY(crownWorldY, cam, h)));
-        const crownAlpha = hasFocus
-          ? isFocusedProj
-            ? 0.92
-            : 0.24
-          : tier === "countries"
-            ? 0.86
-            : 0.48;
-        const pct = c.count > 0 ? Math.round((c.doneCount / c.count) * 100) : 0;
-        deferredProjectLandmarks.push({
-          project: c.project,
-          scx,
-          sy: sCrownY,
-          sub: `${c.count} · ${pct}%`,
-          poleSub,
-          count: c.count,
-          alpha: crownAlpha,
-          isFocusedProj,
-        });
+      // Whisper-light 6px architectural plumb-tick connecting this territory's spine X to the bottom Horizon Rail
+      if (scx >= RULER_W + 6 && scx <= w - 58) {
+        ctx.save();
+        ctx.strokeStyle = isFocusedProj
+          ? "rgba(238, 242, 252, 0.58)"
+          : "rgba(206, 210, 222, 0.20)";
+        ctx.lineWidth = isFocusedProj ? 1.15 : 0.85;
+        ctx.beginPath();
+        ctx.moveTo(Math.round(scx) + 0.5, h - 43);
+        ctx.lineTo(Math.round(scx) + 0.5, h - 36);
+        ctx.stroke();
+        ctx.restore();
       }
     }
     spineHitsRef.current = spineHits;
@@ -2244,56 +2552,8 @@ export default function MaceCanvas({
       ctx.restore();
     }
 
-    // 7a-landmarks. Render Guaranteed Top-Priority Project Landmarks ON TOP of dots so project names are NEVER buried!
+    // 7a-landmarks: removed in v0.10 (all project names live on the unified single-line Territory Horizon Rail)
     const landmarkBoxes: [number, number, number, number][] = [];
-    deferredProjectLandmarks.sort((a, b) => (b.isFocusedProj ? 1 : 0) - (a.isFocusedProj ? 1 : 0) || b.count - a.count);
-    for (const lm of deferredProjectLandmarks) {
-      ctx.save();
-      const showPole = Boolean(lm.poleSub && (tier === "countries" || lm.isFocusedProj));
-      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      const tw1 = ctx.measureText(lm.project).width;
-      ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
-      const tw2 = ctx.measureText(lm.sub).width;
-      ctx.font = '500 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-      const tw3 = showPole && lm.poleSub ? ctx.measureText(lm.poleSub).width : 0;
-      const bw = Math.max(tw1, tw2, tw3) + 18;
-      const bh = showPole ? 40 : 28;
-      const bx = Math.max(RULER_W + 6, Math.min(w - bw - 8, lm.scx - bw / 2));
-      const by = Math.max(50, Math.min(h - 46 - bh, lm.sy - bh / 2));
-
-      const collides = landmarkBoxes.some(
-        ([ax0, ay0, ax1, ay1]) => bx < ax1 && bx + bw > ax0 && by < ay1 && by + bh > ay0,
-      );
-      if (!collides) {
-        landmarkBoxes.push([bx - 3, by - 3, bx + bw + 3, by + bh + 3]);
-        placedBoxes.push([bx - 2, by - 2, bx + bw + 2, by + bh + 2]);
-        textBoxes.push([bx - 4, by - 4, bx + bw + 4, by + bh + 4]);
-
-        drawRoundedRect(ctx, bx, by, bw, bh, 5);
-        ctx.fillStyle = `rgba(9, 9, 12, ${lm.isFocusedProj ? 0.95 : 0.90})`;
-        ctx.fill();
-        ctx.strokeStyle = lm.isFocusedProj
-          ? "rgba(238, 240, 246, 0.56)"
-          : `rgba(210, 212, 220, ${lm.alpha * 0.34})`;
-        ctx.lineWidth = lm.isFocusedProj ? 1.05 : 0.8;
-        ctx.stroke();
-
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillStyle = `rgba(242, 243, 248, ${lm.alpha})`;
-        ctx.fillText(lm.project, bx + bw / 2, by + 9.8);
-        ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillStyle = `rgba(154, 158, 166, ${lm.alpha * 0.88})`;
-        ctx.fillText(lm.sub, bx + bw / 2, by + 20.5);
-        if (showPole && lm.poleSub) {
-          ctx.font = '500 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-          ctx.fillStyle = `rgba(196, 200, 212, ${lm.alpha * 0.78})`;
-          ctx.fillText(lm.poleSub, bx + bw / 2, by + 32.2);
-        }
-      }
-      ctx.restore();
-    }
 
     // 7a-canopy. Render quiet Crown Header Pills ON TOP (only for wide crowns / focused branch, collision-checked)
     const canopyHeaderBoxes: [number, number, number, number][] = [...landmarkBoxes];
@@ -2596,9 +2856,10 @@ export default function MaceCanvas({
     ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
+    const rulerTickBottom = hasExpandedGaps && !layout.timeScale.focusMode ? h - 72 : h - 50;
     for (const tk of ticks) {
       const sy = toScreenY(tk.y, cam, h);
-      if (sy < 52 || sy > h - 46) continue;
+      if (sy < 52 || sy > rulerTickBottom) continue;
       ctx.fillStyle = tk.major ? "rgba(232, 234, 242, 0.78)" : "rgba(186, 190, 198, 0.42)";
       ctx.fillRect(RULER_W - (tk.major ? 9 : 5), Math.round(sy), tk.major ? 8 : 4, 1);
       ctx.fillStyle = tk.major ? "rgba(238, 240, 246, 0.90)" : "rgba(188, 192, 202, 0.68)";
@@ -2662,6 +2923,29 @@ export default function MaceCanvas({
       }
     }
 
+    // Y-Ruler footer fold-all micro-button (appears ONLY when >= 1 gap is currently expanded)
+    if (hasExpandedGaps && !layout.timeScale.focusMode) {
+      const fx = 4;
+      const fy = h - 62;
+      const fw = RULER_W - 9;
+      const fh = 17;
+      const hov = hoverRulerFoldRef.current;
+      rulerFoldAllHitRef.current = { x0: fx, y0: fy, x1: fx + fw, y1: fy + fh };
+      drawRoundedRect(ctx, fx, fy, fw, fh, 4);
+      ctx.fillStyle = hov ? "rgba(30, 32, 40, 0.98)" : "rgba(18, 19, 24, 0.94)";
+      ctx.fill();
+      ctx.strokeStyle = hov ? "rgba(244, 246, 252, 0.82)" : "rgba(218, 222, 234, 0.36)";
+      ctx.lineWidth = hov ? 1.0 : 0.8;
+      ctx.stroke();
+      ctx.fillStyle = hov ? "#ffffff" : "rgba(224, 228, 238, 0.88)";
+      ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("〰 fold", RULER_W / 2, fy + fh / 2 + 0.3);
+    } else {
+      rulerFoldAllHitRef.current = null;
+    }
+
     // Live Y-scale readout + drag grip badge at bottom-left of timeline rail (always visible even at 1280x800!)
     ctx.fillStyle = "rgba(182, 186, 196, 0.72)";
     ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -2677,6 +2961,9 @@ export default function MaceCanvas({
     ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = "center";
     ctx.fillText("↕ Y / ▶", RULER_W / 2, h - 15);
+
+    // Sync single-line Territory Horizon Rail positions & off-screen game-HUD edge arrows at 60fps
+    syncHorizonRail(cam, w);
   }, [
     layout,
     size,
@@ -2703,7 +2990,9 @@ export default function MaceCanvas({
     playheadMs,
     playheadProject,
     playheadWindowHours,
+    hasExpandedGaps,
     onCameraChange,
+    syncHorizonRail,
   ]);
 
   // Calm, Choreographed dt-based 60/120fps Animation Ticker (2.5-3x slower & frame-rate independent!):
@@ -2932,6 +3221,27 @@ export default function MaceCanvas({
           tickCount: reg.eventTicks.length,
         };
       },
+      getGapSeams: () =>
+        gapHitsRef.current.map((g) => ({
+          key: g.key,
+          expanded: g.expanded,
+          cx: Math.round((g.x0 + g.x1) * 0.5),
+          cy: Math.round(g.yMid),
+          gapDays: +(g.gapMs / 86_400_000).toFixed(1),
+        })),
+      getHorizonRail: () =>
+        layout.countries.map((c) => {
+          const el = railBtnRefs.current.get(c.project);
+          const r = el?.getBoundingClientRect();
+          return {
+            project: c.project,
+            count: c.count,
+            edge: railEdgeMapRef.current.get(c.project) ?? "in",
+            x: r ? Math.round(r.left) : -1,
+            y: r ? Math.round(r.top) : -1,
+            visible: el ? el.style.opacity !== "0" : false,
+          };
+        }),
       setPlayhead: (ms: number | null, project?: string | null) => onSetPlayheadMs?.(ms, project ?? null),
       findFutureCapsule: () => {
         const cap = layout.capsuleNodes.find((n) => n.capsuleIsFuture);
@@ -3093,6 +3403,23 @@ export default function MaceCanvas({
     return null;
   }, []);
 
+  // Gap seam hit-testing (zigzag pill on folded gap OR ↕ refold pill on expanded gap)
+  const hitTestGap = useCallback((sx: number, sy: number): GapHit | null => {
+    for (const g of gapHitsRef.current) {
+      if (sx >= g.x0 && sx <= g.x1 && sy >= g.y0 && sy <= g.y1) {
+        return g;
+      }
+    }
+    return null;
+  }, []);
+
+  // Y-ruler footer `〰 fold` hit-testing
+  const hitTestRulerFoldAll = useCallback((sx: number, sy: number): boolean => {
+    const r = rulerFoldAllHitRef.current;
+    if (!r) return false;
+    return sx >= r.x0 && sx <= r.x1 && sy >= r.y0 && sy <= r.y1;
+  }, []);
+
   // Per-Project Timeline Spine hit-testing (checked after nodes & canopies, before background edges!)
   const hitTestSpine = useCallback((sx: number, sy: number): SpineHit | null => {
     if (sx < RULER_W) return null;
@@ -3192,24 +3519,30 @@ export default function MaceCanvas({
     }
 
     if (sx < RULER_W) {
-      setCursorStyle("ns-resize");
       if (hoverId !== null) setHoverId(null);
       if (hoverEdge !== null) setHoverEdge(null);
       if (hoverBranchId !== null) setHoverBranchId(null);
       if (spineHoverRef.current !== null) spineHoverRef.current = null;
-      rulerHoverYRef.current = sy;
+      const overFoldAll = hitTestRulerFoldAll(sx, sy);
+      const hitG = overFoldAll ? null : hitTestGap(sx, sy);
+      hoverRulerFoldRef.current = overFoldAll;
+      hoverGapKeyRef.current = hitG ? hitG.key : null;
+      rulerHoverYRef.current = overFoldAll || hitG ? null : sy;
+      setCursorStyle(overFoldAll || hitG ? "pointer" : "ns-resize");
       renderFrame();
       return;
     }
-    if (rulerHoverYRef.current !== null) {
+    if (rulerHoverYRef.current !== null || hoverRulerFoldRef.current) {
       rulerHoverYRef.current = null;
+      hoverRulerFoldRef.current = false;
       renderFrame();
     }
 
     const hitNode = hitTestNode(sx, sy);
     if (hitNode) {
-      if (spineHoverRef.current !== null) {
+      if (spineHoverRef.current !== null || hoverGapKeyRef.current !== null) {
         spineHoverRef.current = null;
+        hoverGapKeyRef.current = null;
         renderFrame();
       }
       setCursorStyle("pointer");
@@ -3221,6 +3554,26 @@ export default function MaceCanvas({
     }
 
     if (hoverId !== null) setHoverId(null);
+
+    // Check interactive zigzag gap seam pill near the timeline edge
+    const hitG = hitTestGap(sx, sy);
+    if (hitG) {
+      if (spineHoverRef.current !== null) spineHoverRef.current = null;
+      if (hoverBranchId !== null) setHoverBranchId(null);
+      if (hoverEdge !== null) setHoverEdge(null);
+      setHoverPos(null);
+      setCursorStyle("pointer");
+      if (hoverGapKeyRef.current !== hitG.key) {
+        hoverGapKeyRef.current = hitG.key;
+        renderFrame();
+      }
+      return;
+    }
+    if (hoverGapKeyRef.current !== null) {
+      hoverGapKeyRef.current = null;
+      renderFrame();
+    }
+
     const hitCanopy = hitTestCanopy(sx, sy);
     if (hitCanopy) {
       if (spineHoverRef.current !== null) {
@@ -3280,6 +3633,17 @@ export default function MaceCanvas({
     setCursorStyle(sx < RULER_W ? "ns-resize" : "grab");
 
     if (d && !d.moved && d.kind === "ruler") {
+      // Check Y-ruler footer fold-all micro-button first
+      if (hitTestRulerFoldAll(sx, sy)) {
+        onFoldAllGaps?.();
+        return;
+      }
+      // Check clicking a zigzag notch on the ruler edge
+      const hitG = hitTestGap(sx, sy);
+      if (hitG) {
+        onToggleGap?.(hitG.key);
+        return;
+      }
       // Single click on left time ruler sets Global Interactive Playhead -> opens All-projects TimeSliceWindow!
       const wy = toWorldY(sy, camRef.current, size.h);
       const ms = layout.timeScale.yToTime(wy);
@@ -3297,6 +3661,12 @@ export default function MaceCanvas({
         // 1-Click Choreographed Focus Bloom: gentle context-preserving zoom while clicked node stays anchored!
         const bloom = computeFocusBloomTargets(layout, [hitNode], null);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
+        return;
+      }
+      // Single click on a zigzag gap seam pill unfolds/refolds THAT individual gap!
+      const hitG = hitTestGap(sx, sy);
+      if (hitG) {
+        onToggleGap?.(hitG.key);
         return;
       }
       const hitCanopy = hitTestCanopy(sx, sy);
@@ -3345,6 +3715,7 @@ export default function MaceCanvas({
     }
   };
 
+  const railClickTimerRef = useRef<number | null>(null);
   const hoveredNode = hoverId ? layout.byId.get(hoverId) ?? null : null;
 
   return (
@@ -3358,8 +3729,10 @@ export default function MaceCanvas({
         onPointerUp={onPointerUp}
         onPointerLeave={() => {
           rulerHoverYRef.current = null;
-          if (spineHoverRef.current !== null) {
+          hoverRulerFoldRef.current = false;
+          if (spineHoverRef.current !== null || hoverGapKeyRef.current !== null) {
             spineHoverRef.current = null;
+            hoverGapKeyRef.current = null;
             renderFrame();
           }
           setHoverId(null);
@@ -3369,6 +3742,102 @@ export default function MaceCanvas({
         }}
         onDoubleClick={onDoubleClick}
       />
+
+      {/* Unified Single-Line Territory Horizon Rail (v0.10):
+          Syncs 1:1 with project X columns on canvas + game-HUD ‹ / › off-screen directional arrows. */}
+      <div className="horizon-rail" role="navigation" aria-label="Project territories">
+        {visibleProjects !== null && (
+          <button
+            className="hz-all-btn tip-wrap tip-top tip-left"
+            onClick={() => onClearProjects?.()}
+            aria-label="Show all territories"
+          >
+            All
+            <span className="hud-tip">
+              <span>Show all territories</span>
+            </span>
+          </button>
+        )}
+        {layout.countries.map((c) => {
+          const isMuted = visibleProjects !== null && !visibleProjects.has(c.project);
+          const isActiveFilter = visibleProjects !== null && visibleProjects.has(c.project);
+          const pct = c.count > 0 ? Math.round((c.doneCount / c.count) * 100) : 0;
+          const poleInfo =
+            !c.isOneSided && c.leftPoleLabel && c.rightPoleLabel
+              ? ` · ← ${c.leftPoleLabel} · ${c.rightPoleLabel} →`
+              : c.isOneSided && (c.rightPoleLabel || c.leftPoleLabel)
+                ? ` · ${c.rightPoleLabel || c.leftPoleLabel} →`
+                : "";
+          return (
+            <button
+              key={c.project}
+              ref={(el) => {
+                if (el) railBtnRefs.current.set(c.project, el);
+                else railBtnRefs.current.delete(c.project);
+              }}
+              className={
+                "hz-item tip-wrap tip-top" +
+                (isActiveFilter ? " on" : "") +
+                (isMuted ? " muted" : "")
+              }
+              data-project={c.project}
+              data-edge="in"
+              onMouseEnter={() => {
+                hoverRailProjectRef.current = c.project;
+                renderFrame();
+              }}
+              onMouseLeave={() => {
+                if (hoverRailProjectRef.current === c.project) {
+                  hoverRailProjectRef.current = null;
+                  renderFrame();
+                }
+              }}
+              onClick={() => {
+                const edge = railEdgeMapRef.current.get(c.project) ?? "in";
+                if (edge === "left" || edge === "right") {
+                  // Off-screen game-HUD arrow: 1× click glides camera right to that territory!
+                  if (isMuted) onToggleProject?.(c.project);
+                  frameCountry(c.project, true);
+                  return;
+                }
+                if (railClickTimerRef.current !== null) {
+                  window.clearTimeout(railClickTimerRef.current);
+                  railClickTimerRef.current = null;
+                }
+                railClickTimerRef.current = window.setTimeout(() => {
+                  railClickTimerRef.current = null;
+                  onToggleProject?.(c.project);
+                }, 185);
+              }}
+              onDoubleClick={(ev) => {
+                ev.preventDefault();
+                if (railClickTimerRef.current !== null) {
+                  window.clearTimeout(railClickTimerRef.current);
+                  railClickTimerRef.current = null;
+                }
+                if (isMuted) onToggleProject?.(c.project);
+                frameCountry(c.project, false);
+              }}
+              aria-label={`${c.project} (${c.count} tasks)`}
+            >
+              <span className="hz-chev hz-chev-l">
+                <IconChevronLeft size={11} />
+              </span>
+              <span className="hz-name">{c.project}</span>
+              <span className="hz-count">{c.count}</span>
+              <span className="hz-chev hz-chev-r">
+                <IconChevronRight size={11} />
+              </span>
+              <span className="hud-tip">
+                <span>
+                  {c.project} · {c.count} ({pct}%){poleInfo}
+                </span>
+                <kbd>1× filter · 2× zoom</kbd>
+              </span>
+            </button>
+          );
+        })}
+      </div>
 
       {!hoveredNode && hoverBranchId && hoverPos && (() => {
         const br = layout.branchByRoot.get(hoverBranchId);

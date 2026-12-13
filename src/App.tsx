@@ -3,6 +3,25 @@ import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./api";
 import BranchRail from "./components/BranchRail";
 import BranchesWindow from "./components/BranchesWindow";
+import {
+  IconActiveRadar,
+  IconBack,
+  IconBranches,
+  IconEdges,
+  IconFolder,
+  IconHelp,
+  IconMap,
+  IconPins,
+  IconProject,
+  IconPulse,
+  IconRole,
+  IconSearch,
+  IconTable,
+  IconTimeDown,
+  IconTimeUp,
+  IconTrees,
+  ThalamusLogo,
+} from "./components/Icons";
 import MaceCanvas, { MAX_ZOOM, MIN_ZOOM } from "./components/MaceCanvas";
 import PulseWindow from "./components/PulseWindow";
 import TableView from "./components/TableView";
@@ -13,10 +32,8 @@ import {
   collectBranchTimestamps,
   collectLineageTimestamps,
   getNodeSiblings,
-  tierLabel,
   type GroupMode,
   type SelectedEdge,
-  type ZoomTier,
 } from "./engine/maceLayout";
 import type { TimeDirection } from "./engine/time";
 import { colorOf, glyphOf, priorityMeta } from "./status";
@@ -59,16 +76,16 @@ export default function App() {
   const [groupBy, setGroupBy] = useState<GroupMode>("project");
   const [direction, setDirection] = useState<TimeDirection>("up");
   const [foldGaps, setFoldGaps] = useState(true);
+  const [unfoldedGapKeys, setUnfoldedGapKeys] = useState<Set<string>>(() => new Set());
   const [focusFold, setFocusFold] = useState(false);
   const [showEdges, setShowEdges] = useState(true);
   const [treesOnly, setTreesOnly] = useState(false);
-  const [tier, setTier] = useState<ZoomTier>("countries");
   const [zoomVal, setZoomVal] = useState(0.35);
-  const [pxPerDay, setPxPerDay] = useState(24);
   const [resetSeq, setResetSeq] = useState(0);
   const [zoomReq, setZoomReq] = useState<{ zoom: number; seq: number } | null>(null);
   const [fitLineageSeq, setFitLineageSeq] = useState(0);
   const [fitBranchReq, setFitBranchReq] = useState<{ rootId: string; seq: number } | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   // Filters, Scope Lenses & search
   const [query, setQuery] = useState("");
@@ -139,6 +156,8 @@ export default function App() {
       setWindows([]);
       setUnfoldedIds(new Set());
       setFoldedIds(new Set());
+      setUnfoldedGapKeys(new Set());
+      setFoldGaps(true);
       setVisibleGroups(null);
       setResetSeq((s) => s + 1);
     } else {
@@ -243,12 +262,68 @@ export default function App() {
       buildMaceLayout(nodes, edges, {
         direction,
         foldGaps,
+        unfoldedGapKeys,
         focusFoldTimestampsMs,
         groupBy,
         semanticPairs,
       }),
-    [nodes, edges, direction, foldGaps, focusFoldTimestampsMs, groupBy, semanticPairs],
+    [nodes, edges, direction, foldGaps, unfoldedGapKeys, focusFoldTimestampsMs, groupBy, semanticPairs],
   );
+
+  // Per-gap toggle on canvas zigzag seam click (v0.10 Direct Manipulation)
+  const handleToggleGap = useCallback(
+    (gapKey: string) => {
+      if (!foldGaps) {
+        // Currently all gaps are unfolded: clicking a specific gap folds all EXCEPT the rest (or folds all cleanly)
+        setFoldGaps(true);
+        setUnfoldedGapKeys(new Set());
+        return;
+      }
+      setUnfoldedGapKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(gapKey)) next.delete(gapKey);
+        else next.add(gapKey);
+        return next;
+      });
+    },
+    [foldGaps],
+  );
+
+  const hasExpandedGaps = !foldGaps || unfoldedGapKeys.size > 0;
+
+  const handleFoldAllGaps = useCallback(() => {
+    setFoldGaps(true);
+    setUnfoldedGapKeys(new Set());
+  }, []);
+
+  const handleToggleAllGaps = useCallback(() => {
+    if (hasExpandedGaps) {
+      setFoldGaps(true);
+      setUnfoldedGapKeys(new Set());
+    } else {
+      setFoldGaps(false);
+      setUnfoldedGapKeys(new Set());
+    }
+  }, [hasExpandedGaps]);
+
+  // Logo Home action: clears focus, filters, branch isolation & returns to full map overview
+  const handleHomeReset = useCallback(() => {
+    setViewMode("map");
+    setSelectedId(null);
+    setSelectedEdge(null);
+    setIsolatedBranchRootId(null);
+    setFocusFold(false);
+    setVisibleGroups(null);
+    setStatusFilter("");
+    setDomainFilter("");
+    setPhaseFilter("");
+    setTreesOnly(false);
+    setQuery("");
+    setPlayheadMs(null);
+    setPlayheadProject(null);
+    setHelpOpen(false);
+    setResetSeq((s) => s + 1);
+  }, []);
 
   const switchGroupBy = (next: GroupMode) => {
     setGroupBy(next);
@@ -440,6 +515,10 @@ export default function App() {
           setPlayheadProject(null);
           return;
         }
+        if (helpOpen) {
+          setHelpOpen(false);
+          return;
+        }
         if (branchesOpen) {
           setBranchesOpen(false);
           return;
@@ -461,15 +540,35 @@ export default function App() {
       if (inInput) return;
 
       if (e.key === "0") {
-        setIsolatedBranchRootId(null);
-        setFocusFold(false);
-        setResetSeq((s) => s + 1);
+        handleHomeReset();
       } else if (e.key === "1") {
         setZoomReq((r) => ({ zoom: 0.25, seq: (r?.seq ?? 0) + 1 }));
       } else if (e.key === "2") {
         setZoomReq((r) => ({ zoom: 0.78, seq: (r?.seq ?? 0) + 1 }));
       } else if (e.key === "3") {
         setZoomReq((r) => ({ zoom: 1.65, seq: (r?.seq ?? 0) + 1 }));
+      } else if (e.key.toLowerCase() === "g") {
+        handleToggleAllGaps();
+      } else if (e.key.toLowerCase() === "t") {
+        setDirection((d) => (d === "up" ? "down" : "up"));
+      } else if (e.key.toLowerCase() === "e") {
+        setShowEdges((v) => !v);
+      } else if (e.key.toLowerCase() === "v") {
+        setTreesOnly((v) => !v);
+      } else if (e.key.toLowerCase() === "a") {
+        cycleActiveAgent();
+      } else if (e.key.toLowerCase() === "p") {
+        const nextZ = ++zCounterRef.current;
+        setPulsePos((p) => ({
+          x: Math.max(80, Math.min(p.x, window.innerWidth - 390)),
+          y: p.y,
+          z: nextZ,
+        }));
+        setPulseOpen((v) => !v);
+      } else if (e.key.toLowerCase() === "m") {
+        setViewMode((m) => (m === "map" ? "table" : "map"));
+      } else if (e.key === "?") {
+        setHelpOpen((v) => !v);
       } else if (e.key.toLowerCase() === "f" && hasSelection) {
         toggleFocusFold();
       } else if (e.key.toLowerCase() === "b") {
@@ -517,6 +616,7 @@ export default function App() {
   }, [
     windows,
     playheadMs,
+    helpOpen,
     branchesOpen,
     pulseOpen,
     isolatedBranchRootId,
@@ -529,6 +629,9 @@ export default function App() {
     toggleIsolateBranch,
     jumpToNode,
     openTaskWindow,
+    handleHomeReset,
+    handleToggleAllGaps,
+    cycleActiveAgent,
   ]);
 
   const toggleGroupChip = (key: string) => {
@@ -541,11 +644,15 @@ export default function App() {
     });
   };
 
-  // Top territories for bottom filter chips (adapts to Project / Role / Pins!)
+  // Top territories for TableView filter chips
   const topGroups = useMemo(
-    () => [...layout.countries].sort((a, b) => b.count - a.count).slice(0, 7),
+    () => [...layout.countries].sort((a, b) => b.count - a.count).slice(0, 8),
     [layout.countries],
   );
+
+  // Compute zoom slider tick percentages matching tierOf thresholds (0.48 and 1.15)
+  const citiesTickPct = (zoomToSlider(0.48) / 1000) * 100;
+  const streetsTickPct = (zoomToSlider(1.15) / 1000) * 100;
 
   const handleSliderChange = (raw: number) => {
     const z = sliderToZoom(raw);
@@ -576,11 +683,14 @@ export default function App() {
           onToggleMatryoshka={toggleMatryoshka}
           onOpenWindow={openTaskWindow}
           onSelectBranch={focusBranch}
-          onCameraChange={(t, z, ppd) => {
-            setTier(t);
+          onCameraChange={(_t, z) => {
             setZoomVal(z);
-            setPxPerDay(ppd);
           }}
+          onToggleGap={handleToggleGap}
+          onFoldAllGaps={handleFoldAllGaps}
+          hasExpandedGaps={hasExpandedGaps}
+          onToggleProject={toggleGroupChip}
+          onClearProjects={() => setVisibleGroups(null)}
           playheadMs={playheadMs}
           playheadProject={playheadProject}
           playheadWindowHours={playheadWindowHours}
@@ -602,32 +712,56 @@ export default function App() {
         />
       )}
 
-      {/* Minimal Single-Row Floating Top Glass HUD Pills (100% English, responsive at 1280x800) */}
+      {/* Minimal Single-Row Floating Top Glass HUD (v0.10: Linear White SVG Icons + Premiere Tooltips) */}
       <div className="hud-top">
         <div className="hud-pill brand-pill">
-          <span className={"brand-dot" + (liveSyncPulse ? " sync" : "")} />
-          <span className="brand-name">THALAMUS β</span>
-          <span className="hud-sep hide-compact">·</span>
-          <span className="hud-dim hide-compact">{api.isDesktopRuntime() ? "live ro" : "read-only"}</span>
+          <button
+            className={"brand-home-btn tip-wrap tip-left" + (liveSyncPulse ? " sync" : "")}
+            onClick={handleHomeReset}
+            aria-label="THALAMUS Home Overview"
+          >
+            <ThalamusLogo size={20} />
+            <span className="brand-name">THALAMUS β</span>
+            <span className="hud-tip">
+              <span>
+                Home Overview · {api.isDesktopRuntime() ? "live read-only" : "read-only"}
+              </span>
+              <kbd>0</kbd>
+            </span>
+          </button>
           {layout.activeAgents.length > 0 && (
             <button
-              className="hud-btn active-radar-btn"
+              className="hud-btn active-radar-btn tip-wrap"
               onClick={cycleActiveAgent}
-              title={`Active agents: ${layout.activeAgents.map((a) => a.node.assigned_to || a.id).join(", ")} (click to locate)`}
+              aria-label={`${layout.activeAgents.length} active agents`}
             >
-              ◉ {layout.activeAgents.length}
-              <span className="hide-compact"> active</span>
+              <IconActiveRadar size={13} />
+              <span>{layout.activeAgents.length}</span>
+              <span className="hud-tip">
+                <span>
+                  Locate active: {layout.activeAgents.map((a) => a.node.assigned_to || a.id).join(", ")}
+                </span>
+                <kbd>A</kbd>
+              </span>
             </button>
           )}
           {api.isDesktopRuntime() && (
-            <button className="hud-btn" onClick={pickBoard} title="Open task_board.db">
-              Open…
+            <button
+              className="hud-btn hud-svg-btn tip-wrap"
+              onClick={pickBoard}
+              aria-label="Open SQLite board"
+            >
+              <IconFolder size={14} />
+              <span className="hud-tip">
+                <span>Open SQLite board…</span>
+              </span>
             </button>
           )}
         </div>
 
         {/* Instant Search Pill */}
         <div className="hud-pill search-pill">
+          <IconSearch size={13} className="search-icon" />
           <input
             ref={searchInputRef}
             value={query}
@@ -640,8 +774,10 @@ export default function App() {
                 setSearchFocused(false);
               }
             }}
-            placeholder="⌘K Search…"
+            placeholder="Search…"
+            aria-label="Search tasks"
           />
+          {!query && <kbd className="search-kbd">⌘K</kbd>}
           {query && (
             <span className="hud-dim mono-sm" style={{ paddingRight: 4 }}>
               {searchList.length}
@@ -684,30 +820,45 @@ export default function App() {
           )}
         </div>
 
-        {/* X-Axis Regrouping Pill: Project | Role | Pins */}
+        {/* X-Axis Regrouping Pill: Project | Role | Pins (Linear SVG Icons) */}
         {viewMode === "map" && (
-          <div className="hud-pill seg-pill" title="Regroup map territories & trees along X">
-            {(
-              [
-                ["project", "Project"],
-                ["role", "Role"],
-                ["pins", "Pins"],
-              ] as const
-            ).map(([gKey, lbl]) => (
-              <button
-                key={gKey}
-                className={"hud-seg" + (groupBy === gKey ? " on" : "")}
-                onClick={() => switchGroupBy(gKey)}
-              >
-                {lbl}
-              </button>
-            ))}
+          <div className="hud-pill seg-pill" role="group" aria-label="Group map along X">
+            <button
+              className={"hud-seg hud-svg-btn tip-wrap" + (groupBy === "project" ? " on" : "")}
+              onClick={() => switchGroupBy("project")}
+              aria-label="Group by Project"
+            >
+              <IconProject size={15} />
+              <span className="hud-tip">
+                <span>Group by Project</span>
+              </span>
+            </button>
+            <button
+              className={"hud-seg hud-svg-btn tip-wrap" + (groupBy === "role" ? " on" : "")}
+              onClick={() => switchGroupBy("role")}
+              aria-label="Group by Role"
+            >
+              <IconRole size={15} />
+              <span className="hud-tip">
+                <span>Group by Agent Role</span>
+              </span>
+            </button>
+            <button
+              className={"hud-seg hud-svg-btn tip-wrap" + (groupBy === "pins" ? " on" : "")}
+              onClick={() => switchGroupBy("pins")}
+              aria-label="Group by Pins"
+            >
+              <IconPins size={15} />
+              <span className="hud-tip">
+                <span>Pinned Lineages</span>
+              </span>
+            </button>
           </div>
         )}
 
-        {/* Smooth Zoom Slider Pill */}
+        {/* Smooth Zoom Slider Pill (Zero tier text noise — 3 subtle geometric LOD ticks on track) */}
         {viewMode === "map" && (
-          <div className="hud-pill zoom-pill" title="Zoom scale (1 Countries · 2 Cities · 3 Streets)">
+          <div className="hud-pill zoom-pill tip-wrap">
             <button
               className="hud-icon-btn"
               onClick={() => handleSliderChange(Math.max(0, zoomToSlider(zoomVal) - 140))}
@@ -715,15 +866,19 @@ export default function App() {
             >
               −
             </button>
-            <input
-              type="range"
-              className="zoom-slider"
-              min={0}
-              max={1000}
-              value={zoomToSlider(zoomVal)}
-              onChange={(e) => handleSliderChange(Number(e.target.value))}
-              aria-label="Map zoom"
-            />
+            <div className="zoom-track-wrap">
+              <span className="zoom-tick" style={{ left: `${citiesTickPct}%` }} />
+              <span className="zoom-tick" style={{ left: `${streetsTickPct}%` }} />
+              <input
+                type="range"
+                className="zoom-slider"
+                min={0}
+                max={1000}
+                value={zoomToSlider(zoomVal)}
+                onChange={(e) => handleSliderChange(Number(e.target.value))}
+                aria-label="Map zoom"
+              />
+            </div>
             <button
               className="hud-icon-btn"
               onClick={() => handleSliderChange(Math.min(1000, zoomToSlider(zoomVal) + 140))}
@@ -731,71 +886,78 @@ export default function App() {
             >
               +
             </button>
-            <span className="tier-badge">{tierLabel(tier)}</span>
+            <span className="hud-tip">
+              <span>Zoom Scale (Overview · Mid · Detail)</span>
+              <kbd>1 · 2 · 3</kbd>
+            </span>
           </div>
         )}
 
-        {/* Y = Time & Tree Controls: ↑/↓ + Gaps + Edges + Trees + Fit */}
+        {/* Y = Time & Layer Toggles (Pure Linear SVG Icons — Gaps moved to Y-axis seams, Fit merged into Logo Home) */}
         {viewMode === "map" && (
-          <div className="hud-pill">
+          <div className="hud-pill icon-group-pill">
             <button
-              className="hud-btn arrow-btn"
+              className="hud-btn hud-svg-btn tip-wrap"
               onClick={() => setDirection((d) => (d === "up" ? "down" : "up"))}
-              title={
-                direction === "up"
-                  ? "Time flows UP (oldest at bottom) — click to invert"
-                  : "Time flows DOWN (oldest at top) — click to invert"
-              }
               aria-label="Invert time direction"
             >
-              {direction === "up" ? "↑" : "↓"}
+              {direction === "up" ? <IconTimeUp size={15} /> : <IconTimeDown size={15} />}
+              <span className="hud-tip">
+                <span>
+                  {direction === "up"
+                    ? "Time flows UP (oldest at bottom)"
+                    : "Time flows DOWN (oldest at top)"}
+                </span>
+                <kbd>T</kbd>
+              </span>
             </button>
             <button
-              className={"hud-btn" + (foldGaps ? " on" : "")}
-              onClick={() => setFoldGaps((f) => !f)}
-              title="Fold empty time gaps between sprints"
-            >
-              Gaps
-            </button>
-            <button
-              className={"hud-btn" + (showEdges ? " on" : "")}
+              className={"hud-btn hud-svg-btn tip-wrap" + (showEdges ? " on" : "")}
               onClick={() => setShowEdges((v) => !v)}
-              title="Show task_edges relations across the map"
+              aria-label="Toggle relation edges"
             >
-              Edges
+              <IconEdges size={15} />
+              <span className="hud-tip">
+                <span>Relation Edges Overlay</span>
+                <kbd>E</kbd>
+              </span>
             </button>
             <button
-              className={"hud-btn" + (treesOnly ? " on" : "")}
+              className={"hud-btn hud-svg-btn tip-wrap" + (treesOnly ? " on" : "")}
               onClick={() => setTreesOnly((v) => !v)}
-              title={`Hide ${layout.isolatedSingleCount} isolated single tasks to spotlight ${layout.branches.length} branching trees`}
+              aria-label="Trees only"
             >
-              Trees
+              <IconTrees size={15} />
+              <span className="hud-tip">
+                <span>
+                  Trees Only (hide {layout.isolatedSingleCount} singles)
+                </span>
+                <kbd>V</kbd>
+              </span>
             </button>
-            <button
-              className="hud-btn"
-              onClick={() => {
-                setIsolatedBranchRootId(null);
-                setFocusFold(false);
-                setResetSeq((s) => s + 1);
-              }}
-              title="Fit all territories (0)"
-            >
-              Fit
-            </button>
-            <span className="hud-dim mono-sm hide-compact">{Math.round(pxPerDay)} px/d</span>
           </div>
         )}
 
-        {/* Trail back, Branches Atlas, Pulse toggle, Map/Table toggle */}
-        <div className="hud-pill hud-right">
+        {/* Right Controls: Trail Back, Branches Atlas, Pulse Beacon, Map/Table */}
+        <div className="hud-pill hud-right icon-group-pill">
           {trail.length > 0 && (
-            <button className="hud-btn" onClick={stepBackTrail} title="Back in trail (←)">
-              ← {trail.length}
+            <button
+              className="hud-btn hud-svg-count-btn tip-wrap tip-right"
+              onClick={stepBackTrail}
+              aria-label="Back in navigation trail"
+            >
+              <IconBack size={13} />
+              <span className="mono-sm">{trail.length}</span>
+              <span className="hud-tip">
+                <span>Back in Trail</span>
+                <kbd>←</kbd>
+              </span>
             </button>
           )}
           <button
             className={
-              "hud-btn" + (branchesOpen || domainFilter || phaseFilter ? " on" : "")
+              "hud-btn hud-svg-btn tip-wrap tip-right" +
+              (branchesOpen || domainFilter || phaseFilter ? " on" : "")
             }
             onClick={() => {
               const nextZ = ++zCounterRef.current;
@@ -806,13 +968,17 @@ export default function App() {
               }));
               setBranchesOpen((v) => !v);
             }}
-            title="Open floating Branches Atlas & Scope Lenses (B)"
+            aria-label="Branches Atlas and Scope Lenses"
           >
-            Branches
-            {domainFilter || phaseFilter ? " · 1" : ""}
+            <IconBranches size={15} />
+            {(domainFilter || phaseFilter) && <span className="hud-pip" />}
+            <span className="hud-tip">
+              <span>Branches Atlas &amp; Scope Lenses</span>
+              <kbd>B</kbd>
+            </span>
           </button>
           <button
-            className={"hud-btn" + (pulseOpen ? " on" : "")}
+            className={"hud-btn hud-svg-count-btn pulse-beacon-btn tip-wrap tip-right" + (pulseOpen ? " on" : "")}
             onClick={() => {
               const nextZ = ++zCounterRef.current;
               setPulsePos((p) => ({
@@ -822,17 +988,60 @@ export default function App() {
               }));
               setPulseOpen((v) => !v);
             }}
+            aria-label={`Pulse and Pins (${pins.length})`}
           >
-            Pulse · {pins.length}
+            <IconPulse size={15} />
+            <span className="mono-sm">{pins.length}</span>
+            <span className="hud-tip">
+              <span>Pulse · Pins &amp; Board Health ({pins.length})</span>
+              <kbd>P</kbd>
+            </span>
           </button>
           <button
-            className={"hud-btn" + (viewMode === "table" ? " on" : "")}
+            className={"hud-btn hud-svg-btn tip-wrap tip-right" + (viewMode === "table" ? " on" : "")}
             onClick={() => setViewMode((m) => (m === "map" ? "table" : "map"))}
+            aria-label={viewMode === "map" ? "Switch to Table view" : "Switch to Map view"}
           >
-            {viewMode === "map" ? "Table" : "Map"}
+            {viewMode === "map" ? <IconTable size={15} /> : <IconMap size={15} />}
+            <span className="hud-tip">
+              <span>{viewMode === "map" ? "Table View" : "DAG Map View"}</span>
+              <kbd>M</kbd>
+            </span>
           </button>
         </div>
       </div>
+
+      {/* Ephemeral Active Scope Tags (ONLY shown when a secondary filter is active — zero duplicate Trees/Project chips!) */}
+      {(statusFilter || domainFilter || phaseFilter || isolatedBranchRootId) && (
+        <div className="active-filters-strip">
+          {statusFilter && (
+            <button className="chip on" onClick={() => setStatusFilter("")}>
+              {glyphOf(statusFilter)} {statusFilter} ×
+            </button>
+          )}
+          {domainFilter && (
+            <button className="chip on" onClick={() => setDomainFilter("")}>
+              domain:{domainFilter} ×
+            </button>
+          )}
+          {phaseFilter && (
+            <button className="chip on" onClick={() => setPhaseFilter("")}>
+              phase:{phaseFilter} ×
+            </button>
+          )}
+          {isolatedBranchRootId && (
+            <button
+              className="chip on"
+              onClick={() => {
+                setIsolatedBranchRootId(null);
+                setResetSeq((s) => s + 1);
+              }}
+            >
+              ◉ Isolated branch ×
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Floating Branch Breadcrumb & Tree Stepper when a node or isolated branch is focused */}
       {!selectedEdge && viewMode === "map" && (selectedId || isolatedBranchRootId) && (
@@ -912,67 +1121,77 @@ export default function App() {
         </div>
       )}
 
-      {/* Bottom subtle floating Territory filter chips (adapts to Project / Role / Pins) */}
-      <div className="hud-bottom">
-        <div className="hud-pill chips-pill">
-          <button
-            className={"chip" + (!visibleGroups ? " on" : "")}
-            onClick={() => setVisibleGroups(null)}
-          >
-            All ({layout.nodes.length})
-          </button>
-          {topGroups.map((g) => {
-            const on = visibleGroups?.has(g.project) ?? false;
-            return (
-              <button
-                key={g.project}
-                className={"chip" + (on ? " on" : "")}
-                onClick={() => toggleGroupChip(g.project)}
-              >
-                {g.project} <span className="hud-dim">{g.count}</span>
-              </button>
-            );
-          })}
-          {statusFilter && (
-            <button className="chip on" onClick={() => setStatusFilter("")}>
-              {glyphOf(statusFilter)} {statusFilter} ×
-            </button>
-          )}
-          {domainFilter && (
-            <button className="chip on" onClick={() => setDomainFilter("")}>
-              domain:{domainFilter} ×
-            </button>
-          )}
-          {phaseFilter && (
-            <button className="chip on" onClick={() => setPhaseFilter("")}>
-              phase:{phaseFilter} ×
-            </button>
-          )}
-          {treesOnly && (
-            <button className="chip on" onClick={() => setTreesOnly(false)}>
-              Trees ({layout.branches.length}) ×
-            </button>
-          )}
-          {isolatedBranchRootId && (
+      {/* Table-only project filter strip (Map mode uses the unified X-synced Territory Horizon Rail!) */}
+      {viewMode === "table" && (
+        <div className="hud-bottom">
+          <div className="hud-pill chips-pill">
             <button
-              className="chip on"
-              onClick={() => {
-                setIsolatedBranchRootId(null);
-                setResetSeq((s) => s + 1);
-              }}
+              className={"chip" + (!visibleGroups ? " on" : "")}
+              onClick={() => setVisibleGroups(null)}
             >
-              ◉ Isolated branch ×
+              All ({layout.nodes.length})
             </button>
-          )}
+            {topGroups.map((g) => {
+              const on = visibleGroups?.has(g.project) ?? false;
+              return (
+                <button
+                  key={g.project}
+                  className={"chip" + (on ? " on" : "")}
+                  onClick={() => toggleGroupChip(g.project)}
+                >
+                  {g.project} <span className="hud-dim">{g.count}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
+      )}
 
-        <div className="hud-hint">
-          {loading
-            ? "Loading…"
-            : error
-              ? error
-              : "1× click: Focus Bloom · 2× click: task window · click spine/ruler: time slice · Esc: fold back · B: atlas"}
-        </div>
+      {/* Subtle status pill ONLY when loading or error occurs */}
+      {(loading || error) && (
+        <div className="hud-status-pill">{loading ? "Loading board…" : error}</div>
+      )}
+
+      {/* Quiet Bottom-Right Canvas Gestures & Hotkey Cheatsheet Button (?) */}
+      <div className="help-dock">
+        {helpOpen && (
+          <div className="help-popover" role="dialog" aria-label="Canvas gestures and shortcuts">
+            <div className="help-pop-head">
+              <span>Canvas &amp; Shortcuts</span>
+              <button className="hud-x" onClick={() => setHelpOpen(false)} aria-label="Close help">
+                ×
+              </button>
+            </div>
+            <div className="help-grid">
+              <span>Focus Bloom tree</span><kbd>1× click</kbd>
+              <span>Open task window</span><kbd>2× click</kbd>
+              <span>Time slice (all / project)</span><kbd>Click ruler / spine</kbd>
+              <span>Expand / fold single gap</span><kbd>Click 〰 seam</kbd>
+              <span>Filter / focus project</span><kbd>1× / 2× Horizon</kbd>
+              <div className="help-div" />
+              <span>Home overview reset</span><kbd>0</kbd>
+              <span>Zoom overview / mid / detail</span><kbd>1 · 2 · 3</kbd>
+              <span>Fold / unfold all gaps</span><kbd>G</kbd>
+              <span>Invert time direction</span><kbd>T</kbd>
+              <span>Edges / Trees only</span><kbd>E · V</kbd>
+              <span>Branches / Pulse / Table</span><kbd>B · P · M</kbd>
+              <span>Locate active agent</span><kbd>A</kbd>
+              <span>Search</span><kbd>⌘K · /</kbd>
+              <span>Step back / Close</span><kbd>Esc</kbd>
+            </div>
+          </div>
+        )}
+        <button
+          className={"help-btn tip-wrap tip-top tip-right" + (helpOpen ? " on" : "")}
+          onClick={() => setHelpOpen((v) => !v)}
+          aria-label="Canvas gestures and shortcuts"
+        >
+          <IconHelp size={14} />
+          <span className="hud-tip">
+            <span>Canvas Gestures &amp; Shortcuts</span>
+            <kbd>?</kbd>
+          </span>
+        </button>
       </div>
 
       {/* Floating Draggable Branches Atlas & Scope Lenses Window */}

@@ -13,11 +13,13 @@ export const HOUR_MS = 3_600_000;
 export type TimeDirection = "up" | "down"; // "up" = oldest at bottom, newest rising up
 
 export type TimeFold = {
+  key: string;
   startMs: number;
   endMs: number;
   gapMs: number;
   yStart: number; // world Y of startMs
   yEnd: number; // world Y of endMs
+  expanded?: boolean;
 };
 
 export type TimeSegment = {
@@ -26,6 +28,7 @@ export type TimeSegment = {
   uStart: number; // compressed monotonic coordinate in "visual days" from 0
   uEnd: number;
   folded: boolean;
+  gapKey?: string;
 };
 
 export type TimeScale = {
@@ -41,6 +44,7 @@ export type TimeScale = {
   focusMode: boolean;
   segments: TimeSegment[];
   folds: TimeFold[];
+  gaps: TimeFold[]; // all idle gaps (both folded seams AND individually expanded spans)
   timeToY: (ms: number) => number;
   yToTime: (y: number) => number;
 };
@@ -83,6 +87,7 @@ export function buildTimeScale(
   timestampsMs: number[],
   opts: {
     foldGaps: boolean;
+    unfoldedGapKeys?: Set<string>;
     direction: TimeDirection;
     basePxPerDay?: number;
     minGapDays?: number;
@@ -123,9 +128,10 @@ export function buildTimeScale(
   // In focusMode, fold every gap between focus-lineage anchors (> ~11h) so the entire connected
   // tree + edge chain gathers into a single screen while preserving strict chronological order.
   const anchors = focusMode ? [minMs, ...focusValid, maxMs] : combined;
-  const shouldFold = (opts.foldGaps || focusMode) && anchors.length >= 2;
+  const detectGaps = anchors.length >= 2;
+  const unfoldedKeys = opts.unfoldedGapKeys;
 
-  if (!shouldFold) {
+  if (!detectGaps) {
     const days = Math.max(1, (maxMs - minMs) / DAY_MS);
     segments.push({ startMs: minMs, endMs: maxMs, uStart: 0, uEnd: days, folded: false });
     uCursor = days;
@@ -151,14 +157,23 @@ export function buildTimeScale(
           });
           uCursor += activeDays;
 
+          const gapKey = `gap:${Math.round(activeEnd)}:${Math.round(nextStart)}`;
+          const isFolded = focusMode
+            ? true
+            : opts.foldGaps && !(unfoldedKeys?.has(gapKey) ?? false);
+          const spanVisualDays = isFolded
+            ? foldVisualDays
+            : Math.max(foldVisualDays, (nextStart - activeEnd) / DAY_MS);
+
           segments.push({
             startMs: activeEnd,
             endMs: nextStart,
             uStart: uCursor,
-            uEnd: uCursor + foldVisualDays,
-            folded: true,
+            uEnd: uCursor + spanVisualDays,
+            folded: isFolded,
+            gapKey,
           });
-          uCursor += foldVisualDays;
+          uCursor += spanVisualDays;
           segStart = nextStart;
         }
       }
@@ -231,15 +246,19 @@ export function buildTimeScale(
     return uToMs(u);
   };
 
-  const folds: TimeFold[] = segments
-    .filter((s) => s.folded)
+  const gaps: TimeFold[] = segments
+    .filter((s) => Boolean(s.gapKey))
     .map((s) => ({
+      key: s.gapKey as string,
       startMs: s.startMs,
       endMs: s.endMs,
       gapMs: s.endMs - s.startMs,
       yStart: timeToY(s.startMs),
       yEnd: timeToY(s.endMs),
+      expanded: !s.folded,
     }));
+
+  const folds: TimeFold[] = gaps.filter((g) => !g.expanded);
 
   return {
     minMs,
@@ -254,6 +273,7 @@ export function buildTimeScale(
     focusMode,
     segments,
     folds,
+    gaps,
     timeToY,
     yToTime,
   };

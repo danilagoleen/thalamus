@@ -466,4 +466,40 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
     // Balanced tree: second unrelated topic bough balances onto the opposite hemisphere
     expect(layout.byId.get("other_r")!.side).toBe(-s);
   });
+
+  it("v0.10 per-gap direct unfold expands ONLY the selected gap while preserving chronology", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "t1", title: "Sprint 1", created_at: "2026-10-01T00:00:00Z" }),
+      makeNode({ id: "t2", title: "Sprint 2", created_at: "2026-10-12T00:00:00Z" }), // 11d gap
+      makeNode({ id: "t3", title: "Sprint 3", created_at: "2026-10-25T00:00:00Z" }), // 13d gap
+    ];
+    const allFolded = buildMaceLayout(nodes, [], { direction: "up", foldGaps: true });
+    expect(allFolded.timeScale.gaps.length).toBe(2);
+    expect(allFolded.timeScale.folds.length).toBe(2);
+
+    const firstGap = allFolded.timeScale.gaps[0];
+    const secondGap = allFolded.timeScale.gaps[1];
+    const span1Folded = Math.abs(firstGap.yEnd - firstGap.yStart);
+    const span2Folded = Math.abs(secondGap.yEnd - secondGap.yStart);
+
+    // Unfold ONLY the first gap
+    const oneExpanded = buildMaceLayout(nodes, [], {
+      direction: "up",
+      foldGaps: true,
+      unfoldedGapKeys: new Set([firstGap.key]),
+    });
+    expect(oneExpanded.timeScale.gaps.length).toBe(2);
+    expect(oneExpanded.timeScale.folds.length).toBe(1);
+    expect(oneExpanded.timeScale.gaps[0].expanded).toBe(true);
+    expect(oneExpanded.timeScale.gaps[1].expanded).toBe(false);
+
+    const span1Exp = Math.abs(oneExpanded.timeScale.gaps[0].yEnd - oneExpanded.timeScale.gaps[0].yStart);
+    const span2Exp = Math.abs(oneExpanded.timeScale.gaps[1].yEnd - oneExpanded.timeScale.gaps[1].yStart);
+    expect(span1Exp).toBeGreaterThan(span1Folded * 8);
+    expect(span2Exp).toBeCloseTo(span2Folded, 4);
+
+    // Strict chronological Y ordering preserved (t3 newest at top < t2 < t1 oldest at bottom)
+    expect(oneExpanded.byId.get("t3")!.y).toBeLessThan(oneExpanded.byId.get("t2")!.y);
+    expect(oneExpanded.byId.get("t2")!.y).toBeLessThan(oneExpanded.byId.get("t1")!.y);
+  });
 });

@@ -34,7 +34,7 @@ become a second writer to the live board.
 
 ---
 
-## Scientific, Mathematical & Visual Design References (v0.2–v0.9)
+## Scientific, Mathematical & Visual Design References (v0.2–v0.10)
 
 Curated theoretical foundations applied across THALAMUS β for future papers, talks, and architecture presentations:
 
@@ -51,3 +51,5 @@ Curated theoretical foundations applied across THALAMUS β for future papers, ta
 | **Jacques Bertin** — *Sémiologie Graphique* | 1967 | **Visual variable hierarchy:** planar position `(X, Y)` outranks size, shape, texture, and color; never fabricate links for visual symmetry. | Strict spatial grammar (`Y` = time, `|x - trunkX|` = hierarchy depth, hemisphere = Gemma Fiedler semantic pole), shape-encoded statuses (`●`, `○`, `◉`, `◆`, `◌`), and honest single-epic rendering (`THALAMUS-BETA` has zero vertical axis). |
 | **VETKA 3D UI** — *Label Championship & Adaptive Foveated LOD* (`client/src/utils/labelScoring.ts`, `lod.ts`) | 2026 | Hard Chain Gate (`childCount ≤ 1 → score 0` at overview), inverse-density Google Maps label cap (`6..24`), `+10%` score hysteresis, and smoothstep center-to-edge foveation. | Ported to 2D Canvas (`src/engine/labelChampionship.ts`) to keep overview maps calm (~4–8 landmarks) and prevent label popping during camera motion. |
 | **VETKA Summer Blueprint** (`12_process-context_nano-10.jpg`, `07_Context and Pipelines`) | 2026 | Project timeline spine growing upward in time with outward radial boughs (`1 → 2 → 3 → 4 → 5 → GOAL`) and fractal `8–9` LOD (`8–9 trees → 8–9 boughs → 8–9 subtasks`). | Direct structural inspiration for the radial-depth canopy and project timeline spine architecture. |
+| **Ben Shneiderman** — *Direct Manipulation: A Step Beyond Programming Languages* (IEEE Computer) | 1983 | Replace indirect toolbar buttons and duplicate chrome with direct interaction on the visual objects of interest themselves (rapid, reversible, immediate visual feedback). | **v0.10 Direct Manipulation HUD:** removed top `Gaps` button & bottom project dock; clicking any `[〰 Xd]` zigzag seam on the Y-axis unfolds/folds that individual gap; clicking any project on the single-line X-synced Territory Horizon Rail filters (1×) or focuses (2×) it; off-screen game-HUD edge arrows (`‹` / `›`) glide straight to off-screen territories. |
+| **Don Norman** — *The Design of Everyday Things* (*Signifiers, Affordances & Conceptual Models*) | 1988 / 2013 | Every visible signifier should earn its pixel without redundant text noise; pair clean iconic signifiers with immediate discoverable feedback. | **v0.10 HUD Semiotics & Brand Mark:** minimalist 7-primitive VETKA-lineage Theta (`Θ`) SVG logo serving as the `Home` reset button (`0`), unified `1.35px` linear white SVG iconography replacing verbose HUD text, Premiere Pro-style fast obsidian tooltips (`Function Name  [Key]`), and quiet `?` gesture cheatsheet. |
