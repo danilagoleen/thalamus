@@ -18,13 +18,11 @@ import {
 } from "../engine/maceLayout";
 import {
   buildVascularPath,
-  computeHoltenTrunkBeta,
   sampleVascularPath,
   type VascularPathGeometry,
 } from "../engine/spectral";
 import {
   buildRulerTicks,
-  DAY_MS,
   formatDateTime,
   formatDuration,
   formatGapLabel,
@@ -62,8 +60,9 @@ type Props = {
   onSelectBranch?: (rootId: string) => void;
   onCameraChange?: (tier: ZoomTier, zoom: number, effectivePxPerDay: number) => void;
   playheadMs?: number | null;
+  playheadProject?: string | null;
   playheadWindowHours?: number;
-  onSetPlayheadMs?: (ms: number | null) => void;
+  onSetPlayheadMs?: (ms: number | null, project?: string | null) => void;
   focusRequest?: { id: string; seq: number } | null;
   resetSeq?: number;
   zoomRequest?: { zoom: number; seq: number } | null;
@@ -86,6 +85,15 @@ type CanopyHit = {
 type EdgeHit = {
   sel: SelectedEdge;
   pts: [number, number][];
+};
+
+type SpineHit = {
+  project: string;
+  sx: number;
+  y0: number;
+  y1: number;
+  x0: number;
+  x1: number;
 };
 
 const RULER_W = 64;
@@ -189,16 +197,6 @@ function sampleProjectSpineX(
   const i0 = Math.min(n - 2, Math.floor(f));
   const frac = f - i0;
   return profile[i0].cx + (profile[i0 + 1].cx - profile[i0].cx) * frac;
-}
-
-function deterministicStrandOffset(id: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < id.length; i++) {
-    h ^= id.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const slot = ((h >>> 0) % 13) - 6; // -6..+6
-  return slot * 1.45; // ±8.7px living silk vascular bundle spread (never collapses to a 1px rod!)
 }
 
 /**
@@ -403,6 +401,7 @@ export default function MaceCanvas({
   onSelectBranch,
   onCameraChange,
   playheadMs = null,
+  playheadProject = null,
   playheadWindowHours = 24,
   onSetPlayheadMs,
   focusRequest,
@@ -568,6 +567,14 @@ export default function MaceCanvas({
   const bloomStartMsRef = useRef<number>(0);
   const lastFrameMsRef = useRef<number>(0);
   const rulerHoverYRef = useRef<number | null>(null);
+  const spineHoverRef = useRef<{
+    project: string;
+    sx: number;
+    sy: number;
+    x0: number;
+    x1: number;
+    ms: number;
+  } | null>(null);
   const hysteresisRef = useRef(createLabelHysteresisState());
   const labelStatsRef = useRef({ cap: 8, drawn: 0 });
   const trunkHuggingRef = useRef<number>(0);
@@ -788,6 +795,7 @@ export default function MaceCanvas({
   const hitListRef = useRef<NodeHit[]>([]);
   const edgeHitsRef = useRef<EdgeHit[]>([]);
   const canopyHitsRef = useRef<CanopyHit[]>([]);
+  const spineHitsRef = useRef<SpineHit[]>([]);
   const lastCamReportRef = useRef<string>("");
 
   const renderFrame = useCallback(() => {
@@ -983,7 +991,7 @@ export default function MaceCanvas({
       ctx.restore();
     }
 
-    // 2c. Interactive Playhead Time Slice Band
+    // 2c. Interactive Playhead Time Slice Band (global across board OR scoped strictly to one Project Territory!)
     if (playheadMs !== null) {
       const halfMs = playheadWindowHours * HOUR_MS;
       const pyCenter = toScreenY(layout.timeScale.timeToY(playheadMs), cam, h);
@@ -991,14 +999,43 @@ export default function MaceCanvas({
       const pyB = toScreenY(layout.timeScale.timeToY(playheadMs + halfMs), cam, h);
       const bandTop = Math.min(pyA, pyB);
       const bandH = Math.max(4, Math.abs(pyB - pyA));
-      ctx.fillStyle = "rgba(220, 222, 228, 0.065)";
-      ctx.fillRect(RULER_W, bandTop, w - RULER_W, bandH);
-      ctx.strokeStyle = "rgba(232, 234, 240, 0.52)";
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(RULER_W, pyCenter);
-      ctx.lineTo(w, pyCenter);
-      ctx.stroke();
+
+      const scopedReg = playheadProject ? layout.countryByProject.get(playheadProject) : undefined;
+      const bandX0 = scopedReg ? Math.max(RULER_W, toScreenX(scopedReg.x0, cam, w) - 10) : RULER_W;
+      const bandX1 = scopedReg ? Math.min(w, toScreenX(scopedReg.x1, cam, w) + 10) : w;
+
+      if (bandX1 > bandX0) {
+        ctx.save();
+        ctx.fillStyle = scopedReg ? "rgba(232, 236, 248, 0.085)" : "rgba(220, 222, 228, 0.065)";
+        ctx.fillRect(bandX0, bandTop, bandX1 - bandX0, bandH);
+        ctx.strokeStyle = scopedReg ? "rgba(242, 244, 252, 0.78)" : "rgba(232, 234, 240, 0.52)";
+        ctx.lineWidth = scopedReg ? 1.25 : 1.1;
+        ctx.beginPath();
+        ctx.moveTo(bandX0, pyCenter);
+        ctx.lineTo(bandX1, pyCenter);
+        ctx.stroke();
+
+        // Crisp bracket ticks on project territory edges + bright crosshair pip on its timeline spine
+        if (scopedReg) {
+          ctx.strokeStyle = "rgba(234, 238, 248, 0.42)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(bandX0 + 0.5, bandTop);
+          ctx.lineTo(bandX0 + 0.5, bandTop + bandH);
+          ctx.moveTo(bandX1 - 0.5, bandTop);
+          ctx.lineTo(bandX1 - 0.5, bandTop + bandH);
+          ctx.stroke();
+
+          const spineX = toScreenX(scopedReg.trunkX, cam, w);
+          if (spineX >= RULER_W && spineX <= w) {
+            ctx.fillStyle = "#f8f9fc";
+            ctx.beginPath();
+            ctx.arc(spineX, pyCenter, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
     }
 
     // Gap-fold seams (anti-stacked)
@@ -1047,12 +1084,20 @@ export default function MaceCanvas({
       ctx.fillText(lbl, RULER_W + 15, yMid);
     }
 
-    // 3. Real Per-Project Time Spines, Origin Root Anchors & Deferred Top-Priority Project Landmarks
+    // 3. v0.9 Calibrated 1px Per-Project Timeline Spines + Tufte Rug-Plot Event Ticks
+    //    + Honest Horizontal Epic Birth Leaders (ZERO fake glowing trunk column!)
     const placedBoxes: [number, number, number, number][] = [];
     // Separate box list for UI text labels (landmarks, crown pills, beacons, winning labels)
     // so Label Championship winners never get blocked by tiny background dots while staying 100% collision-free!
     const textBoxes: [number, number, number, number][] = [];
     const placedBeaconBadges: { role: string; sx: number; sy: number }[] = [];
+    const spineHits: SpineHit[] = [];
+    const deferredSpineDates: {
+      sx: number;
+      sy: number;
+      label: string;
+      alpha: number;
+    }[] = [];
     const deferredProjectLandmarks: {
       project: string;
       scx: number;
@@ -1064,6 +1109,7 @@ export default function MaceCanvas({
       isFocusedProj: boolean;
     }[] = [];
     const dir = layout.timeScale.direction;
+    const hoveredSpine = spineHoverRef.current;
 
     for (const c of visibleCountries) {
       const sx0 = toScreenX(c.x0, cam, w);
@@ -1078,102 +1124,151 @@ export default function MaceCanvas({
       const scx = toScreenX(c.trunkX, cam, w);
       const sLatestY = toScreenY(c.latestY, cam, h);
       const isFocusedProj = focusedProject === c.project;
+      const isSpineHovered = hoveredSpine?.project === c.project;
+      const isPlayheadProj = playheadMs !== null && playheadProject === c.project;
 
-      // v0.8 HYBRID MULTI-EPIC VASCULAR HAZE & SOFT ROOT JOINS:
-      // - Strictly ONLY on multi-epic projects (>= 2 independent roots inside one project_id)!
-      // - ZERO haze or fake pipe on single-epic projects like THALAMUS-BETA!
-      // - No harsh metal-pipe double rims: a whisper-soft organic vascular shadow behind the
-      //   real braided long-span parent->child & intra-project task_edges veins!
+      // v0.9 CALIBRATED 1px PER-PROJECT TIMELINE SPINE + TUFTE RUG-PLOT:
+      // - Strictly on multi-epic projects (>= 2 independent roots): replaces the fake glowing trunk
+      //   column with an authentic, interactive Per-Project Timeline Axis displaying ONLY THIS
+      //   project's own task timestamps (rug-plot micro-ticks) and honest horizontal birth leaders!
+      // - Single-epic projects like THALAMUS-BETA stay 100% clean (zero vertical pipe!).
       const trunkSpan = Math.abs(sLatestY - sOriginY);
-      if (isMultiEpic && trunkSpan > 8 && c.trunkProfile.length >= 2) {
-        const hazeBase = tier === "countries" ? 0.068 : 0.052;
-        const hazeAlpha = hazeBase * (1 - focusDim) + (isFocusedProj ? 0.095 : 0.014) * focusDim;
-        const widthScale = tier === "countries" ? 1.15 : tier === "cities" ? 1.05 : 0.9;
+      if (isMultiEpic && trunkSpan > 8) {
+        const yTop = Math.min(sOriginY, sLatestY);
+        const yBot = Math.max(sOriginY, sLatestY);
+        const spineX = Math.round(scx) + 0.5;
 
-        const pts = c.trunkProfile.map((st) => ({
-          sy: toScreenY(st.y, cam, h),
-          hw: Math.max(3.5, st.halfWidth * widthScale),
-        }));
+        // Register clickable hit zone along this project's timeline spine
+        if (scx >= RULER_W - 8 && scx <= w + 8 && yBot >= 44 && yTop <= h - 36) {
+          spineHits.push({
+            project: c.project,
+            sx: scx,
+            y0: yTop,
+            y1: yBot,
+            x0: sx0,
+            x1: sx1,
+          });
+        }
 
-        const maxHw = Math.max(...pts.map((p) => p.hw), 8);
-        const traceSide = (sign: -1 | 1, reverse: boolean, moveFirst: boolean) => {
-          const n = pts.length;
-          if (!reverse) {
-            const x0 = scx + sign * pts[0].hw;
-            const y0 = pts[0].sy;
-            if (moveFirst) ctx.moveTo(x0, y0);
-            else ctx.lineTo(x0, y0);
-            for (let i = 1; i < n - 1; i++) {
-              const xc = scx + sign * pts[i].hw;
-              const yc = pts[i].sy;
-              const xn = scx + sign * pts[i + 1].hw;
-              const yn = pts[i + 1].sy;
-              ctx.quadraticCurveTo(xc, yc, (xc + xn) * 0.5, (yc + yn) * 0.5);
-            }
-            ctx.lineTo(scx + sign * pts[n - 1].hw, pts[n - 1].sy);
-          } else {
-            const xLast = scx + sign * pts[n - 1].hw;
-            const yLast = pts[n - 1].sy;
-            if (moveFirst) ctx.moveTo(xLast, yLast);
-            else ctx.lineTo(xLast, yLast);
-            for (let i = n - 2; i >= 1; i--) {
-              const xc = scx + sign * pts[i].hw;
-              const yc = pts[i].sy;
-              const xp = scx + sign * pts[i - 1].hw;
-              const yp = pts[i - 1].sy;
-              ctx.quadraticCurveTo(xc, yc, (xc + xp) * 0.5, (yc + yp) * 0.5);
-            }
-            ctx.lineTo(scx + sign * pts[0].hw, pts[0].sy);
-          }
-        };
+        const baseAxisAlpha = isSpineHovered || isPlayheadProj
+          ? 0.66
+          : tier === "streets"
+            ? 0.24
+            : 0.30;
+        const axisAlpha =
+          baseAxisAlpha * (1 - focusDim) +
+          (isFocusedProj || isSpineHovered || isPlayheadProj ? 0.52 : 0.08) * focusDim;
 
         ctx.save();
-        const hazeGrad = ctx.createLinearGradient(scx - maxHw, 0, scx + maxHw, 0);
-        hazeGrad.addColorStop(0, "rgba(220, 224, 238, 0)");
-        hazeGrad.addColorStop(0.5, `rgba(224, 228, 242, ${hazeAlpha})`);
-        hazeGrad.addColorStop(1, "rgba(220, 224, 238, 0)");
+        // 1px architectural timeline hairline
+        ctx.strokeStyle = `rgba(218, 222, 234, ${axisAlpha})`;
+        ctx.lineWidth = isSpineHovered || isPlayheadProj ? 1.25 : 0.9;
         ctx.beginPath();
-        traceSide(-1, false, true);
-        traceSide(1, true, false);
-        ctx.closePath();
-        ctx.fillStyle = hazeGrad;
-        ctx.fill();
+        ctx.moveTo(spineX, yTop);
+        ctx.lineTo(spineX, yBot);
+        ctx.stroke();
 
-        // Whisper-delicate organic root joins so independent parent_id=NULL epics feel rooted in the vascular river
-        const baseShoulder = tier === "countries" ? 0.16 : 0.13;
+        // Calibrated end-caps (reads unmistakably as a precision ruler/timeline, never a tree pole!)
+        const capW = isSpineHovered || isPlayheadProj ? 5 : 3.5;
+        ctx.strokeStyle = `rgba(224, 228, 240, ${Math.min(0.85, axisAlpha * 1.45)})`;
+        ctx.lineWidth = 0.95;
+        ctx.beginPath();
+        ctx.moveTo(spineX - capW, Math.round(sOriginY) + 0.5);
+        ctx.lineTo(spineX + capW, Math.round(sOriginY) + 0.5);
+        ctx.moveTo(spineX - capW, Math.round(sLatestY) + 0.5);
+        ctx.lineTo(spineX + capW, Math.round(sLatestY) + 0.5);
+        ctx.stroke();
+
+        // Edward Tufte (1983) Rug-Plot Micro-Ticks — strictly THIS project's own task timestamps!
+        let lastTickScreenY = -1e9;
+        let lastDateStampY = -1e9;
+        const sortedTicks =
+          dir === "up"
+            ? [...c.eventTicks].sort((a, b) => toScreenY(a.y, cam, h) - toScreenY(b.y, cam, h))
+            : c.eventTicks;
+        for (const tk of sortedTicks) {
+          const sy = toScreenY(tk.y, cam, h);
+          if (sy < 46 || sy > h - 40) continue;
+          const isImportant = tk.epicBirthCount > 0 || tk.hasActive || tk.hasAlert || tk.count >= 3;
+          if (!isImportant && Math.abs(sy - lastTickScreenY) < 2.2) continue;
+          lastTickScreenY = sy;
+
+          const baseLen = tk.epicBirthCount > 0
+            ? 4.8
+            : Math.min(4.2, 2.0 + Math.sqrt(tk.count) * 0.72);
+          const leftLen = tk.dominantSide === 1 ? baseLen * 0.55 : baseLen;
+          const rightLen = tk.dominantSide === -1 ? baseLen * 0.55 : baseLen;
+          const strength = Math.min(1, 0.30 + Math.sqrt(tk.count) * 0.14 + (tk.epicBirthCount > 0 ? 0.24 : 0));
+          const tickAlpha =
+            strength * (isSpineHovered || isPlayheadProj ? 0.95 : 0.78) * (1 - focusDim) +
+            (isFocusedProj || isSpineHovered || isPlayheadProj ? strength * 0.85 : 0.08) * focusDim;
+
+          const yCrisp = Math.round(sy) + 0.5;
+          ctx.strokeStyle = tk.hasActive
+            ? `rgba(248, 250, 255, ${Math.min(0.95, tickAlpha + 0.2)})`
+            : tk.hasAlert
+              ? `rgba(200, 116, 120, ${Math.min(0.88, tickAlpha + 0.14)})`
+              : `rgba(222, 226, 238, ${tickAlpha})`;
+          ctx.lineWidth = tk.epicBirthCount > 0 || tk.hasActive ? 1.05 : 0.85;
+          ctx.beginPath();
+          ctx.moveTo(spineX - leftLen, yCrisp);
+          ctx.lineTo(spineX + rightLen, yCrisp);
+          ctx.stroke();
+
+          // Whisper-quiet per-project burst date stamps in Cities/Streets (collision-checked later against textBoxes!)
+          if (
+            tier !== "countries" &&
+            (tk.epicBirthCount > 0 || tk.count >= 4) &&
+            Math.abs(sy - lastDateStampY) >= 96 &&
+            sy >= 68 &&
+            sy <= h - 64 &&
+            (!hasFocus || isFocusedProj)
+          ) {
+            lastDateStampY = sy;
+            deferredSpineDates.push({
+              sx: spineX,
+              sy,
+              label: formatShortDate(tk.ms),
+              alpha: isSpineHovered || isPlayheadProj ? 0.72 : tier === "streets" ? 0.42 : 0.48,
+            });
+          }
+        }
+
+        // Semantically Honest Horizontal Birth Leaders for `parent_id = NULL` Epic Roots:
+        // Connects each independent epic directly to its exact `created_at` height `ey` on the project's
+        // timeline spine (ZERO fake downward parent-child sweep!).
+        const baseLeader = tier === "countries" ? 0.20 : 0.16;
         for (const eid of c.epicIds) {
           const en = layout.byId.get(eid);
           if (!en || !visible.has(eid)) continue;
           const ep = worldPosOf(en);
           const ex = toScreenX(ep.x, cam, w);
           const ey = toScreenY(ep.y, cam, h);
+          if (ey < 40 || ey > h - 32) continue;
+
           const inLin = lineage?.allHighlighted.has(eid) ?? false;
           const isHov = hoverAlpha > 0.02 && hGlow.ids.has(eid);
-          const sAlpha = inLin
-            ? baseShoulder * (1 - focusDim) + 0.52 * focusDim
+          const lAlpha = inLin
+            ? baseLeader * (1 - focusDim) + 0.64 * focusDim
             : isHov
-              ? baseShoulder + hoverAlpha * 0.34
-              : baseShoulder * (1 - focusDim) + 0.025 * focusDim;
-          const spineAnchorY =
-            dir === "up"
-              ? Math.min(sOriginY, ey + 34)
-              : Math.max(sOriginY, ey - 34);
-          const wJoin = Math.min(2.2, 0.9 + Math.sqrt(en.subtreeSize) * 0.18);
-          const wTip = Math.min(1.4, 0.55 + Math.sqrt(en.subtreeSize) * 0.11);
-          drawTaperedBezier(
-            ctx,
-            scx,
-            spineAnchorY,
-            scx,
-            ey + (spineAnchorY - ey) * 0.28,
-            scx + (ex - scx) * 0.55,
-            ey,
-            ex,
-            ey,
-            wJoin,
-            wTip,
-            `rgba(218, 222, 234, ${sAlpha})`,
-          );
+              ? baseLeader + hoverAlpha * 0.42
+              : isSpineHovered
+                ? baseLeader * 1.45
+                : baseLeader * (1 - focusDim) + 0.03 * focusDim;
+
+          const yCrisp = Math.round(ey) + 0.5;
+          ctx.strokeStyle = `rgba(218, 222, 234, ${lAlpha})`;
+          ctx.lineWidth = inLin ? 1.15 : isHov ? 1.05 : 0.8;
+          ctx.beginPath();
+          ctx.moveTo(spineX, yCrisp);
+          ctx.lineTo(ex, yCrisp);
+          ctx.stroke();
+
+          // Calibrated birth pip on the timeline axis right at this epic's birth date
+          ctx.fillStyle = `rgba(232, 236, 246, ${Math.min(0.92, lAlpha * 1.65)})`;
+          ctx.beginPath();
+          ctx.arc(spineX, yCrisp, inLin || isHov ? 2.1 : 1.45, 0, Math.PI * 2);
+          ctx.fill();
         }
         ctx.restore();
       }
@@ -1222,8 +1317,8 @@ export default function MaceCanvas({
 
       // Top Territory Landmark Header (centered over the fluffed-out project canopy!)
       if (showMinor && !originNearby && (tier === "countries" || !anchorVisible)) {
-        const crownWorldY = dir === "up" ? c.yMin - 24 : c.yMax + 24;
-        const sCrownY = Math.max(66, Math.min(h - 68, toScreenY(crownWorldY, cam, h)));
+        const crownWorldY = dir === "up" ? c.yMin - 34 : c.yMax + 34;
+        const sCrownY = Math.max(58, Math.min(h - 68, toScreenY(crownWorldY, cam, h)));
         const crownAlpha = hasFocus
           ? isFocusedProj
             ? 0.92
@@ -1244,6 +1339,7 @@ export default function MaceCanvas({
         });
       }
     }
+    spineHitsRef.current = spineHits;
 
     // 3b. Subtle Open Botanical Crown Arches (NO narrow glass test-tube boxes!)
     // Only wide genuinely branching crowns (`subtreeSize >= 6 && bw >= 36`) or the active bloomed branch get a whisper-light open arch.
@@ -1374,11 +1470,9 @@ export default function MaceCanvas({
 
     for (const b of layout.branches) drawCrownArch(b);
 
-    // 4. Unified Hybrid Vascular + Outward MACE Bezier Solver (shared identically by Pass 4
-    //    folded hubs & Pass 5 parent -> child -> ZERO curve snap across Countries / Cities / Streets!):
-    //    - Short & medium links: Screenshot-2 outward-swelling MACE Bezier arcs!
-    //    - Long-span links (> 4d): curve smoothly INTO the shared project vascular river (`trunkX + strandOffset`)
-    //      with silky multi-strand bundling (`β <= 0.68`) so real edges themselves weave the living trunk!
+    // 4. v0.9 Unified Pure Outward-Swelling MACE Bezier Solver (shared identically by Pass 4
+    //    folded hubs & Pass 5 parent -> child -> ZERO curve snap across Countries / Cities / Streets,
+    //    and ZERO inward-vs-outward Bernstein crossing conflict!):
     const resolveVascularGeom = (
       fromNode: LayoutNode,
       toNode: LayoutNode,
@@ -1386,37 +1480,17 @@ export default function MaceCanvas({
       fy: number,
       tx: number,
       ty: number,
-      inLin: boolean,
+      _inLin: boolean,
     ): { geom: VascularPathGeometry; isBraided: boolean } => {
       const isCross = fromNode.groupKey !== toNode.groupKey;
-      const deltaDays = Math.abs(toNode.createdMs - fromNode.createdMs) / DAY_MS;
-      const rawBeta = computeHoltenTrunkBeta(deltaDays, Math.abs(ty - fy), inLin, focusDim);
-      const regA = layout.countryByProject.get(fromNode.groupKey);
-      const regB = layout.countryByProject.get(toNode.groupKey);
-      const isSingleEpicSameProj = !isCross && (regA?.epicIds.length ?? 0) <= 1;
-      // Single-epic projects like THALAMUS-BETA stay pure open outward Bezier lotus!
-      const beta = isSingleEpicSameProj
-        ? 0
-        : isCross
-          ? Math.max(rawBeta, inLin ? 0.35 : 0.62)
-          : rawBeta;
-
-      const spineX0 = regA ? toScreenX(regA.trunkX, cam, w) : null;
-      const spineX1 = regB ? toScreenX(regB.trunkX, cam, w) : null;
-      const strandOffset = isCross ? 0 : deterministicStrandOffset(toNode.id);
       const geom = buildVascularPath({
         x0: fx,
         y0: fy,
         x1: tx,
         y1: ty,
-        beta,
-        spineX0,
-        spineX1,
-        strandOffset,
-        hemisphereSide: toNode.side || fromNode.side || 0,
         crossProject: isCross,
       });
-      return { geom, isBraided: geom.kind === "braided" };
+      return { geom, isBraided: false };
     };
 
     for (const hubId of foldedHubs) {
@@ -1725,53 +1799,8 @@ export default function MaceCanvas({
       }
     }
 
-    // 6a. Quiet Resting Intra-Project Vascular `task_edges` (v0.8 Hybrid):
-    //     Real same-project dependencies & relations braid softly through `trunkX + strandOffset`
-    //     at whisper alpha so the central trunk is physically woven from REAL database edges!
-    //     Cross-project edges stay 100% hidden at rest (revealed only on hover / Focus Bloom).
-    if (showEdges) {
-      const restEdgeAlpha =
-        (tier === "streets" ? 0.042 : 0.088) * (1 - focusDim) + 0.012 * focusDim;
-      if (restEdgeAlpha > 0.01) {
-        ctx.save();
-        ctx.lineWidth = 0.72;
-        ctx.strokeStyle = `rgba(216, 220, 234, ${restEdgeAlpha})`;
-        for (const e of layout.edges) {
-          const a = layout.byId.get(e.source_id);
-          const b = layout.byId.get(e.target_id);
-          if (!a || !b || a.groupKey !== b.groupKey) continue;
-          if (!isNodeFilteredIn(a) || !isNodeFilteredIn(b)) continue;
-          const reg = layout.countryByProject.get(a.groupKey);
-          if (!reg || reg.epicIds.length < 2) continue;
-
-          const pa = worldPosOf(a);
-          const pb = worldPosOf(b);
-          const ax = toScreenX(pa.x, cam, w);
-          const ay = toScreenY(pa.y, cam, h);
-          const bx = toScreenX(pb.x, cam, w);
-          const by = toScreenY(pb.y, cam, h);
-          if (
-            Math.max(ax, bx) < RULER_W - 60 ||
-            Math.min(ax, bx) > w + 60 ||
-            Math.max(ay, by) < -60 ||
-            Math.min(ay, by) > h + 60
-          ) {
-            continue;
-          }
-          const tx = toScreenX(reg.trunkX, cam, w) + deterministicStrandOffset(e.source_id + e.target_id);
-          const vBeta = 0.84;
-          const c1x = ax + (tx - ax) * vBeta;
-          const c1y = ay + (by - ay) * 0.2;
-          const c2x = bx + (tx - bx) * vBeta;
-          const c2y = by - (by - ay) * 0.2;
-          ctx.beginPath();
-          ctx.moveTo(ax, ay);
-          ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-    }
+    // 6a. At rest: ZERO resting intra-project task_edges cobweb!
+    //     `task_edges` reveal cleanly on calm hover or 1-click Focus Bloom (Pass 6b below).
 
     // Hover-revealed trunk-bundled task_edges (full predicate texture & arrowheads on hover!)
     if (showEdges && hoverAlpha > 0.02) {
@@ -2463,6 +2492,84 @@ export default function MaceCanvas({
     }
     labelStatsRef.current = { cap: champCap, drawn: drawnLabels };
 
+    // 8b. Whisper-quiet Per-Project Spine Date Stamps (strictly collision-checked against all cards & labels!)
+    if (deferredSpineDates.length > 0) {
+      ctx.save();
+      ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (const sd of deferredSpineDates) {
+        const tw = ctx.measureText(sd.label).width + 8;
+        const bx0 = sd.sx - tw / 2;
+        const by0 = sd.sy - 7;
+        const bx1 = sd.sx + tw / 2;
+        const by1 = sd.sy + 7;
+        if (bx0 < RULER_W + 6 || bx1 > w - 8) continue;
+        let collides = false;
+        for (const [ox0, oy0, ox1, oy1] of textBoxes) {
+          if (bx0 < ox1 && bx1 > ox0 && by0 < oy1 && by1 > oy0) {
+            collides = true;
+            break;
+          }
+        }
+        if (collides) continue;
+        textBoxes.push([bx0 - 2, by0 - 2, bx1 + 2, by1 + 2]);
+        drawRoundedRect(ctx, bx0, by0, tw, 14, 3);
+        ctx.fillStyle = "rgba(8, 9, 12, 0.86)";
+        ctx.fill();
+        ctx.strokeStyle = `rgba(212, 216, 228, ${sd.alpha * 0.42})`;
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+        ctx.fillStyle = `rgba(206, 210, 222, ${sd.alpha})`;
+        ctx.fillText(sd.label, sd.sx, sd.sy);
+      }
+      ctx.restore();
+    }
+
+    // 8c. Live Interactive Hover Scrub Marker on a Project Timeline Spine
+    if (hoveredSpine && hoveredSpine.sy >= 50 && hoveredSpine.sy <= h - 44) {
+      ctx.save();
+      const hx0 = Math.max(RULER_W, hoveredSpine.x0 - 6);
+      const hx1 = Math.min(w, hoveredSpine.x1 + 6);
+      const hy = Math.round(hoveredSpine.sy) + 0.5;
+      ctx.strokeStyle = "rgba(232, 236, 246, 0.28)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(hx0, hy);
+      ctx.lineTo(hx1, hy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Luminous pip on the project's timeline spine
+      ctx.fillStyle = "#f8f9fc";
+      ctx.beginPath();
+      ctx.arc(hoveredSpine.sx, hy, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Compact floating scrub pill: "▶ HARNESS · Nov 12 · click to slice"
+      const pillText = `▶ ${hoveredSpine.project} · ${formatShortDate(hoveredSpine.ms)} · slice`;
+      ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const pw = ctx.measureText(pillText).width + 14;
+      const ph = 18;
+      const px =
+        hoveredSpine.sx + 10 + pw < w - 10
+          ? hoveredSpine.sx + 10
+          : Math.max(RULER_W + 6, hoveredSpine.sx - 10 - pw);
+      const py = Math.max(54, Math.min(h - 48 - ph, hoveredSpine.sy - ph / 2));
+      drawRoundedRect(ctx, px, py, pw, ph, 4);
+      ctx.fillStyle = "rgba(14, 15, 19, 0.96)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(236, 240, 250, 0.62)";
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      ctx.fillStyle = "#f4f6fb";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(pillText, px + 7, py + ph / 2);
+      ctx.restore();
+    }
+
     ctx.restore();
 
     // 9. Crisp Interactive Left Y Time Ruler (precision architectural timeline scale — always legible & tactile!)
@@ -2594,6 +2701,7 @@ export default function MaceCanvas({
     showEdges,
     unfoldedIds,
     playheadMs,
+    playheadProject,
     playheadWindowHours,
     onCameraChange,
   ]);
@@ -2754,6 +2862,8 @@ export default function MaceCanvas({
           labelsDrawn: labelStatsRef.current.drawn,
           longSpanParentCount: layout.longSpanParentCount,
           trunkHuggingDrawn: trunkHuggingRef.current,
+          spineCount: spineHitsRef.current.length,
+          playheadProject,
           countries: layout.countries.map((c) => {
             const widths = c.trunkProfile.map((s) => s.halfWidth);
             return {
@@ -2762,6 +2872,7 @@ export default function MaceCanvas({
               originMs: c.originMs,
               originY: Math.round(c.originY),
               epicIds: c.epicIds,
+              eventTickCount: c.eventTicks.length,
               leftPoleLabel: c.leftPoleLabel,
               rightPoleLabel: c.rightPoleLabel,
               leftEpicCount: c.leftEpicCount,
@@ -2808,7 +2919,20 @@ export default function MaceCanvas({
           };
         });
       },
-      setPlayhead: (ms: number | null) => onSetPlayheadMs?.(ms),
+      getProjectSpine: (project: string) => {
+        const hit = spineHitsRef.current.find((s) => s.project === project);
+        const reg = layout.countryByProject.get(project);
+        if (!hit || !reg) return null;
+        return {
+          project: hit.project,
+          sx: Math.round(hit.sx),
+          y0: Math.round(hit.y0),
+          y1: Math.round(hit.y1),
+          midY: Math.round((hit.y0 + hit.y1) * 0.5),
+          tickCount: reg.eventTicks.length,
+        };
+      },
+      setPlayhead: (ms: number | null, project?: string | null) => onSetPlayheadMs?.(ms, project ?? null),
       findFutureCapsule: () => {
         const cap = layout.capsuleNodes.find((n) => n.capsuleIsFuture);
         return cap
@@ -2908,6 +3032,7 @@ export default function MaceCanvas({
     domainFilter,
     phaseFilter,
     isolatedBranchRootId,
+    playheadProject,
     frameBounds,
     renderFrame,
     onSelectNode,
@@ -2966,6 +3091,22 @@ export default function MaceCanvas({
       }
     }
     return null;
+  }, []);
+
+  // Per-Project Timeline Spine hit-testing (checked after nodes & canopies, before background edges!)
+  const hitTestSpine = useCallback((sx: number, sy: number): SpineHit | null => {
+    if (sx < RULER_W) return null;
+    let best: SpineHit | null = null;
+    let bestDist = 8.5;
+    for (const sp of spineHitsRef.current) {
+      if (sy < sp.y0 - 4 || sy > sp.y1 + 4) continue;
+      const d = Math.abs(sx - sp.sx);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = sp;
+      }
+    }
+    return best;
   }, []);
 
   const dragRef = useRef<{
@@ -3055,6 +3196,7 @@ export default function MaceCanvas({
       if (hoverId !== null) setHoverId(null);
       if (hoverEdge !== null) setHoverEdge(null);
       if (hoverBranchId !== null) setHoverBranchId(null);
+      if (spineHoverRef.current !== null) spineHoverRef.current = null;
       rulerHoverYRef.current = sy;
       renderFrame();
       return;
@@ -3066,6 +3208,10 @@ export default function MaceCanvas({
 
     const hitNode = hitTestNode(sx, sy);
     if (hitNode) {
+      if (spineHoverRef.current !== null) {
+        spineHoverRef.current = null;
+        renderFrame();
+      }
       setCursorStyle("pointer");
       if (hitNode !== hoverId) setHoverId(hitNode);
       if (hoverEdge !== null) setHoverEdge(null);
@@ -3077,6 +3223,10 @@ export default function MaceCanvas({
     if (hoverId !== null) setHoverId(null);
     const hitCanopy = hitTestCanopy(sx, sy);
     if (hitCanopy) {
+      if (spineHoverRef.current !== null) {
+        spineHoverRef.current = null;
+        renderFrame();
+      }
       setCursorStyle("pointer");
       if (hitCanopy !== hoverBranchId) setHoverBranchId(hitCanopy);
       if (hoverEdge !== null) setHoverEdge(null);
@@ -3085,10 +3235,40 @@ export default function MaceCanvas({
     }
     if (hoverBranchId !== null) setHoverBranchId(null);
 
+    // Check Per-Project Timeline Spine hover (after nodes & canopies, before thin background edges!)
+    const hitSp = hitTestSpine(sx, sy);
+    if (hitSp) {
+      if (hoverEdge !== null) setHoverEdge(null);
+      const wy = toWorldY(sy, camRef.current, size.h);
+      const ms = layout.timeScale.yToTime(wy);
+      spineHoverRef.current = {
+        project: hitSp.project,
+        sx: hitSp.sx,
+        sy,
+        x0: hitSp.x0,
+        x1: hitSp.x1,
+        ms,
+      };
+      setCursorStyle("crosshair");
+      setHoverPos(null);
+      renderFrame();
+      return;
+    }
+    if (spineHoverRef.current !== null) {
+      spineHoverRef.current = null;
+      renderFrame();
+    }
+
     const hitE = hitTestEdge(sx, sy);
-    setCursorStyle(hitE ? "pointer" : "grab");
-    if (!edgeEquals(hitE, hoverEdge)) setHoverEdge(hitE);
-    setHoverPos(hitE ? { x: e.clientX, y: e.clientY } : null);
+    if (hitE) {
+      setCursorStyle("pointer");
+      if (!edgeEquals(hitE, hoverEdge)) setHoverEdge(hitE);
+      setHoverPos({ x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (hoverEdge !== null) setHoverEdge(null);
+    setCursorStyle("grab");
+    setHoverPos(null);
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -3100,10 +3280,10 @@ export default function MaceCanvas({
     setCursorStyle(sx < RULER_W ? "ns-resize" : "grab");
 
     if (d && !d.moved && d.kind === "ruler") {
-      // Single click on left time ruler sets Interactive Playhead -> opens TimeSliceWindow!
+      // Single click on left time ruler sets Global Interactive Playhead -> opens All-projects TimeSliceWindow!
       const wy = toWorldY(sy, camRef.current, size.h);
       const ms = layout.timeScale.yToTime(wy);
-      onSetPlayheadMs?.(ms);
+      onSetPlayheadMs?.(ms, null);
       return;
     }
 
@@ -3126,6 +3306,14 @@ export default function MaceCanvas({
         else onSelectNode(hitCanopy);
         const bloom = computeFocusBloomTargets(layout, [hitCanopy], null);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
+        return;
+      }
+      // Single click on a Project Timeline Spine opens TimeSliceWindow scoped STRICTLY to that project!
+      const hitSp = hitTestSpine(sx, sy);
+      if (hitSp) {
+        const wy = toWorldY(sy, camRef.current, size.h);
+        const ms = layout.timeScale.yToTime(wy);
+        onSetPlayheadMs?.(ms, hitSp.project);
         return;
       }
       const hitE = hitTestEdge(sx, sy);
@@ -3170,6 +3358,10 @@ export default function MaceCanvas({
         onPointerUp={onPointerUp}
         onPointerLeave={() => {
           rulerHoverYRef.current = null;
+          if (spineHoverRef.current !== null) {
+            spineHoverRef.current = null;
+            renderFrame();
+          }
           setHoverId(null);
           setHoverEdge(null);
           setHoverBranchId(null);

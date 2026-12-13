@@ -89,8 +89,9 @@ export default function App() {
   const [foldedIds, setFoldedIds] = useState<Set<string>>(new Set());
   const activeAgentIdxRef = useRef(0);
 
-  // Interactive Playhead & floating TimeSliceWindow
+  // Interactive Playhead & floating TimeSliceWindow (global ruler OR per-project timeline spine)
   const [playheadMs, setPlayheadMs] = useState<number | null>(null);
+  const [playheadProject, setPlayheadProject] = useState<string | null>(null);
   const [playheadWindowHours, setPlayheadWindowHours] = useState(24);
   const [slicePos, setSlicePos] = useState({ x: 84, y: 74, z: 22 });
 
@@ -133,6 +134,7 @@ export default function App() {
       setPhaseFilter("");
       setFocusFold(false);
       setPlayheadMs(null);
+      setPlayheadProject(null);
       setTrail([]);
       setWindows([]);
       setUnfoldedIds(new Set());
@@ -398,8 +400,9 @@ export default function App() {
     setWindows((prev) => prev.filter((w) => w.id !== id));
   }, []);
 
-  const handleSetPlayhead = useCallback((ms: number | null) => {
+  const handleSetPlayhead = useCallback((ms: number | null, project: string | null = null) => {
     setPlayheadMs(ms);
+    setPlayheadProject(ms === null ? null : project ?? null);
     if (ms !== null) {
       setSlicePos((p) => ({ ...p, z: ++zCounterRef.current }));
     }
@@ -434,6 +437,7 @@ export default function App() {
         }
         if (playheadMs !== null) {
           setPlayheadMs(null);
+          setPlayheadProject(null);
           return;
         }
         if (branchesOpen) {
@@ -578,6 +582,7 @@ export default function App() {
             setPxPerDay(ppd);
           }}
           playheadMs={playheadMs}
+          playheadProject={playheadProject}
           playheadWindowHours={playheadWindowHours}
           onSetPlayheadMs={handleSetPlayhead}
           focusRequest={focusReq}
@@ -966,7 +971,7 @@ export default function App() {
             ? "Loading…"
             : error
               ? error
-              : "1× click: Focus Bloom · 2× click: task window · Esc: fold back · click ruler: time slice · B: atlas"}
+              : "1× click: Focus Bloom · 2× click: task window · click spine/ruler: time slice · Esc: fold back · B: atlas"}
         </div>
       </div>
 
@@ -990,19 +995,24 @@ export default function App() {
         />
       )}
 
-      {/* Floating Draggable Time Slice Window (opens when clicking the left time ruler) */}
+      {/* Floating Draggable Time Slice Window (opens when clicking the left ruler OR a Project Timeline Spine) */}
       {playheadMs !== null && (
         <TimeSliceWindow
           layout={layout}
           playheadMs={playheadMs}
+          scopedProject={playheadProject}
           windowHours={playheadWindowHours}
           x={slicePos.x}
           y={slicePos.y}
           z={slicePos.z}
           onWindowHoursChange={setPlayheadWindowHours}
+          onScopedProjectChange={setPlayheadProject}
           onFocus={() => setSlicePos((p) => ({ ...p, z: ++zCounterRef.current }))}
           onMove={(x, y) => setSlicePos((p) => ({ ...p, x, y }))}
-          onClose={() => setPlayheadMs(null)}
+          onClose={() => {
+            setPlayheadMs(null);
+            setPlayheadProject(null);
+          }}
           onJumpToNode={jumpToNode}
           onOpenWindow={openTaskWindow}
         />

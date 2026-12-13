@@ -58,15 +58,30 @@ export type TrunkStation = {
   bundledEdges: number;
 };
 
+/**
+ * Edward Tufte (1983) Rug-Plot micro-tick along a project's own calibrated 1px Timeline Spine.
+ * Strictly contains timestamps belonging ONLY to that project (`groupKey === project`).
+ */
+export type ProjectEventTick = {
+  y: number;
+  ms: number;
+  count: number;
+  epicBirthCount: number;
+  hasActive: boolean;
+  hasAlert: boolean;
+  dominantSide: -1 | 0 | 1;
+};
+
 export type CountryRegion = {
   project: string; // territory label (project_id in "project" mode, role in "role"/"pins" mode)
   x0: number;
   x1: number;
   cx: number;
-  trunkX: number; // semantic Fiedler center X of territory (no decorative pole drawn!)
+  trunkX: number; // calibrated Per-Project Timeline Spine X (semantic Fiedler center)
   originX: number; // real world X of originTaskId (anchors Origin Diamond honestly to real task!)
   bundledEdgeCount: number; // number of task_edges touching this project
   trunkProfile: TrunkStation[]; // data-driven winding centerline & activity profile along [originY, latestY]
+  eventTicks: ProjectEventTick[]; // Tufte rug-plot event ticks strictly for THIS project's own tasks
   leftPoleLabel: string | null; // semantic pole label for left (-1) Fiedler hemisphere
   rightPoleLabel: string | null; // semantic pole label for right (+1) Fiedler hemisphere
   leftEpicCount: number;
@@ -1263,6 +1278,7 @@ export function buildMaceLayout(
       originX,
       bundledEdgeCount: bundledEdgesByProj.get(proj) ?? 0,
       trunkProfile: [],
+      eventTicks: [],
       leftPoleLabel,
       rightPoleLabel,
       leftEpicCount,
@@ -1446,9 +1462,43 @@ export function buildMaceLayout(
     }
   }
 
-  // Compute sampled vertical vascular trunkProfile (24 stations) for each CountryRegion
+  // Compute sampled vertical vascular trunkProfile (24 stations) + Edward Tufte Rug-Plot
+  // Per-Project Event Ticks strictly from THIS project's own task timestamps!
   const TRUNK_SAMPLES = 24;
   for (const reg of countryRegions) {
+    const groupNodes = nodesInGroup.get(reg.project) ?? [];
+    const epicIdSet = new Set(reg.epicIds);
+
+    // Build honest Per-Project Tufte Rug-Plot ticks (clustered only when world Y differs by <= 1.1px)
+    const sortedGroup = [...groupNodes].sort((a, b) => a.createdMs - b.createdMs);
+    const ticks: ProjectEventTick[] = [];
+    for (const gn of sortedGroup) {
+      const isEpicBirth = gn.parentId === null && epicIdSet.has(gn.id);
+      const isAlert = ALERT_STATUSES.has(gn.node.status);
+      const prev = ticks[ticks.length - 1];
+      if (prev && Math.abs(gn.y - prev.y) <= 1.1) {
+        const nextCount = prev.count + 1;
+        prev.y = (prev.y * prev.count + gn.y) / nextCount;
+        prev.ms = Math.round((prev.ms * prev.count + gn.createdMs) / nextCount);
+        prev.count = nextCount;
+        if (isEpicBirth) prev.epicBirthCount++;
+        if (gn.isActiveAgent) prev.hasActive = true;
+        if (isAlert) prev.hasAlert = true;
+        if (prev.dominantSide !== gn.side) prev.dominantSide = 0;
+      } else {
+        ticks.push({
+          y: gn.y,
+          ms: gn.createdMs,
+          count: 1,
+          epicBirthCount: isEpicBirth ? 1 : 0,
+          hasActive: gn.isActiveAgent,
+          hasAlert: isAlert,
+          dominantSide: gn.side,
+        });
+      }
+    }
+    reg.eventTicks = ticks;
+
     const spanY = Math.abs(reg.latestY - reg.originY);
     if (spanY < 1 || reg.count === 0) {
       reg.trunkProfile = [
@@ -1458,7 +1508,6 @@ export function buildMaceLayout(
       continue;
     }
 
-    const groupNodes = nodesInGroup.get(reg.project) ?? [];
     // Real branching lineage spans (from earliest node to latest node of each branching tree in this project)
     const lineageSpans: [number, number][] = [];
     for (const eid of reg.epicIds) {

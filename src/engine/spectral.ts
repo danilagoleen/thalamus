@@ -555,33 +555,25 @@ export function deriveHemispherePoleLabels(
 }
 
 /**
- * Hybrid v0.8 Soft Vascular Bezier Braiding strength β ∈ [0, 0.68]
- * (Danny Holten 2006 + Holten & van Wijk 2009 Force-Directed Edge Bundling).
+ * v0.9 Pure Outward-Swelling MACE Bezier (Moritz Stefaner MACE, 2008).
  *
- * - Short & medium branches (`deltaDays <= 4` or `screenDy < 76px`): β = 0
- *   (preserves classic MACE outward-swelling goblet Bezier curves!).
- * - Long-span edges (`deltaDays > 4` ramping smoothly to 14d+): β climbs to 0.68 so real
- *   parent->child strands curve gracefully INTO the shared central vascular river with organic
- *   silk-strand spacing — creating a living braided trunk strictly from real edges WITHOUT
- *   ever collapsing into a rigid straight glass pipe (β = 1.0).
- * - Inside an active Focus Bloom (`inActiveBloom`), β relaxes cleanly so petals breathe wide.
+ * Architectural invariant (post-v0.8 Bernstein 75% midpoint limit audit):
+ * Intermediate inward edge-bundling (β = 0.68) on single cubic Beziers created
+ * inward-vs-outward curvature conflict and east-side crossings on disconnected
+ * multi-root forests. In v0.9, project continuity is carried honestly by the
+ * calibrated 1px Per-Project Timeline Spine + Tufte Rug-Plot, freeing ALL
+ * real `parent -> child` edges across Pass 4 & Pass 5 to use ONE unified,
+ * pure outward-swelling MACE cubic Bezier (β = 0).
  */
-export const MAX_ORGANIC_BRAID_BETA = 0.68;
+export const MAX_ORGANIC_BRAID_BETA = 0;
 
 export function computeHoltenTrunkBeta(
-  deltaDays: number,
-  screenDy: number,
-  inActiveBloom: boolean,
-  focusDim = 0,
+  _deltaDays: number,
+  _screenDy: number,
+  _inActiveBloom: boolean,
+  _focusDim = 0,
 ): number {
-  if (deltaDays <= 4 || screenDy < 76) return 0;
-  const timeFactor = Math.min(1, Math.max(0, (deltaDays - 4) / 10));
-  const dyFactor = Math.min(1, Math.max(0, (screenDy - 76) / 84));
-  const rawBeta = timeFactor * dyFactor * MAX_ORGANIC_BRAID_BETA;
-  if (inActiveBloom && focusDim > 0.01) {
-    return rawBeta * (1 - 0.62 * Math.min(1, focusDim));
-  }
-  return rawBeta;
+  return 0;
 }
 
 export type VascularPathGeometry = {
@@ -598,81 +590,36 @@ export type VascularPathGeometry = {
 };
 
 /**
- * Unified Hybrid Organic Bezier solver shared identically by Pass 4 (folded hubs)
- * and Pass 5 (parent -> child) so zooming across Countries / Cities / Streets NEVER snaps curves!
- *
- * - Direct mode (`beta = 0`): Screenshot-2 winning outward-swelling MACE Bezier (`c2x = x1`,
- *   sweeping gracefully outward into the botanical crown like fern fronds).
- * - Braided mode (`beta ∈ (0, 0.68]`): Smoothly pulls control points toward the shared project
- *   vascular centerline (`spineX0 + strandOffset`, `spineX1 + strandOffset`) on a SINGLE C∞ cubic
- *   Bezier — braiding long-span real edges into a living central river without rigid straight rods.
+ * Unified Pure Outward-Swelling MACE Cubic Bezier solver shared identically by
+ * Pass 4 (folded hubs) and Pass 5 (parent -> child) so zooming across
+ * Countries / Cities / Streets NEVER snaps curves and NEVER creates inward/outward crossings.
  */
 export function buildVascularPath(params: {
   x0: number;
   y0: number;
   x1: number;
   y1: number;
-  beta: number;
-  spineX0: number | null;
-  spineX1: number | null;
+  beta?: number;
+  spineX0?: number | null;
+  spineX1?: number | null;
   strandOffset?: number;
   hemisphereSide?: -1 | 0 | 1;
   crossProject: boolean;
 }): VascularPathGeometry {
-  const {
-    x0,
-    y0,
-    x1,
-    y1,
-    beta,
-    spineX0,
-    spineX1,
-    strandOffset = 0,
-    crossProject,
-  } = params;
+  const { x0, y0, x1, y1, crossProject } = params;
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const absDy = Math.abs(dy);
 
-  // Screenshot-2 winning outward-swelling MACE cubic Bezier:
-  // leaves parent smoothly upward, swells gracefully outward toward child's X (`c2x = x1`).
-  const baseC1x = x0 + dx * 0.14;
-  const baseC1y = y0 + dy * 0.34;
-  const baseC2x = x1;
-  const baseC2y = y1 - dy * 0.56;
-
-  const clampedBeta = Math.max(0, Math.min(0.78, beta));
-  if (clampedBeta <= 0.02 || spineX0 === null || spineX1 === null || absDy < 72) {
-    return {
-      kind: "direct",
-      x0,
-      y0,
-      c1x: baseC1x,
-      c1y: baseC1y,
-      c2x: baseC2x,
-      c2y: baseC2y,
-      x1,
-      y1,
-      crossProject,
-    };
-  }
-
-  // Smooth multi-strand vascular pull toward the shared project centerline (NEVER a rigid pipe!)
-  const target1x = spineX0 + strandOffset;
-  const target2x = spineX1 + strandOffset * 0.85;
-  const c1x = baseC1x + (target1x - baseC1x) * clampedBeta;
-  const c2x = baseC2x + (target2x - baseC2x) * clampedBeta;
-  const c1y = y0 + dy * (0.34 - 0.08 * clampedBeta);
-  const c2y = y1 - dy * (0.56 - 0.14 * clampedBeta);
-
+  // Classic outward-swelling MACE cubic Bezier (v0.4 / v0.6 winning silhouette):
+  // rises gracefully from parent and swells smoothly outward toward child's X (`c2x = x1`).
   return {
-    kind: "braided",
+    kind: "direct",
     x0,
     y0,
-    c1x,
-    c1y,
-    c2x,
-    c2y,
+    c1x: x0 + dx * 0.14,
+    c1y: y0 + dy * 0.34,
+    c2x: x1,
+    c2y: y1 - dy * 0.56,
     x1,
     y1,
     crossProject,

@@ -160,70 +160,47 @@ describe("Semantic Pole Label Extraction", () => {
   });
 });
 
-describe("Hybrid v0.8 Soft Vascular Bezier Braiding + Outward Swells", () => {
-  it("keeps short & medium branches as outward-swelling MACE Bezier curves (beta = 0)", () => {
+describe("v0.9 Pure Outward-Swelling MACE Bezier (Zero Bernstein Conflict)", () => {
+  it("keeps beta strictly at 0 across all time spans so no inward/outward curvature conflict can occur", () => {
     expect(computeHoltenTrunkBeta(0.5, 200, false)).toBe(0);
-    expect(computeHoltenTrunkBeta(4.0, 200, false)).toBe(0);
-    expect(computeHoltenTrunkBeta(12.0, 60, false)).toBe(0);
+    expect(computeHoltenTrunkBeta(9.0, 200, false)).toBe(0);
+    expect(computeHoltenTrunkBeta(20, 220, false)).toBe(0);
+    expect(computeHoltenTrunkBeta(20, 220, true, 1.0)).toBe(0);
   });
 
-  it("caps vascular braiding smoothly at 0.68 (never collapsing into a rigid straight pipe) and relaxes in Focus Bloom", () => {
-    const mid = computeHoltenTrunkBeta(9.0, 200, false);
-    const max = computeHoltenTrunkBeta(20, 220, false);
-    const bloomed = computeHoltenTrunkBeta(20, 220, true, 1.0);
-
-    expect(mid).toBeCloseTo(0.34, 2);
-    expect(max).toBeCloseTo(0.68, 2);
-    expect(bloomed).toBeCloseTo(0.68 * 0.38, 2);
-  });
-
-  it("braids long-span Bezier curves softly toward the shared centerline without locking onto a 1px rod", () => {
-    const direct = buildVascularPath({
+  it("renders unified pure outward-swelling MACE cubic Beziers regardless of span or trunk position", () => {
+    const geom = buildVascularPath({
       x0: 320,
       y0: 500,
       x1: 380,
       y1: 200,
-      beta: 0,
-      spineX0: 500,
-      spineX1: 500,
-      strandOffset: 0,
-      crossProject: false,
-    });
-    const braided = buildVascularPath({
-      x0: 320,
-      y0: 500,
-      x1: 380,
-      y1: 200,
-      beta: 0.68,
+      beta: 0.68, // ignored in v0.9 — always pure outward MACE!
       spineX0: 500,
       spineX1: 500,
       strandOffset: 4,
       crossProject: false,
     });
 
-    expect(direct.kind).toBe("direct");
-    expect(direct.c2x).toBe(380); // outward-swelling MACE Bezier!
-    expect(braided.kind).toBe("braided");
-    // Braided control points pull cleanly into the central vascular river without locking rigidly at 500
-    expect(braided.c1x).toBeGreaterThan(direct.c1x + 80);
-    expect(braided.c1x).toBeLessThan(490);
-    expect(braided.c2x).toBeGreaterThan(direct.c2x + 60);
-    expect(braided.c2x).toBeLessThan(490);
+    expect(geom.kind).toBe("direct");
+    expect(geom.c1x).toBeCloseTo(320 + 60 * 0.14, 5);
+    expect(geom.c1y).toBeCloseTo(500 - 300 * 0.34, 5);
+    expect(geom.c2x).toBe(380); // classic MACE outward-swelling control point
+    expect(geom.c2y).toBeCloseTo(200 + 300 * 0.56, 5);
 
-    const pts = sampleVascularPath(braided, 8);
+    const pts = sampleVascularPath(geom, 8);
     expect(pts.length).toBe(9);
     expect(pts[0]).toEqual([320, 500]);
     expect(pts[pts.length - 1]).toEqual([380, 200]);
   });
 });
 
-describe("buildMaceLayout v0.7 Data-Driven Vascular Trunk Profile & Honest Spectral Poles", () => {
-  it("swells trunkProfile where real active lineages & edges peak and narrows in quiet gaps", () => {
+describe("buildMaceLayout v0.9 Per-Project Timeline Spine Rug-Plot & Honest Spectral Poles", () => {
+  it("builds project-scoped Tufte rug-plot eventTicks strictly from each project's own timestamps", () => {
     const nodes: TaskNode[] = [
-      // Quiet early start (Oct 01)
+      // Quiet early start in PROJ (Oct 01)
       makeTask("r1", "[INDEX] Root 1", "2026-10-01T00:00:00Z"),
       makeTask("r1_c1", "[INDEX] Early child", "2026-10-02T00:00:00Z", { parent_id: "r1" }),
-      // Long-span descendant reaching Oct 25 (rides inside trunk!)
+      // Long-span descendant reaching Oct 25
       makeTask("r1_c2", "[INDEX] Late descendant", "2026-10-25T00:00:00Z", { parent_id: "r1" }),
       // Busy peak around Oct 20-26 with multiple concurrent branches
       makeTask("r2", "[EDIT] Peak Branch A", "2026-10-20T00:00:00Z"),
@@ -234,6 +211,9 @@ describe("buildMaceLayout v0.7 Data-Driven Vascular Trunk Profile & Honest Spect
       makeTask("r3_c2", "[EDIT] Peak B2", "2026-10-27T00:00:00Z", { parent_id: "r3" }),
       makeTask("r4", "[INDEX] Peak Branch C", "2026-10-21T12:00:00Z"),
       makeTask("r4_c1", "[INDEX] Peak C1", "2026-10-25T12:00:00Z", { parent_id: "r4" }),
+      // Separate project OTHER occurring right inside PROJ's quiet gap (Oct 10 & Oct 12)
+      makeTask("o1", "[OPS] Other root", "2026-10-10T00:00:00Z", { project_id: "OTHER" }),
+      makeTask("o1_c1", "[OPS] Other child", "2026-10-12T00:00:00Z", { project_id: "OTHER", parent_id: "o1" }),
     ];
 
     const edges: Edge[] = [
@@ -253,15 +233,25 @@ describe("buildMaceLayout v0.7 Data-Driven Vascular Trunk Profile & Honest Spect
     });
 
     const reg = layout.countryByProject.get("PROJ")!;
+    const otherReg = layout.countryByProject.get("OTHER")!;
     expect(reg).toBeDefined();
+    expect(otherReg).toBeDefined();
     expect(reg.trunkProfile.length).toBe(24);
     expect(layout.longSpanParentCount).toBeGreaterThanOrEqual(2);
 
-    // Quiet mid-gap (~Oct 10, station ~8) vs busy peak (~Oct 23, station ~20)
-    const quietStation = reg.trunkProfile[8];
-    const peakStation = reg.trunkProfile[20];
-    expect(peakStation.activeLineages).toBeGreaterThan(quietStation.activeLineages);
-    expect(peakStation.halfWidth).toBeGreaterThan(quietStation.halfWidth);
+    // Tufte Rug-Plot strict project isolation:
+    // PROJ's eventTicks sum strictly to PROJ's 11 tasks and have ZERO ticks inside Oct 05..Oct 15 (where OTHER lives!)
+    const projTickTaskSum = reg.eventTicks.reduce((acc, t) => acc + t.count, 0);
+    expect(projTickTaskSum).toBe(11);
+    const oct05 = Date.parse("2026-10-05T00:00:00Z");
+    const oct15 = Date.parse("2026-10-15T00:00:00Z");
+    expect(reg.eventTicks.some((t) => t.ms >= oct05 && t.ms <= oct15)).toBe(false);
+    // Epic births on PROJ's timeline sum strictly to 4 (r1, r2, r3, r4)
+    expect(reg.eventTicks.reduce((acc, t) => acc + t.epicBirthCount, 0)).toBe(4);
+
+    // OTHER's eventTicks contain ONLY OTHER's 2 tasks in Oct 10..Oct 12
+    expect(otherReg.eventTicks.reduce((acc, t) => acc + t.count, 0)).toBe(2);
+    expect(otherReg.eventTicks.every((t) => t.ms >= oct05 && t.ms <= oct15)).toBe(true);
 
     // Semantic Fiedler poles cleanly separate INDEX vs EDIT
     expect(reg.isOneSided).toBe(false);

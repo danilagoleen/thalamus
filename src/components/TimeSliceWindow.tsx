@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { LayoutNode, MaceLayout } from "../engine/maceLayout";
 import { formatDateTime, formatShortDate, HOUR_MS } from "../engine/time";
 import { colorOf, glyphOf, priorityMeta } from "../status";
@@ -6,11 +6,13 @@ import { colorOf, glyphOf, priorityMeta } from "../status";
 type Props = {
   layout: MaceLayout;
   playheadMs: number;
+  scopedProject?: string | null;
   windowHours: number;
   x: number;
   y: number;
   z: number;
   onWindowHoursChange: (hrs: number) => void;
+  onScopedProjectChange?: (project: string | null) => void;
   onFocus: () => void;
   onMove: (x: number, y: number) => void;
   onClose: () => void;
@@ -28,22 +30,29 @@ const SPAN_OPTIONS = [
 export default function TimeSliceWindow({
   layout,
   playheadMs,
+  scopedProject = null,
   windowHours,
   x,
   y,
   z,
   onWindowHoursChange,
+  onScopedProjectChange,
   onFocus,
   onMove,
   onClose,
   onJumpToNode,
   onOpenWindow,
 }: Props) {
-  const [projFilter, setProjFilter] = useState("");
+  const [projFilter, setProjFilter] = useState(scopedProject ?? "");
   const [statusFilter, setStatusFilter] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
   const [prioFilter, setPrioFilter] = useState("");
   const dragRef = useRef<{ dx: number; dy: number } | null>(null);
+
+  // Sync project filter whenever the operator clicks a different Project Timeline Spine or the global ruler
+  useEffect(() => {
+    setProjFilter(scopedProject ?? "");
+  }, [scopedProject]);
 
   const onHeadDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button")) return;
@@ -59,7 +68,7 @@ export default function TimeSliceWindow({
     );
   };
 
-  // All tasks whose createdMs (or active lifespan or capsule reveal_at) intersect the playhead window
+  // All tasks whose createdMs (or capsule reveal_at) intersect the playhead window
   const inWindow = useMemo(() => {
     const halfMs = windowHours * HOUR_MS;
     const lo = playheadMs - halfMs;
@@ -75,26 +84,29 @@ export default function TimeSliceWindow({
       .sort((a, b) => Math.abs(a.createdMs - playheadMs) - Math.abs(b.createdMs - playheadMs));
   }, [layout, playheadMs, windowHours]);
 
-  // Dynamic option lists from tasks inside this slice
+  // Dynamic option lists from tasks inside this slice (always retaining active scopedProject if set)
   const { projects, statuses, roles } = useMemo(() => {
     const pSet = new Set<string>();
     const sSet = new Set<string>();
     const rSet = new Set<string>();
+    if (projFilter) pSet.add(projFilter);
     for (const ln of inWindow) {
-      pSet.add(ln.project);
-      sSet.add(ln.node.status);
-      if (ln.node.assigned_to) rSet.add(ln.node.assigned_to);
+      pSet.add(ln.groupKey);
+      if (!projFilter || ln.groupKey === projFilter) {
+        sSet.add(ln.node.status);
+        if (ln.node.assigned_to) rSet.add(ln.node.assigned_to);
+      }
     }
     return {
       projects: [...pSet].sort(),
       statuses: [...sSet].sort(),
       roles: [...rSet].sort(),
     };
-  }, [inWindow]);
+  }, [inWindow, projFilter]);
 
   const filtered: LayoutNode[] = useMemo(() => {
     return inWindow.filter((ln) => {
-      if (projFilter && ln.project !== projFilter) return false;
+      if (projFilter && ln.groupKey !== projFilter) return false;
       if (statusFilter && ln.node.status !== statusFilter) return false;
       if (roleFilter && (ln.node.assigned_to ?? "") !== roleFilter) return false;
       if (prioFilter === "high" && ln.node.priority > 1) return false;
@@ -103,6 +115,11 @@ export default function TimeSliceWindow({
       return true;
     });
   }, [inWindow, projFilter, statusFilter, roleFilter, prioFilter]);
+
+  const handleProjectSelect = (nextProj: string) => {
+    setProjFilter(nextProj);
+    onScopedProjectChange?.(nextProj || null);
+  };
 
   return (
     <div
@@ -121,7 +138,20 @@ export default function TimeSliceWindow({
         <span className="grab-dots" title="Drag window">
           ⋮⋮
         </span>
-        <span className="pulse-title">▶ Time Slice · {formatDateTime(playheadMs)}</span>
+        <span className="pulse-title">
+          ▶ {projFilter ? `${projFilter} · ` : "Time Slice · "}
+          {formatDateTime(playheadMs)}
+        </span>
+        {projFilter && (
+          <button
+            className="hud-seg"
+            style={{ marginLeft: 6, fontSize: 10, padding: "1px 6px" }}
+            onClick={() => handleProjectSelect("")}
+            title="Broaden time slice to all projects"
+          >
+            All
+          </button>
+        )}
         <span className="hud-dim mono-sm" style={{ marginLeft: "auto" }}>
           {filtered.length}/{inWindow.length}
         </span>
@@ -147,7 +177,7 @@ export default function TimeSliceWindow({
           <select
             className="slice-select"
             value={projFilter}
-            onChange={(e) => setProjFilter(e.target.value)}
+            onChange={(e) => handleProjectSelect(e.target.value)}
             aria-label="Filter by project"
           >
             <option value="">All projects</option>
@@ -202,7 +232,9 @@ export default function TimeSliceWindow({
 
       <div className="float-body">
         {filtered.length === 0 ? (
-          <div className="muted pad-sm">No tasks in this time window. Try widening the span.</div>
+          <div className="muted pad-sm">
+            No tasks{projFilter ? ` in ${projFilter}` : ""} within this time window. Try widening the span.
+          </div>
         ) : (
           <div className="pulse-list">
             {filtered.slice(0, 120).map((ln) => {
