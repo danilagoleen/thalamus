@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "thalamus-engine"
+version = "0.1.0"
+description = "Standalone THALAMUS task board engine — portable SQLite core and pluggable agent orchestration modules."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+qdrant = ["qdrant-client>=1.7"]
+yaml = ["PyYAML>=6.0"]
+dev = ["pytest>=7.4"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["thalamus*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

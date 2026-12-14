@@ -6,3 +6,8 @@ src-tauri/gen/
 .DS_Store
 demo/*.db
 src/dev/real-board.json
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
