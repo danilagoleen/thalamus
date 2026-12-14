@@ -1,0 +1,70 @@
+"""THALAMUS core: G211 false-empty mailbox guard (`mailbox_truth`).
+
+Extracted from unmerged vetka_live_03 branch `agent/Zeta-tb_1791257148_85386_4`
+(commit b90a8ed28; escalated to Devin in notif_1797263633_f47ca2 because it
+never landed on vetka_live_03 main).
+Class 1 (core) — guarantees an empty unread inbox response is proven empty via
+independent `_count_unread`, retries once on mismatch, fails loud on FALSE-EMPTY,
+and explicitly names `session_role != role` mismatches.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+
+def verify(
+    board: Any,
+    role: str,
+    notifs: list,
+    *,
+    unread_only: bool = True,
+    kind: Optional[str] = None,
+    limit: int = 20,
+    session_role: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Cross-check an inbox response against independent unread count.
+
+    Returns a dict of patches/warnings to merge into the inbox response;
+    empty dict means nothing needs correction.
+    """
+    out: Dict[str, Any] = {}
+    notes = []
+    if session_role and session_role != role:
+        out["session_role"] = session_role
+        notes.append(
+            f"Inbox read targeted role={role}, while session inbox summaries "
+            f"track session_role={session_role} — these are different mailboxes."
+        )
+    if unread_only and not kind and not notifs and limit > 0:
+        total = board._count_unread(role)
+        out["unread_total"] = total
+        if total is None:
+            out.update(
+                success=False,
+                error=(
+                    f"FALSE-EMPTY GUARD: mailbox for role={role} could not be read "
+                    "(unread count failed) — an empty list does NOT prove an empty inbox."
+                ),
+            )
+        elif total > 0:
+            again = board.get_notifications(
+                role, unread_only=True, limit=limit, record_shown=True
+            )
+            if again:
+                out.update(notifications=again, count=len(again))
+                notes.append(
+                    f"First read returned 0 while {total} unread existed; "
+                    f"retry returned {len(again)}."
+                )
+            else:
+                out.update(
+                    success=False,
+                    error=(
+                        f"FALSE-EMPTY: unread count reports {total} unread for "
+                        f"role={role}, but read returned empty twice. Do not ack."
+                    ),
+                )
+    if notes:
+        out["inbox_warnings"] = notes
+    return out

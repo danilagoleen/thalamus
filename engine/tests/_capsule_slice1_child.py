@@ -79,6 +79,13 @@ def main() -> int:
             q3="",
             role="tester",
         )
+        # Slice 2 knots: notify, verified inbox, ack, pin, update_task, heartbeat
+        n_res = board.notify("Beta", "hello from capsule", source_role="Alpha", task_id="tb_cap_2")
+        inbox = board.read_inbox_verified("Beta")
+        ack = board.ack_notifications("Beta")
+        pin_res = board.pin("Beta", "tb_cap_2", context_summary="capsule pin")
+        upd_ok = board.update_task("tb_cap_2", status="claimed", assigned_to="Beta")
+        hb = board.heartbeat(idle_threshold_min=30)
         ok = (
             board._get_schema_version() == 14
             and len(hits) >= 1
@@ -86,6 +93,12 @@ def main() -> int:
             and deb["debriefs"] == 1
             and contract.is_done_status("done_main")
             and migrate.get_task_count(board.db) == 2
+            and n_res["success"] is True
+            and inbox["count"] == 1
+            and ack["acked"] == 1
+            and pin_res["success"] is True
+            and upd_ok is True
+            and hb["success"] is True
         )
     finally:
         board.close()

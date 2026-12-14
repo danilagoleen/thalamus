@@ -22,10 +22,13 @@ from typing import Any, Dict, List, Optional
 from . import inline_reports as _inline_reports
 from .board_connections import ThreadedConnectionMixin
 from .debrief_mixin import DebriefMixin
+from .heartbeat_mixin import HeartbeatMixin
 from .lineage import LineageMixin
+from .notify_mixin import NotifyMixin
 from .paths import TASK_BOARD_DB, TASK_BOARD_FILE, _TASK_BOARD_FALLBACK
 from .ports import EnginePorts
 from .store import StoreMixin
+from .update_mixin import UpdateMixin
 
 logger = logging.getLogger("THALAMUS_TASK_BOARD")
 
@@ -112,7 +115,15 @@ class RepeatedFailureGuard:
         self._last_alert.clear()
 
 
-class TaskBoardBase(StoreMixin, LineageMixin, DebriefMixin, ThreadedConnectionMixin):
+class TaskBoardBase(
+    NotifyMixin,
+    UpdateMixin,
+    HeartbeatMixin,
+    StoreMixin,
+    LineageMixin,
+    DebriefMixin,
+    ThreadedConnectionMixin,
+):
     """Standalone SQLite-backed board foundation with explicit port seams."""
 
     db_path: Optional[Path] = None
