@@ -38,6 +38,13 @@ _ADDRESSING_HINT = (
 class NotifyMixin:
     """Core notifications, ACK-AFTER-READ inbox, and soft-delete pins."""
 
+    NOTIF_TASK_COMPLETED = "task_completed"
+    NOTIF_TASK_VERIFIED = "task_verified"
+    NOTIF_TASK_NEEDS_FIX = "task_needs_fix"
+    NOTIF_READY_TO_MERGE = "ready_to_merge"
+    NOTIF_TASK_NEEDS_QA = "task_needs_qa"
+    NOTIF_QA_SPEC_DISPATCHED = "qa_spec_dispatched"
+
     _MACHINE_SENDERS = frozenset(
         {
             "task_board",

@@ -8,15 +8,23 @@ host-specific local settings.
 from __future__ import annotations
 
 __all__ = [
+    "add_mixin",
+    "board",
     "board_base",
     "board_connections",
+    "claim_mixin",
+    "claim_own",
+    "claim_stack",
     "clock",
+    "complete_mixin",
     "contract",
     "debrief_mixin",
+    "deps_gate",
     "fts_query",
     "heartbeat_mixin",
     "inline_reports",
     "lineage",
+    "lineage_root",
     "mailbox_truth",
     "migrate",
     "notify_address",

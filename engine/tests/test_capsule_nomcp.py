@@ -22,8 +22,8 @@ FORBIDDEN_LOCAL_ROSTER_TOKENS = (
 )
 
 
-def test_slice1_subprocess_blocks_mcp_and_src_imports(tmp_path):
-    """Running the standalone foundation engine must make ZERO `mcp` or `src.*` import attempts."""
+def test_g173_full_lifecycle_subprocess_blocks_mcp_and_src_imports(tmp_path):
+    """Running full `add -> claim -> complete` must make ZERO `mcp` or `src.*` import attempts."""
     proc = subprocess.run(
         [sys.executable, str(CHILD), str(tmp_path)],
         capture_output=True,
@@ -33,7 +33,7 @@ def test_slice1_subprocess_blocks_mcp_and_src_imports(tmp_path):
     )
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-2000:]
     report = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert report["slice1_ok"] is True
+    assert report["cycle_ok"] is True
     assert report["blocked_attempts"] == []
 
 

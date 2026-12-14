@@ -730,3 +730,20 @@ class StoreMixin:
             self._index_task_fts_inner(task)
         self.tasks[task["id"]] = task
         return True
+
+    def _insert_task(self, task: dict) -> bool:
+        """MARKER_201.STRICT_INSERT: strict INSERT for brand-new tasks (never overwrites)."""
+        row = self._task_to_row(task)
+        row["updated_at"] = datetime.now(timezone.utc).isoformat()
+        columns = list(row.keys())
+        placeholders = ", ".join("?" for _ in columns)
+        col_names = ", ".join(columns)
+        values = [row[c] for c in columns]
+        with self.db:
+            self.db.execute(
+                f"INSERT INTO tasks ({col_names}) VALUES ({placeholders})",
+                values,
+            )
+            self._index_task_fts_inner(task)
+        self.tasks[task["id"]] = task
+        return True

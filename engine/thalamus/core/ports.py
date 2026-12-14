@@ -12,7 +12,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
 # --- Slice 1 seam type aliases ---
@@ -75,6 +75,155 @@ GoalOnlyAgentsProvider = Callable[[Any, List[Dict[str, Any]], float], List[Dict[
 LivenessProvider = Callable[[], Dict[str, float]]
 CaptainResolver = Callable[[str], List[str]]
 
+# --- Slice 3 seam type aliases (Knots 4-6: claim_task, add_task, complete_task) ---
+
+ResolveRoleHook = Callable[[Optional[str]], Optional[str]]
+"""Validate callsign against a role registry; raise ValueError if invalid."""
+
+IsLawfulClaimNameHook = Callable[[str], bool]
+"""Return True if a claim name (including `<callsign>:<suffix>`) is lawful."""
+
+ResolveWrappingHook = Callable[[str, str], Tuple[str, Optional[Dict[str, Any]], str]]
+"""Resolve `(agent_type, mismatch_or_None, provenance_source)` for a claim."""
+
+DomainCheckHook = Callable[
+    [Dict[str, Any], str, Optional[str]],
+    Tuple[Optional[str], Optional[str]],
+]
+"""Warn-mode domain check `(task, agent_name, worktree_path) -> (warning, auto_role)`."""
+
+QaDispatchHook = Callable[[Any, str, Dict[str, Any], str], Dict[str, Any]]
+"""Pluggable QA-prep dispatch on claim `(board, task_id, task, agent_name) -> extra_fields`."""
+
+ClaimRecallHook = Callable[[str, str, str, List[str], int], Dict[str, Any]]
+"""Role memory recall on claim `(role, task_id, title, tags, limit) -> {memories, digest}`."""
+
+WorktreeFreshnessHook = Callable[[Optional[str]], Optional[Any]]
+"""Return a worktree freshness warning dict/str, or None."""
+
+TaskCaptainHook = Callable[[Dict[str, Any], Any], Optional[str]]
+"""Resolve the captain callsign for `(task, board)`, or None."""
+
+ClaimGcHook = Callable[[Any, Dict[str, Any], str], Dict[str, Any]]
+"""Sweep stale landed workplaces for `(board, task, agent_name)`."""
+
+TaskEventHook = Callable[[str, str, Dict[str, Any]], None]
+"""External task event sink `(task_id, event_type, payload)` (e.g. SSE/gateway)."""
+
+RoleDefaultLookupHook = Callable[[str], Optional[str]]
+"""Resolve a default domain or project_id for a creator callsign."""
+
+CanonicalizeProjectIdHook = Callable[[str, bool, bool], Tuple[str, Optional[str]]]
+"""Validate/canonicalize `(project_id, allow_new_project, strict) -> (canonical, reg_note)`."""
+
+DefaultVerifierHook = Callable[[str], Optional[str]]
+"""Resolve default verification agent for a newly added build/fix task given domain."""
+
+AutoAssignModuleHook = Callable[[str, str, List[str]], str]
+"""Optional roadmap module classifier `(title, description, tags) -> module_name`."""
+
+AddScoutHook = Callable[[Any, str, Dict[str, Any]], Optional[Dict[str, Any]]]
+"""Optional scout-on-add hook `(board, task_id, task_payload) -> scout_outcome`."""
+
+ToolHintsProviderHook = Callable[
+    [Any, Dict[str, Any], List[str]],
+    Optional[List[str]],
+]
+"""Single collapsed tool-hints provider `(board, task_payload, parent_hints) -> hints`."""
+
+ResolveReportToHook = Callable[[Optional[str], Optional[str], str], List[str]]
+"""Resolve default `report_to` targets from `(role, domain, created_by)`."""
+
+EnvRoleProviderHook = Callable[[], str]
+"""Return ambient agent role from environment (or '')."""
+
+RepeatCloseHook = Callable[
+    [Any, str, Dict[str, Any], Optional[str], Optional[str], Optional[Dict[str, Any]]],
+    Dict[str, Any],
+]
+"""Repeat-close side-channel hook `(board, task_id, task, branch, closed_by, recall_verdicts)`."""
+
+ResolveCloserHook = Callable[
+    [Optional[str], Optional[str], Optional[str], Dict[str, Any]],
+    Optional[str],
+]
+"""Resolve closing callsign `(closed_by, branch, worktree_path, task)` when owner is unset."""
+
+TddRedRefusalHook = Callable[[Dict[str, Any]], Optional[str]]
+"""Return refusal text if task carries an unsatisfied TDD red check-in."""
+
+DetectBranchHook = Callable[[Optional[str]], Optional[str]]
+"""Detect git branch for `worktree_path` (or None)."""
+
+MissingWorkplaceHook = Callable[
+    [Dict[str, Any], Optional[str], Optional[str]],
+    Tuple[str, str],
+]
+"""Return `(missing_path, source_label)` if a named worktree is gone on disk."""
+
+IsDeliveryRegistrationHook = Callable[[str], bool]
+"""Return True if `commit_hash` is a strict ancestor of main (already landed)."""
+
+BranchGuardHook = Callable[[Dict[str, Any], str], None]
+"""Warn-mode branch guard `(task, branch)` on completion."""
+
+QaNoCommitCloseHook = Callable[
+    [Dict[str, Any], str, Optional[Dict[str, Any]]],
+    Tuple[str, str],
+]
+"""Allow out-of-repo QA child close without commit `(task, final_status, proof) -> (status, summary)`."""
+
+QaChildLandingRefusalHook = Callable[
+    [Any, Dict[str, Any], str, str],
+    Optional[Dict[str, Any]],
+]
+"""Return refusal dict if a QA child attempts an invalid landing."""
+
+SoundedAtDoorHook = Callable[[Any, str], List[Dict[str, Any]]]
+"""Read recall entries sounded at the door for `(board, task_id)`."""
+
+ApplyRecallVerdictsHook = Callable[
+    [Any, str, str, Dict[str, Any]],
+    Dict[str, Any],
+]
+"""Apply recall verdicts `(board, task_id, agent_name, recall_verdicts) -> outcome`."""
+
+ButtonOfferHook = Callable[[Any, str, str, Dict[str, Any]], Optional[Dict[str, Any]]]
+"""Generate advisory button offer from Q3 debrief `(board, task_id, q3_idea, task)`."""
+
+QaAutoRouteHook = Callable[[Any, str, Dict[str, Any]], Optional[str]]
+"""Ensure verifier callsign for auto-routing `done_worktree -> need_qa`."""
+
+RoleZoneCompleteHook = Callable[
+    [Any, str, Optional[str], Optional[str]],
+    Dict[str, Any],
+]
+"""Post-complete role-zone telemetry hook `(board, task_id, commit_hash, worktree_path)`."""
+
+ExhaustionCheckHook = Callable[[str, str], Optional[Dict[str, Any]]]
+"""G173 seam: check session exhaustion from explicit `(role, session_id)` without MCP imports."""
+
+ContextCheckpointHook = Callable[
+    [str, str, Dict[str, Any], Optional[Path], bool],
+    Optional[Dict[str, Any]],
+]
+"""Optional context checkpoint `(role, task_id, task, db_path, debrief_due)`."""
+
+GoalAlarmHook = Callable[[Any, str, str], Optional[Dict[str, Any]]]
+"""Optional post-complete goal-alarm check `(board, role, task_id)`."""
+
+PinCheckpointHook = Callable[
+    [Any, Dict[str, Any], Dict[str, Any]],
+    Optional[Dict[str, Any]],
+]
+"""Optional series-task pin refresh `(board, task, result)`."""
+
+RoleTableCompleteHook = Callable[
+    [Dict[str, Any], Any, str, Optional[str], Optional[str]],
+    None,
+]
+"""Post-complete trace hook `(result, board, task_id, commit_hash, worktree_path)`."""
+
 
 @dataclass
 class EnginePorts:
@@ -127,3 +276,48 @@ class EnginePorts:
     liveness_provider: Optional[LivenessProvider] = None
     captain_resolver: Optional[CaptainResolver] = None
     session_prefix: str = "thalamus-"
+
+    # Slice 3 / Knot 4 seams (claim_task)
+    resolve_role_hook: Optional[ResolveRoleHook] = None
+    is_lawful_claim_name: Optional[IsLawfulClaimNameHook] = None
+    resolve_wrapping_hook: Optional[ResolveWrappingHook] = None
+    on_domain_check: Optional[DomainCheckHook] = None
+    on_qa_dispatch: Optional[QaDispatchHook] = None
+    on_claim_recall: Optional[ClaimRecallHook] = None
+    on_worktree_freshness: Optional[WorktreeFreshnessHook] = None
+    on_task_captain: Optional[TaskCaptainHook] = None
+    on_claim_gc: Optional[ClaimGcHook] = None
+    on_task_event: Optional[TaskEventHook] = None
+
+    # Slice 3 / Knot 5 seams (add_task)
+    role_default_domain_provider: Optional[RoleDefaultLookupHook] = None
+    role_default_project_provider: Optional[RoleDefaultLookupHook] = None
+    canonicalize_project_id: Optional[CanonicalizeProjectIdHook] = None
+    default_verifier_for_new_task: Optional[DefaultVerifierHook] = None
+    auto_assign_module: Optional[AutoAssignModuleHook] = None
+    on_add_scout: Optional[AddScoutHook] = None
+    tool_hints_provider: Optional[ToolHintsProviderHook] = None
+    default_report_to: Optional[List[str]] = None
+    resolve_report_to_hook: Optional[ResolveReportToHook] = None
+    env_role_provider: Optional[EnvRoleProviderHook] = None
+
+    # Slice 3 / Knot 6 seams (complete_task)
+    on_repeat_close: Optional[RepeatCloseHook] = None
+    resolve_closer_hook: Optional[ResolveCloserHook] = None
+    tdd_red_refusal_hook: Optional[TddRedRefusalHook] = None
+    detect_branch_hook: Optional[DetectBranchHook] = None
+    missing_workplace_hook: Optional[MissingWorkplaceHook] = None
+    is_delivery_registration_hook: Optional[IsDeliveryRegistrationHook] = None
+    on_branch_guard: Optional[BranchGuardHook] = None
+    on_qa_nocommit_close: Optional[QaNoCommitCloseHook] = None
+    on_qa_child_landing_refusal: Optional[QaChildLandingRefusalHook] = None
+    on_sounded_at_door: Optional[SoundedAtDoorHook] = None
+    on_apply_recall_verdicts: Optional[ApplyRecallVerdictsHook] = None
+    on_button_offer: Optional[ButtonOfferHook] = None
+    on_qa_auto_route: Optional[QaAutoRouteHook] = None
+    on_role_zone_complete: Optional[RoleZoneCompleteHook] = None
+    on_exhaustion_check: Optional[ExhaustionCheckHook] = None
+    on_context_checkpoint: Optional[ContextCheckpointHook] = None
+    on_goal_alarm: Optional[GoalAlarmHook] = None
+    on_pin_checkpoint: Optional[PinCheckpointHook] = None
+    on_role_table_complete: Optional[RoleTableCompleteHook] = None

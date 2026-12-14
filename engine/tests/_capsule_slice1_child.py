@@ -2,7 +2,8 @@
 
 Installs a MetaPathFinder that raises ImportError on ANY attempt to import
 `mcp`, `mcp.*`, `src`, or `src.*` (catching even imports hidden inside
-try/except fallbacks), then exercises the Slice 1 standalone THALAMUS engine.
+try/except fallbacks), then exercises the full standalone THALAMUS engine
+lifecycle: `TaskBoard(tmp_db) -> add_task -> claim_task -> complete_task`.
 """
 
 from __future__ import annotations
@@ -31,8 +32,15 @@ class BlockForbiddenImports(importlib.abc.MetaPathFinder):
             stack = traceback.extract_stack()
             caller = None
             for frame in reversed(stack):
-                if "importlib" not in frame.filename and "_capsule_slice1_child" not in frame.filename:
-                    caller = (frame.filename, frame.name, (frame.line or "").strip()[:120])
+                if (
+                    "importlib" not in frame.filename
+                    and "_capsule_slice1_child" not in frame.filename
+                ):
+                    caller = (
+                        frame.filename,
+                        frame.name,
+                        (frame.line or "").strip()[:120],
+                    )
                     break
             BLOCKED_ATTEMPTS.append({"module": name, "caller": caller})
             raise ImportError(f"THALAMUS standalone capsule forbids importing {name}")
@@ -40,7 +48,7 @@ class BlockForbiddenImports(importlib.abc.MetaPathFinder):
 
 
 def main() -> int:
-    db_path = Path(sys.argv[1]) / "capsule_slice1.db"
+    db_path = Path(sys.argv[1]) / "capsule_g173.db"
     sys.meta_path.insert(0, BlockForbiddenImports())
     for mod in [
         m
@@ -49,63 +57,99 @@ def main() -> int:
     ]:
         del sys.modules[mod]
 
-    from thalamus.core import clock, contract, migrate
-    from thalamus.core.board_base import TaskBoardBase
+    from thalamus.core import contract, migrate
+    from thalamus.core.board import TaskBoard
 
-    board = TaskBoardBase(board_file=db_path)
+    board = TaskBoard(board_file=db_path)
     try:
-        t1 = {
-            "id": "tb_cap_1",
-            "title": "Standalone capsule root",
-            "description": "Runs with mcp and vetka_live_03 blocked",
-            "priority": 2,
-            "status": "pending",
-            "phase_type": "build",
-            "complexity": "low",
-            "project_id": "CAPSULE",
-            "domain": "core",
-            "created_at": clock.now_utc_iso(),
-        }
-        t2 = dict(t1, id="tb_cap_2", title="Standalone capsule child", parent_task_id="tb_cap_1")
-        board._save_task(t1)
-        board._save_task(t2)
-        board.link_tasks("tb_cap_1", "tb_cap_2", "related_to", created_by="tester")
-        hits = board.search_fts("capsule")
-        subtasks = board.get_subtasks("tb_cap_1")
-        deb = board._route_debrief(
-            task_id="tb_cap_2",
-            q1="none",
-            q2="clean boot",
-            q3="",
-            role="tester",
+        # Full G173 standalone cycle: add -> claim -> complete (root + child)
+        root_id = board.add_task(
+            title="Standalone G173 capsule root",
+            description="Runs full lifecycle with mcp.* and src.* blocked",
+            priority=2,
+            phase_type="build",
+            project_id="CAPSULE",
+            domain="core",
+            created_by="agent_a",
+            parent_task_id="",
+            execution_mode="solo",
+            proof_mode="manual",
+            tool_hints=["tool_alpha"],
         )
-        # Slice 2 knots: notify, verified inbox, ack, pin, update_task, heartbeat
-        n_res = board.notify("Beta", "hello from capsule", source_role="Alpha", task_id="tb_cap_2")
-        inbox = board.read_inbox_verified("Beta")
-        ack = board.ack_notifications("Beta")
-        pin_res = board.pin("Beta", "tb_cap_2", context_summary="capsule pin")
-        upd_ok = board.update_task("tb_cap_2", status="claimed", assigned_to="Beta")
+        claim_root = board.claim_task(
+            root_id, agent_name="agent_a", agent_type="claude_code", role="agent_a"
+        )
+        # Child added while root is claimed auto-inherits parent + project + tool_hints
+        child_id = board.add_task(
+            title="Standalone G173 capsule child",
+            description="Auto-parented descendant task",
+            priority=1,
+            phase_type="fix",
+            created_by="agent_a",
+        )
+        claim_child = board.claim_task(
+            child_id, agent_name="agent_a", agent_type="claude_code", role="agent_a"
+        )
+        complete_child = board.complete_task(
+            child_id,
+            commit_hash="abc12345",
+            commit_message="fix: capsule child",
+            closed_by="agent_a",
+            branch="feature/capsule-child",
+            q1_bugs="none",
+            q2_worked="zero mcp imports",
+            session_id="capsule-sess-1",
+        )
+        complete_root = board.complete_task(
+            root_id,
+            commit_hash="def67890",
+            commit_message="feat: capsule root",
+            closed_by="agent_a",
+            branch="main",
+            session_id="capsule-sess-1",
+        )
+
+        # Verify Slice 1 + Slice 2 primitives on the same TaskBoard instance
+        board.link_tasks(root_id, child_id, "related_to", created_by="agent_a")
+        hits = board.search_fts("capsule")
+        subtasks = board.get_subtasks(root_id)
+        n_res = board.notify(
+            "agent_b", "hello from capsule", source_role="agent_a", task_id=child_id
+        )
+        inbox = board.read_inbox_verified("agent_b")
+        ack = board.ack_notifications("agent_b")
+        pin_res = board.pin("agent_b", root_id, context_summary="capsule pin")
         hb = board.heartbeat(idle_threshold_min=30)
-        ok = (
+
+        cycle_ok = (
             board._get_schema_version() == 14
-            and len(hits) >= 1
-            and [s["id"] for s in subtasks] == ["tb_cap_2"]
-            and deb["debriefs"] == 1
+            and claim_root["success"] is True
+            and claim_child["success"] is True
+            and complete_child["success"] is True
+            and complete_child["status"] == "done_worktree"
+            and complete_child["debrief_saved"] is True
+            and complete_root["success"] is True
+            and complete_root["status"] == "done_main"
+            and len(hits) >= 2
+            and [s["id"] for s in subtasks] == [child_id]
             and contract.is_done_status("done_main")
             and migrate.get_task_count(board.db) == 2
             and n_res["success"] is True
             and inbox["count"] == 1
             and ack["acked"] == 1
             and pin_res["success"] is True
-            and upd_ok is True
             and hb["success"] is True
         )
     finally:
         board.close()
 
-    report = {"slice1_ok": ok, "blocked_attempts": BLOCKED_ATTEMPTS}
+    report = {
+        "slice1_ok": cycle_ok,
+        "cycle_ok": cycle_ok,
+        "blocked_attempts": BLOCKED_ATTEMPTS,
+    }
     print(json.dumps(report, ensure_ascii=False))
-    return 0 if (ok and not BLOCKED_ATTEMPTS) else 1
+    return 0 if (cycle_ok and not BLOCKED_ATTEMPTS) else 1
 
 
 if __name__ == "__main__":
