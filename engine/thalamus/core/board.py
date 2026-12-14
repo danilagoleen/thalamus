@@ -14,12 +14,14 @@ from .add_mixin import AddMixin
 from .board_base import TaskBoardBase
 from .claim_mixin import ClaimMixin
 from .complete_mixin import CompleteMixin
+from .dedup_mixin import DedupMixin
 
 
 class TaskBoard(
     AddMixin,
     ClaimMixin,
     CompleteMixin,
+    DedupMixin,
     TaskBoardBase,
 ):
     """Complete standalone THALAMUS board engine."""

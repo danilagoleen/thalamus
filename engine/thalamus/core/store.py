@@ -24,7 +24,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from . import inline_reports
+from . import embeddings, inline_reports, passive_pairs
 from .contract import LEGACY_EXECUTION_MODE_ALIASES
 from .fts_query import fts5_fetchall
 
@@ -131,6 +131,8 @@ class StoreMixin:
     def _run_migrations(self) -> None:
         """Run pending idempotent version-gated schema migrations (1..14)."""
         inline_reports.ensure_schema(self.db)
+        embeddings.ensure_schema(self.db)
+        passive_pairs.ensure_schema(self.db)
         self._sync_roles_table()
         current = self._get_schema_version()
 

@@ -28,6 +28,10 @@ class BlockForbiddenImports(importlib.abc.MetaPathFinder):
             or name.startswith("mcp.")
             or name == "src"
             or name.startswith("src.")
+            or name == "qdrant_client"
+            or name.startswith("qdrant_client.")
+            or name == "numpy"
+            or name.startswith("numpy.")
         ):
             stack = traceback.extract_stack()
             caller = None
@@ -109,7 +113,7 @@ def main() -> int:
             session_id="capsule-sess-1",
         )
 
-        # Verify Slice 1 + Slice 2 primitives on the same TaskBoard instance
+        # Verify Slice 1 + Slice 2 + Slice 4 primitives on the same TaskBoard instance
         board.link_tasks(root_id, child_id, "related_to", created_by="agent_a")
         hits = board.search_fts("capsule")
         subtasks = board.get_subtasks(root_id)
@@ -120,6 +124,16 @@ def main() -> int:
         ack = board.ack_notifications("agent_b")
         pin_res = board.pin("agent_b", root_id, context_summary="capsule pin")
         hb = board.heartbeat(idle_threshold_min=30)
+
+        # Slice 4: zero-model FTS5 fallback, hard dedup, Sentinel, SQLite vector store, Qdrant manifest
+        from thalamus.modules.qdrant_backend import qdrant_manifest_entry
+
+        pre = board.precheck_dedup("Standalone G173 capsule root")
+        sem_fb = board.search_semantic("Standalone G173 capsule root")
+        hard_hits = board.hard_dedup_check("Standalone G173 capsule root")
+        board.vector_backend.upsert(root_id, [1.0, 0.0, 0.0], model="test-v1", text_hash="abc")
+        vec_hits = board.vector_backend.search([0.99, 0.14, 0.0], limit=5, min_score=0.5, model="test-v1")
+        q_manifest = qdrant_manifest_entry()
 
         cycle_ok = (
             board._get_schema_version() == 14
@@ -139,6 +153,17 @@ def main() -> int:
             and ack["acked"] == 1
             and pin_res["success"] is True
             and hb["success"] is True
+            and pre["success"] is True
+            and pre["mode"] == "fts5_fallback"
+            and pre["possible_duplicates"] is not None
+            and sem_fb["status"] == "no_provider"
+            and sem_fb["mode"] == "fts5_fallback"
+            and len(sem_fb["rows"]) >= 1
+            and len(hard_hits) >= 1
+            and len(vec_hits) == 1
+            and vec_hits[0]["task_id"] == root_id
+            and q_manifest["optional"] is True
+            and q_manifest["default_backend"] == "sqlite_cosine"
         )
     finally:
         board.close()

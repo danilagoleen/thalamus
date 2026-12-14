@@ -12,7 +12,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple, runtime_checkable
 
 
 # --- Slice 1 seam type aliases ---
@@ -224,6 +224,82 @@ RoleTableCompleteHook = Callable[
 ]
 """Post-complete trace hook `(result, board, task_id, commit_hash, worktree_path)`."""
 
+# --- Slice 4 seam protocols (local embeddings, vector backends, anti-duplicate) ---
+
+
+@runtime_checkable
+class EmbeddingProvider(Protocol):
+    """Text-to-vector embedding provider port (e.g. local Ollama/Gemma or remote API).
+
+    Defaults to None in standalone core mode, which activates FTS5 lexical fallback
+    with explicit diagnostics and zero external dependencies.
+    """
+
+    @property
+    def model_name(self) -> str:
+        """Stable identifier of the active embedding model (used to scope cached vectors)."""
+        ...
+
+    def embed(self, texts: Sequence[str]) -> Optional[List[List[float]]]:
+        """Return one raw float vector per input string, or None on unavailable/failure."""
+        ...
+
+
+@runtime_checkable
+class VectorBackend(Protocol):
+    """Vector persistence and similarity-search backend port.
+
+    Default Class 1 implementation is `SqliteVectorStore` (brute-force cosine over
+    pre-L2-normalized float32 BLOBs stored inside the board SQLite DB).
+    Optional Class 2 THALAMUS module `QdrantVectorBackend` implements the same port.
+    """
+
+    @property
+    def backend_name(self) -> str:
+        """Human/diagnostic backend label (e.g. 'sqlite_cosine', 'qdrant')."""
+        ...
+
+    def upsert(
+        self,
+        task_id: str,
+        vector: Sequence[float],
+        *,
+        model: str,
+        text_hash: str,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Store or update the vector for `task_id`."""
+        ...
+
+    def get_hash(self, task_id: str, *, model: str) -> Optional[str]:
+        """Return stored text_hash for `(task_id, model)`, or None if absent."""
+        ...
+
+    def search(
+        self,
+        query_vector: Sequence[float],
+        *,
+        limit: int = 10,
+        min_score: float = 0.0,
+        task_ids: Optional[Set[str]] = None,
+        exclude_task_id: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return top-k `[{"task_id": str, "score": float}]` sorted by cosine score desc."""
+        ...
+
+    def delete(self, task_id: str) -> None:
+        """Remove stored vector(s) for `task_id`."""
+        ...
+
+    def count(self, *, model: Optional[str] = None) -> int:
+        """Return number of stored vectors (optionally scoped to `model`)."""
+        ...
+
+
+QueryTranslatorHook = Callable[[str], Optional[str]]
+"""Optional cross-lingual query translator `(query) -> translated_query_or_None`."""
+
 
 @dataclass
 class EnginePorts:
@@ -321,3 +397,8 @@ class EnginePorts:
     on_goal_alarm: Optional[GoalAlarmHook] = None
     on_pin_checkpoint: Optional[PinCheckpointHook] = None
     on_role_table_complete: Optional[RoleTableCompleteHook] = None
+
+    # Slice 4 seams (local SQLite embeddings, FTS5 fallback, optional Qdrant port)
+    embedding_provider: Optional[EmbeddingProvider] = None
+    vector_backend: Optional[VectorBackend] = None
+    query_translator: Optional[QueryTranslatorHook] = None
