@@ -381,10 +381,15 @@ def test_class2_modules_wired_end_to_end_via_bundle(tmp_path: Path):
         assert door.dispatch({"action": "workplace_settle", "task_id": tid})["settled"] is True
         assert door.dispatch({"action": "workplace_list"})["workplaces"] == []
 
-        # 7) Client layouts + Manifest
+        # 7) Client layouts + Manifest (incl. OpenCode, Antigravity, Codex real env signals)
         layouts = door.dispatch({"action": "client_layouts", "render_for": "claude_code"})
         assert layouts["config"]["config_path_template"] == ".mcp.json"
         assert "thalamus" in layouts["config"]["mcpServers"]
+        oc_cfg = door.dispatch({"action": "client_layouts", "render_for": "opencode"})
+        assert oc_cfg["config"]["config_path_template"] == "opencode.json"
+        assert bundle.client_layouts.detect_client(env={"OPENCODE_CLIENT": "desktop"})["client_id"] == "opencode"
+        assert bundle.client_layouts.detect_client(env={"ANTIGRAVITY_AGENT": "1"})["client_id"] == "antigravity"
+        assert bundle.client_layouts.detect_client(mcp_client_name="codex-mcp-client")["client_id"] == "codex"
 
         manifest = door.dispatch({"action": "manifest"})
         assert manifest["success"] is True

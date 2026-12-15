@@ -1,8 +1,9 @@
 """THALAMUS module (Class 2): Client Hook Layouts mechanism.
 
-Describes portable MCP client adapter layouts (Claude Code, Cursor, Codex,
-Antigravity, Hermes, Generic MCP) for client detection and config rendering —
-pure mechanism with zero local machine paths or user callsigns.
+Describes portable MCP client adapter layouts (Claude Code, OpenCode, Cursor,
+Codex, Antigravity, Hermes, Mistral Vibe, Generic MCP) for read-only client
+detection and MCP config rendering — pure mechanism with zero local machine
+paths or user callsigns.
 """
 
 from __future__ import annotations
@@ -41,10 +42,19 @@ DEFAULT_CLIENT_LAYOUTS: tuple[ClientLayout, ...] = (
         client_id="claude_code",
         display_name="Claude Code",
         env_signals=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),
-        process_hints=("claude",),
+        process_hints=("claude-code", "claude"),
         mcp_config_path_template=".mcp.json",
         hook_events=("SessionStart", "PreToolUse", "PostToolUse", "Stop", "PreCompact"),
         supports_list_changed=True,
+    ),
+    ClientLayout(
+        client_id="opencode",
+        display_name="OpenCode",
+        env_signals=("OPENCODE_CLIENT",),
+        process_hints=("opencode", "OpenCode.app"),
+        mcp_config_path_template="opencode.json",
+        hook_events=("tool.execute.before", "tool.execute.after"),
+        supports_list_changed=False,
     ),
     ClientLayout(
         client_id="cursor",
@@ -58,29 +68,38 @@ DEFAULT_CLIENT_LAYOUTS: tuple[ClientLayout, ...] = (
     ClientLayout(
         client_id="codex",
         display_name="Codex CLI",
-        env_signals=("CODEX_CLI", "CODEX_SANDBOX"),
-        process_hints=("codex",),
+        env_signals=("CODEX_SESSION", "CODEX_CLI", "CODEX_SANDBOX"),
+        process_hints=("codex-mcp-client", "codex"),
         mcp_config_path_template="~/.codex/config.toml",
-        hook_events=("notify",),
+        hook_events=("PreToolUse", "PostToolUse", "Stop"),
         supports_list_changed=False,
     ),
     ClientLayout(
         client_id="antigravity",
         display_name="Antigravity",
-        env_signals=("ANTIGRAVITY_SESSION", "AGY_SESSION_ID"),
-        process_hints=("agy", "antigravity"),
-        mcp_config_path_template="~/.gemini/antigravity/mcp_config.json",
-        hook_events=("SessionStart",),
+        env_signals=("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR"),
+        process_hints=("antigravity-client", "antigravity", "agy"),
+        mcp_config_path_template="~/.gemini/config/mcp_config.json",
+        hook_events=("SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"),
         supports_list_changed=False,
     ),
     ClientLayout(
         client_id="hermes",
         display_name="Hermes",
         env_signals=("HERMES_PROFILE", "HERMES_SESSION_ID"),
-        process_hints=("hermes",),
-        mcp_config_path_template="~/.hermes/config.yaml",
-        hook_events=("session_start", "pre_tool_call"),
+        process_hints=("hermes-agent", "hermes"),
+        mcp_config_path_template="~/.hermes/cli-config.yaml",
+        hook_events=("pre_tool_call", "pre_llm_call"),
         supports_list_changed=True,
+    ),
+    ClientLayout(
+        client_id="vibe",
+        display_name="Mistral Vibe",
+        env_signals=(),
+        process_hints=("mistral-vibe", "/bin/vibe"),
+        mcp_config_path_template="~/.vibe/config.toml",
+        hook_events=(),
+        supports_list_changed=False,
     ),
     ClientLayout(
         client_id="generic_mcp",
