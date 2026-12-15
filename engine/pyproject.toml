@@ -4,10 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "thalamus-engine"
-version = "0.1.0"
-description = "Standalone THALAMUS task board engine — portable SQLite core and pluggable agent orchestration modules."
+version = "0.5.0"
+description = "Standalone THALAMUS task board engine — portable SQLite core, pluggable agent modules, and zero-dep MCP stdio server."
 requires-python = ">=3.10"
 dependencies = []
+
+[project.scripts]
+thalamus-mcp = "thalamus.mcp.server:main"
 
 [project.optional-dependencies]
 qdrant = ["qdrant-client>=1.7"]

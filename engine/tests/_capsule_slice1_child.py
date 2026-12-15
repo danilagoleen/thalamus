@@ -135,6 +135,19 @@ def main() -> int:
         vec_hits = board.vector_backend.search([0.99, 0.14, 0.0], limit=5, min_score=0.5, model="test-v1")
         q_manifest = qdrant_manifest_entry()
 
+        # Slice 5: standalone MCP server (pure stdlib JSON-RPC), SessionDoor read-only, Class 2 bundle
+        from thalamus.mcp import ThalamusMcpServer
+        from thalamus.modules import ThalamusModuleBundle
+
+        bundle = ThalamusModuleBundle.default_portable()
+        mcp_server = ThalamusMcpServer(board, bundle=bundle)
+        init_reply = mcp_server.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "capsule-client"}}}
+        )
+        list_reply = mcp_server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        read_reply = mcp_server.call_tool("thalamus_session_read", {"role": "agent_b"})
+        manifest_reply = mcp_server.call_tool("thalamus_task_board", {"action": "manifest"})
+
         cycle_ok = (
             board._get_schema_version() == 14
             and claim_root["success"] is True
@@ -164,6 +177,14 @@ def main() -> int:
             and vec_hits[0]["task_id"] == root_id
             and q_manifest["optional"] is True
             and q_manifest["default_backend"] == "sqlite_cosine"
+            and init_reply is not None
+            and init_reply["result"]["serverInfo"]["name"] == "thalamus-standalone"
+            and len(list_reply["result"]["tools"]) == 4
+            and read_reply["success"] is True
+            and read_reply["mode"] == "read_only"
+            and read_reply["writes_performed"] == 0
+            and manifest_reply["success"] is True
+            and "memory" in manifest_reply["manifest"]["enabled_modules"]
         )
     finally:
         board.close()
