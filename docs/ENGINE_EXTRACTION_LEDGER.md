@@ -137,5 +137,14 @@ Non-emergency defects discovered while reading `vetka_live_03` @ `33c4b6d0e` (re
 | **Slice 1** *(landed `82cfc22`, closed)* | Foundation package, storage/migrations/lineage/debrief, 3-column ledger, no-MCP import blocker scaffold | — |
 | **Slice 2** *(landed `56f51c3`, closed)* | Core Knots 1–3: `notify`, `update_task`, `heartbeat` + direct covering tests | `tb_1791257148_85386_4` (G211 P1 notifications inbox `count=0` — **escalated & dispatched**) |
 | **Slice 3** *(landed `361f860`, closed)* | Core Knots 4–6: `claim_task`, `add_task`, `complete_task` + **G173 no-MCP `add -> claim -> complete` green** | `tb_1784079896_4468_1` (REFLEX admission — **closed by Devin via `done_in=tb_1784151173_61592_1`**) |
-| **Slice 4** *(landed `c56e758`, accepted by Devin, awaiting operator close)* | Anti-duplicate decision logic doc (`docs/ANTI_DUPLICATE_DECISION_LOGIC.md`) + local SQLite float32 embeddings + FTS5 zero-model fallback + Sentinel/passive_pairs + optional Qdrant port | Escalated live FTS5 implicit-AND prefetch blind spot → confirmed by Devin, dispatched to Eta (`tb_1797266086_7845_1`) |
-| **Slice 5** *(this commit — final extraction slice)* | Standalone MCP door (`TaskBoardDoor` core vs Class 2 split) + pure-stdlib JSON-RPC 2.0 stdio server (`thalamus-mcp`) + `SessionDoor` strict read (`mode=ro`) vs bind split + 6 pluggable Class 2 modules & manifest (`ThalamusModuleBundle`) | `tb_1784078563_4468_1` (Hermes minimal toolset — **audited: `04848abe4` already on `main` via verified parent `tb_1784074394_4468_2`; reported to Devin for captain close**) |
+| **Slice 4** *(landed `c56e758`, closed `done_main`)* | Anti-duplicate decision logic doc (`docs/ANTI_DUPLICATE_DECISION_LOGIC.md`) + local SQLite float32 embeddings + FTS5 zero-model fallback + Sentinel/passive_pairs + optional Qdrant port | Escalated live FTS5 implicit-AND prefetch blind spot → confirmed by Devin, dispatched to Eta (`tb_1797266086_7845_1`) |
+| **Slice 5** *(landed `b56438c` + `c172a1e`, closed `done_main`)* | Standalone MCP door (`TaskBoardDoor` core vs Class 2 split) + pure-stdlib JSON-RPC 2.0 stdio server (`thalamus-mcp`) + `SessionDoor` strict read (`mode=ro`) vs bind split + 6 pluggable Class 2 modules (incl. OpenCode & Mistral Vibe) & manifest (`ThalamusModuleBundle`) | `tb_1784078563_4468_1` (Hermes minimal toolset — **audited: `04848abe4` already on `main` via verified parent `tb_1784074394_4468_2`; parent-landed close edge case dispatched to Xi as `tb_1797318631_27204_1`**) |
+
+---
+
+## Extraction Series Complete (`tb_1797262036_39788_1` — `done_main`)
+
+- **All 5 extraction slices closed `done_main`:** `82cfc22` (Slice 1) → `56f51c3` (Slice 2) → `361f860` (Slice 3) → `c56e758` (Slice 4) → `b56438c` + `c172a1e` (Slice 5).
+- **Verified test suites at closure:** 49/49 Python pytest (incl. G173 blocked-imports capsule across Slices 1–5, static AST zero `mcp`/`src` imports, zero Class 3 local-settings leak, 0444 read-only `SessionDoor` zero-write proof, pure-stdlib JSON-RPC 2.0 MCP round-trip), 41/41 Vitest UI, 6/6 Cargo Rust.
+- **Zero-edit boundary preserved:** 0 edits made to `vetka_live_03` across all 5 slices.
+- **Reviewed by:** Devin (`notif_1797266096_aa7f26`, `notif_1797319274_264832`) · **Confirmed by:** Operator (2026-12-15).
