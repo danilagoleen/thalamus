@@ -10,7 +10,7 @@ Task: `tb_1797326646_17801_1`. Measured at `vetka_live_03` main `3ec6fb1c1`, 202
 | Commits to the taken code that this engine has not reviewed | 0 | `python3 scripts/cutover_packet.py` prints `IN SYNC` |
 | Engine files on the host's main | 143 | `python3 scripts/cutover_packet.py --coverage` |
 | of them with no module here | 107 | same; the four files of packet 1 now have a row |
-| Host modules that can be replaced today, tests unchanged | 15 (3,770 lines) | section 3 |
+| Host modules that can be replaced today, tests unchanged | 14 | section 3 |
 
 "In sync" means every host commit was reviewed, not that everything was ported.
 What was left out, and why, is in the "Synced baselines" table of the
@@ -23,24 +23,26 @@ module, and each stage has its own boundary commit.
 
 ## 2. What "switched" means
 
-A host module is switched when its file in `vetka_live_03` holds no logic, only this:
+The host carries the engine's file inside its own tree. A switched module is
+`src/thalamus/core/<name>.py` in `vetka_live_03`, **byte for byte the file from one
+commit of this repo's main**, written by a script and never edited there.
 
-```python
-import sys
-from thalamus.core import pin_chain as _m
-sys.modules[__name__] = _m
+```bash
+python3 scripts/carry_engine.py --into <task workplace>                   # bring carried files to engine main
+python3 scripts/carry_engine.py --into <task workplace> --add pin_chain   # carry one more module
+python3 scripts/carry_engine.py --into <task workplace> --check           # hand-edited, or behind engine main?
 ```
 
-- The MCP bridges (`vetka_mcp_bridge.py`, `mycelium_mcp_server.py`), the merge
-  daemon and the scripts keep their imports. They all reach the engine through
-  `src/thalamus/core/...`, so no client config changes.
-- `thalamus` comes from the package `thalamus-engine`, installed into the host's
-  `.venv` from this repo at one exact commit. All worktrees share that `.venv`.
-- The commit is pinned in one host file, `requirements-engine.txt`. A host test
-  compares it with the commit pip recorded for the installed package.
-- A process loads the engine when it starts. The switch is complete only when every
-  bridge and daemon has restarted. Old and new processes may share the board file
-  meanwhile (section 5).
+- **Nothing is installed.** Both trees import siblings the same way (`from . import x`),
+  so any Python that can run the host finds the files. No client config changes.
+- **The version is in the tree.** `ENGINE_CARRIED.json` beside the files holds the
+  engine commit and a sha256 per file. The script writes it; nobody moves a pin.
+- **Running bridges pick it up themselves.** The files sit in `src/thalamus/`, which
+  `stack_reload.py` already watches, so an engine fix is live on the next call after
+  it lands, as a host fix is today. No restart.
+- **The script refuses** to write on the host's main, to take an engine commit that is
+  not on this repo's main, to carry a file whose sibling the host lacks, and to
+  overwrite a carried file that someone edited in the host.
 
 **What stays in vetka_live_03 for good (Class 3):** the role registry, project table,
 spoken aliases, receipt kinds list, client hooks and their yaml, wake scripts, and
@@ -50,64 +52,93 @@ the board's data. The host hands them to the engine through `EnginePorts`.
 
 **Boundary commit:** the commit on `vetka_live_03` main that lands the task
 "THALAMUS cutover, stage 1". It does not exist yet; its hash goes here: `________`.
-On its parent, `cutover_packet.py --ref <parent>` must print `IN SYNC`.
+On its parent, `cutover_packet.py --ref <parent>` must print `IN SYNC`. The packet
+recognises a carry by its manifest and does not report it as work to port.
 
 It contains:
 
-1. 15 modules replaced as above: `board_connections`, `claim_own`, `claim_stack`,
-   `clock`, `contract`, `deps_gate`, `fts_query`, `inline_reports`, `lineage`,
-   `lineage_root`, `pin_chain`, `pin_identity`, `pin_soft_delete`,
-   `sentinel_economy`, `store`.
-2. `requirements-engine.txt` with the pinned commit.
-3. One host test: these 15 files hold only the forwarding lines, and the installed
-   commit equals the pin.
+1. 14 modules carried: `board_connections`, `claim_own`, `claim_stack`, `clock`,
+   `contract`, `deps_gate`, `fts_query`, `inline_reports`, `lineage`, `lineage_root`,
+   `pin_chain`, `pin_identity`, `pin_soft_delete`, `sentinel_economy`; and the manifest.
+2. A host test: every file named in the manifest has the recorded sha256. It needs
+   only the host's tree, so the gate refuses a hand edit without knowing this repo.
+3. The automatic bring-in (**not built yet**): the job that already runs every 5
+   minutes (`com.vetka.nightly-gate-run`) also runs `--check`. When the engine's main
+   is ahead, it opens a board task with a workplace, carries, completes and submits it
+   to the merge gate. If the gate refuses, the author of the engine commit gets a letter.
+   Without this part each engine fix needs someone to run the script.
 
-**Tried on a scratch copy of main `3ec6fb1c1`** with 31 of the host's test files that
-cover these modules: 193 passed, 9 failed, 7 errors, both before and after the
-replacement, and the same tests failed. The copy lacked parts of the repo (for
-example the `config` package). This was not the full host suite: the gate must run it.
-`debrief_mixin` also has matching signatures, but five host tests failed with it: the
-host turns a reported bug into a task, and here that is a port. It waits for stage 2.
+**Correction: `store` is out.** The first version of this plan had 15 modules. In this
+engine `store` hands the role table to a port, and the host has no adapter for it: a
+new board gets no `directions` table, and registry edits would stop reaching the
+database without an error. The first trial missed it because the copy lacked the
+`config` package, so the tests that show it did not run. `store` moves to stage 2.
+
+**Checked on scratch copies of main `3ec6fb1c1`, with the package `config` present**
+
+| Check | Result |
+|---|---|
+| 31 host test files that cover these modules | 3 failures with and without the carried files, the same three (`test_g153_parent_closure.py`, `TestToolsVoice`) |
+| `test_g203_stack_reload.py`, `test_p1_partial_reload_drift.py` with the carried files | pass |
+| Function bodies compared one by one with the host's | differences are message language, names, a second env variable name, and `domain` listed in `DB_COLUMNS`; `domain` is stored the same way |
+| Carried files imported by every interpreter that starts a host script | all 9 ok, Python 3.9 to 3.14 |
+| Running bridge through a landing, a new engine version and a rollback | works, same process, no restart |
+
+The full host suite was not run: the gate must run it.
+
+**Interpreters.** `python3 scripts/host_interpreters.py --host <host> --load <checkout>`
+derives the list from the client configs, hook files, launch agents and running
+processes, and imports the carried files in each. A bare `python3` counts as every
+binary of that name on the PATH, since an app may see a shorter PATH: that is how
+Apple's 3.9 runs `vetka_wait_inbox.py` today. Run it again on the day.
+
+**Running bridge.** The host's real `vetka_mcp_bridge` module was loaded in one process,
+once under `.venv` and once under miniconda (the Python that Codex starts). It created a
+task; the files were carried in; its own reload function returned success and it created
+another; an engine commit was carried and seen; the files were rolled back and it still
+worked. The stdio loop and a real client were not part of this. Names that existed only
+in the newer version stay in the process after a rollback until it restarts, as with any
+reload.
 
 **Order on the day**
 
 1. Rerun the packet. If it is not empty, port or stamp first.
-2. Install the pinned package into the host's `.venv`. Nothing uses it yet.
-3. Land the boundary commit through the merge gate, with no other merge in flight.
-4. Restart the bridges and the daemon.
-5. Check in a live session: `src.thalamus.core.pin_chain.__file__` points into
-   `site-packages/thalamus`. Then claim, letter, pin and complete on one real task.
+2. In the task's workplace: carry the 14 modules, run the interpreter check on it.
+3. Land through the merge gate, with no other merge in flight.
+4. Check in sessions already open, one per client: claim, letter, pin and complete on a
+   real task. The answer must come from the carried files without a restart.
 
 ## 4. Freeze rule
 
 | Host file | After stage 1 |
 |---|---|
-| Switched (the 15) | Changes land only in thalamus-beta. The host moves the pin. The host test refuses any other edit. |
-| Has a ledger row, not switched | A fix may land in the host. The same author opens the twin task here. The packet stays non-empty until it is ported or stamped. |
+| Carried (named in the manifest) | Changes land only in thalamus-beta. The host test refuses any other edit, and the script will not overwrite one. |
+| Has a ledger row, not carried | A fix may land in the host. The same author opens the twin task here. The packet stays non-empty until it is ported or stamped. |
 | No row (merge station, gate, ...) | Changes land in the host until its stage. |
 
-An engine fix then takes two steps: land here with tests, move the pin in the host.
-An emergency fix goes the same way; only the pin commit passes the host gate.
+An engine fix is written once, here, with tests. It reaches the host through item 3 of
+section 3 and the host's own gate. An emergency fix goes the same way.
 
 ## 5. Rollback
 
-- **A bad engine version:** put the previous commit back in `requirements-engine.txt`,
-  reinstall, restart. This is the normal way back.
-- **The whole stage:** revert the boundary commit through a board task, restart. The 15
-  host files return as they were. Fixes made here after the boundary are lost to the
-  host until ported back, so prefer the first way.
-- **The board's data needs no rollback.** Tried on a copy of the live board (6,573
-  tasks): this engine opened it in 0.4 s and added only the table `task_embeddings`
-  with its index. It did not change any row count on opening, and an updated task kept
-  all its fields. It then added, claimed and completed a task, and the host engine read
-  that result back; the integrity check was `ok`.
-- Take a copy of `data/task_board.db` before step 3 all the same.
+- **A bad engine version:** `carry_engine.py --commit <previous commit>` in a workplace,
+  through the gate. Running bridges reload it. The automatic job must not bring the bad
+  version back: revert the commit on this repo's main as well.
+- **The whole stage:** revert the boundary commit through a board task. The 14 host files
+  return as they were. Fixes made here after the boundary are lost to the host until
+  ported back, so prefer the first way.
+- **The board's data needs no rollback.** Stage 1 does not touch the schema: `store`
+  stays the host's. For later stages: this engine opened a copy of the live board (6,573
+  tasks) in 0.4 s and added only the table `task_embeddings` with its index; it added,
+  claimed and completed a task, the host engine read that result back, and the integrity
+  check was `ok`.
+- Take a copy of `data/task_board.db` before landing all the same.
 
 ## 6. Next stages
 
 | Stage | What | Needs first |
 |---|---|---|
-| 2 | `step_receipts`, `role_sessions`, `search_query`, `debrief_mixin`, then notify, update, heartbeat, claim, add, complete | A host adapter that fills `EnginePorts`. Signatures differ here, so each swap changes its callers. |
+| 2 | `store`, `step_receipts`, `role_sessions`, `search_query`, `debrief_mixin`, then notify, update, heartbeat, claim, add, complete | A host adapter that fills `EnginePorts` (for `store`: the role table sync). Signatures differ here, so each swap changes its callers. |
 | 3 | Merge station, test gate, out-of-tree closing, foreign landing, UPD, context packet | Extraction: 107 files without a module |
 | 4 | The door: both bridges call `TaskBoardDoor` | Stage 3. The host door has actions this one lacks, among them `merge_request`, `close`, `verify`, `workplace`, `context_packet`, `search_sidecars`. |
 
@@ -115,9 +146,10 @@ Until stage 4 `thalamus-mcp` serves standalone boards. It must not serve ours: i
 lacks the host's merge, QA and workplace steps, and its `pin` has no
 `expected_pinned_at` check, so one session could overwrite another's pin.
 
-## 7. Decisions needed
+## 7. Decisions
 
-1. **Captain:** go by module (this plan, recommended), or wait until stage 3 is
-   extracted and switch once. Waiting means every host fix is ported by hand meanwhile.
-2. **Operator:** the moment of stage 1. It needs a quiet hour: all sessions restart
-   their bridges.
+1. **Captain, decided 2026-12-24 (Devin):** go by module, do not wait for the merge station.
+2. **Captain, open:** the automatic bring-in (section 3, item 3) goes into stage 1, or
+   follows as its own task. Recommended: stage 1, so that no fix ever waits for a person.
+3. **Operator, open:** the moment of stage 1. Sessions need no restart; the landing
+   needs a time with no other merge in flight.

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -38,6 +39,8 @@ LEDGER = ROOT / "docs" / "ENGINE_EXTRACTION_LEDGER.md"
 ENGINE_PACKAGE = "src/thalamus/"
 SYNC_BEGIN = "<!-- cutover_packet:synced:begin -->"
 SYNC_END = "<!-- cutover_packet:synced:end -->"
+
+CARRIED = "src/thalamus/core/ENGINE_CARRIED.json"  # written by carry_engine.py
 
 Range = Tuple[int, int]
 
@@ -187,10 +190,24 @@ def read_ledger(text: str, host: Host) -> Tuple[List[Source], List[str]]:
     return sources, warnings
 
 
+def carried_from_here(host: Host, sha: str, path: str) -> bool:
+    """The commit put this repo's own version of the file into the host: nothing to port."""
+    folder, _, name = path.rpartition("/")
+    if folder != CARRIED.rpartition("/")[0]:
+        return False
+    found = host.git("ls-tree", "--name-only", sha, "--", CARRIED, path).splitlines()
+    if len(found) != 2:
+        return False
+    digest = json.loads(host.git("show", f"{sha}:{CARRIED}"))["files"].get(name)
+    return digest == hashlib.sha256(host.git("show", f"{sha}:{path}").encode()).hexdigest()
+
+
 def pending(host: Host, src: Source) -> List[dict]:
     """Commits since the baseline; for a monolith, each says if it hit the taken lines."""
     commits, previous, ranges = [], src.baseline, src.ranges
     for sha, day, subject in host.log(src.baseline, src.path):
+        if carried_from_here(host, sha, src.path):
+            continue
         item = {"commit": sha[:9], "date": day, "subject": subject}
         if src.ranges:
             hunks = host.hunks(previous, sha, src.path)
