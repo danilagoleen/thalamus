@@ -19,10 +19,11 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import embeddings as _emb
 from . import sentinel_economy as _sent_eco
+from .lineage_root import normalize_parent
 
 logger = logging.getLogger(__name__)
 
@@ -179,10 +180,25 @@ def soft_dedup_lookup(
         return []
 
 
+def dedup_ancestor_ids(board: Any, parent_task_id: Optional[str]) -> Set[str]:
+    """The declared arc: a child is not a duplicate of its own parent chain."""
+    parent_id = normalize_parent(parent_task_id)
+    if not parent_id:
+        return set()
+    excluded = {parent_id}
+    try:
+        excluded.update(a["id"] for a in board.get_ancestors(parent_id))
+    except Exception as exc:
+        logger.warning("Dedup could not read ancestors of %s: %s", parent_id, exc)
+    return excluded
+
+
 def hard_dedup_check(
     board: Any,
     title: str,
     description: str = "",
+    *,
+    parent_task_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Hard duplicate gate for `add` (`HARD_DEDUP_COVERAGE = 0.75`, corpus-independent).
 
@@ -198,9 +214,10 @@ def hard_dedup_check(
         candidates: Dict[str, Dict[str, Any]] = {}
         try:
             fts_hits = board.search_fts(" OR ".join(terms), limit=24)
+            excluded = dedup_ancestor_ids(board, parent_task_id)
             for h in fts_hits or []:
                 tid = h.get("task_id")
-                if not tid:
+                if not tid or tid in excluded:
                     continue
                 try:
                     cand = board.get_task(tid) or {}
@@ -730,6 +747,7 @@ def precheck_dedup(
 
 
 __all__ = [
+    "dedup_ancestor_ids",
     "HARD_DEDUP_COVERAGE",
     "RECALL_FTS_FETCH",
     "RECALL_LIMIT",

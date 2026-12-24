@@ -167,9 +167,11 @@ class MemoryStore:
                         FROM memories_fts f
                         JOIN memories m ON m.memory_id = f.memory_id
                         WHERE memories_fts MATCH ?
+                          AND (? = '' OR m.role_id = '' OR m.role_id = ? COLLATE NOCASE)
+                        ORDER BY f.rank
                         LIMIT 40
                         """,
-                        (fts_q,),
+                        (fts_q, role_id or "", role_id or ""),
                         empty=[],
                     )
                     for r in rows or ():
@@ -189,7 +191,7 @@ class MemoryStore:
             """
             params: List[Any] = []
             if role_id:
-                sql += " AND (role_id = ? OR role_id = '')"
+                sql += " AND (role_id = ? COLLATE NOCASE OR role_id = '')"
                 params.append(role_id)
             sql += " ORDER BY created_at DESC LIMIT 60"
             for r in db.execute(sql, params).fetchall():

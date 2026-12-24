@@ -83,9 +83,17 @@ class DedupMixin:
             min_semantic_score=min_semantic_score,
         )
 
-    def hard_dedup_check(self, title: str, description: str = "") -> List[Dict[str, Any]]:
-        """Hard duplicate gate (`term_coverage >= 0.75`)."""
-        return _dedup.hard_dedup_check(self, title, description)
+    def hard_dedup_check(
+        self,
+        title: str,
+        description: str = "",
+        *,
+        parent_task_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Hard duplicate gate (`term_coverage >= 0.75`), the declared arc excluded."""
+        return _dedup.hard_dedup_check(
+            self, title, description, parent_task_id=parent_task_id
+        )
 
     def sentinel_check(
         self,

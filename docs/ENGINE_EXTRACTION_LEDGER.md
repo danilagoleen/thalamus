@@ -103,6 +103,19 @@ Baseline `vetka_live_03` `main` commit: `72cc37257` (0 edits in `vetka_live_03`)
 | `mcp/door.py` | `src/mcp/tools/task_board_tools.py` (`_handle_task_board_impl`, 8627 LOC) | **1: core** + **2: THALAMUS module** | `TaskBoardDoor` splitting dispatch cleanly into **32 Class 1 core actions** (`add` with hard-dedup/Sentinel/`passive_pairs`, `claim`, `complete`, `update`, `remove`, `release`, `get`, `list`, `summary`, lineage, FTS5/semantic/precheck, notify/inbox/ack/reopen, pin/unpin/restore, heartbeat/active_agents, debriefs, `manifest`) vs **13 pluggable Class 2 module actions** (`remember`/`recall`/`forget`, `roles_list`/`role_card`, `discover_tools`/`admit_tool`/`reflex_stats`, `workplace_*`, `client_layouts`). | Refuses disabled module actions loudly by naming the required Class 2 module; forbids overriding Class 1 core actions. Zero `mcp` SDK or host-repo imports. | Pure dict-in/dict-out door usable from CLI, desktop app, tests, or any transport. |
 | `mcp/server.py` | *(new pure-stdlib MCP server)* | **2: THALAMUS module** | `ThalamusMcpServer` + `build_standalone_server` + `thalamus-mcp` CLI entrypoint speaking real MCP JSON-RPC 2.0 (`2024-11-05`) over stdio (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) with **zero external dependencies** (no `mcp` SDK import!). | Zero third-party packages; runs inside G173 blocked-imports subprocess capsule. | Ready for direct registration in Claude Code, Cursor, Codex, Antigravity, or Hermes via `python -m thalamus.mcp.server --db ...`. |
 
+### Slice 6 — Catch-Up Packet 1: What the Host's `main` Landed After the Extraction (`tb_1797326646_17801_1`)
+
+Baseline `vetka_live_03` `main` commit: `3ec6fb1c1` (0 edits in `vetka_live_03`). The packet itself is computed by `scripts/cutover_packet.py`; what was done with each changed source is in "Synced baselines" below. Switch plan: [`docs/CUTOVER.md`](./CUTOVER.md).
+
+| Target Module (`engine/thalamus/...`) | Source (`vetka_live_03` @ `3ec6fb1c1`) | Class | What Was Taken | What Was Left & Why | Seams Created (Back-Port Attachment Points) |
+|---|---|---|---|---|---|
+| `core/step_receipts.py` | `src/thalamus/core/step_receipts.py` | **1: core** | Receipt gate: kinds list, per-kind artifacts, project kinds read from the landed base, parent waits for its steps. Asked by `complete`, inline reports and `update` into a closed status. | `REPO_ROOT`: receipts and the common kinds list lie beside the board's DB (operator's word, 17.12). The kinds list itself is the host's data. | `EnginePorts.project_base_resolver`. |
+| `core/project_base.py` | `src/thalamus/core/foreign_landing.py` | **1: core** | `unlanded_on_base`: a commit of another project that is not on its base ends `done_worktree`. | The rest of the foreign landing road (host merge station). The project table is Class 3. | `ProjectBase`, `ProjectBaseResolver`. |
+| `core/role_sessions.py` | `src/thalamus/core/role_sessions.py` | **1: core** | One live session per role, one stop letter to each replaced one, refusal of `claim`/`complete` from it. Same table and ids as the host. | Guessing the caller's session from client environment and stamps; `VisibilityBoardProxy`. | `EnginePorts.caller_session_resolver`. |
+| `core/search_query.py` | `src/thalamus/core/search_query.py` | **1: core** | Role and word readings of one query, `role:`/`word:`, identifiers, for `search_fts`, `search_semantic`, `precheck_dedup`. | `search_sidecars` (no document search in the engine); spoken aliases are Class 3. | `valid_roles_provider`, `EnginePorts.role_alias_provider`. |
+
+Defects of this engine found while porting, fixed with tests: door actions `list`, `roadmap_export`, `roadmap_import`, `backfill_fts`, `debrief`, `debriefs`, `precheck_dedup`, `search_semantic`, `restore_pin` raised; `get_tree` answered an empty tree; `add` dropped fields such as `completion_contract`; `complete` ignored `report_body`; `unpin` without a target removed every pin of the role; REFLEX overwrote the author's own `tool_hints`; memory `recall` lost a role's lessons behind 40 hits of other roles; an exception in one action ended the stdio server.
+
 ---
 
 ## Live Escalations & Anomalies Observed in `vetka_live_03`
@@ -148,3 +161,52 @@ Non-emergency defects discovered while reading `vetka_live_03` @ `33c4b6d0e` (re
 - **Verified test suites at closure:** 49/49 Python pytest (incl. G173 blocked-imports capsule across Slices 1–5, static AST zero `mcp`/`src` imports, zero Class 3 local-settings leak, 0444 read-only `SessionDoor` zero-write proof, pure-stdlib JSON-RPC 2.0 MCP round-trip), 41/41 Vitest UI, 6/6 Cargo Rust.
 - **Zero-edit boundary preserved:** 0 edits made to `vetka_live_03` across all 5 slices.
 - **Reviewed by:** Devin (`notif_1797266096_aa7f26`, `notif_1797319274_264832`) · **Confirmed by:** Operator (2026-12-15).
+
+---
+
+## Synced baselines
+
+Written by `scripts/cutover_packet.py --stamp`, read back by the same script. Do not edit by hand.
+
+<!-- cutover_packet:synced:begin -->
+
+| Target (`-` = no engine module) | Source | Reviewed up to | Taken lines at that commit | Outcome |
+|---|---|---|---|---|
+| `-` | `src/orchestration/task_board.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | nothing to port: bounce wording by measured CLI, inbox_truth wrapper; similar_completed belongs to context_packet, which the engine does not have |
+| `-` | `src/thalamus/core/complete_branch.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/foreign_gate_env.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/foreign_own_red.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/g210_data_audit.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/nightly_red_routing.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/out_of_tree.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/source_branch_refresh.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/task_profiles.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | covered by role_alias_provider; the alias table is Class 3 |
+| `-` | `src/thalamus/core/transport.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/upd_address.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/verified_close.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `core/add_mixin.py` | `src/orchestration/task_board.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | 2915-2976, 3442-3522, 3628-4128, 9851-9987 | ported; hints are part of the inserted row |
+| `core/claim_mixin.py` | `src/orchestration/task_board.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | 1059-1097, 2738-2913, 5925-6415, 11671-11802, 12248-12297 | ported |
+| `core/complete_mixin.py` | `src/orchestration/task_board.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | 3030-3181, 6491-7605 | ported |
+| `core/contract.py` | `src/thalamus/core/contract.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported |
+| `core/dedup.py` | `src/mcp/tools/task_board_tools.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | 6724-6725 | ported |
+| `core/dedup.py` | `src/thalamus/core/add_door_checks.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported |
+| `core/inline_reports.py` | `src/thalamus/core/inline_reports.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported |
+| `core/mailbox_truth.py` | `src/thalamus/core/mailbox_truth.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported |
+| `core/notify_mixin.py` | `src/orchestration/task_board.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | 7705-7984, 8366-8635, 9197-9464, 9472-9500 | ported: dedupe_key, live session routing; bounce wording is the host's |
+| `core/passive_pairs.py` | `src/thalamus/core/passive_votes.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported |
+| `mcp/door.py` | `src/mcp/tools/task_board_tools.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported: query intent, receipts on update; NOT ported: search_sidecars, UPD address, complete-branch hint (host only) |
+| `mcp/session.py` | `src/mcp/tools/session_tools.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported: session binding; NOT ported: client hook health warnings (host hooks) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/antigravity.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/claude_code.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/codex.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/cursor.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/deepseek.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/free_code.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/hermes.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/opencode.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `data/templates/cli_layouts/vibe.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/client_layouts.py` | `src/orchestration/cli_layouts.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
+| `modules/wake.py` | `src/thalamus/core/wake_pulse.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported: inbox signal, armed stamp; NOT ported: the codex resume wording (host client text) |
+| `modules/workplaces.py` | `src/thalamus/core/gate.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: measured-data test selection; the engine gate has no test selection yet |
+
+<!-- cutover_packet:synced:end -->

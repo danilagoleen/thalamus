@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TextIO
@@ -24,6 +25,8 @@ from ..core.ports import EnginePorts
 from ..modules.bundle import ThalamusModuleBundle
 from .door import TaskBoardDoor
 from .session import SessionDoor
+
+logger = logging.getLogger("THALAMUS_TASK_BOARD")
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "thalamus-standalone", "version": "0.5.0"}
@@ -182,7 +185,12 @@ class ThalamusMcpServer:
             tool_args = params.get("arguments") or {}
             if not isinstance(tool_args, dict):
                 return self._error(msg_id, -32602, "params.arguments must be an object")
-            payload = self.call_tool(tool_name, tool_args)
+            try:
+                payload = self.call_tool(tool_name, tool_args)
+            except Exception as exc:
+                # One failing action must not end the stdio loop for the client.
+                logger.exception("[ThalamusMcp] %s failed", tool_name)
+                payload = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
             is_error = payload.get("success") is False
             return self._result(
                 msg_id,

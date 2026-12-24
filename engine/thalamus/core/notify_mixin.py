@@ -11,6 +11,7 @@ typed `EnginePorts` hooks with safe no-op defaults.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -23,6 +24,7 @@ from . import mailbox_truth as _mailbox_truth
 from . import pin_chain as _pin_chain
 from . import pin_identity as _pin_id
 from . import pin_soft_delete as _pin_soft
+from . import role_sessions as _role_sessions
 from .clock import now_utc_iso
 
 logger = logging.getLogger("THALAMUS_TASK_BOARD")
@@ -91,8 +93,13 @@ class NotifyMixin:
         task_id: str = "",
         allow_self: bool = False,
         target_session: str = "",
+        dedupe_key: str = "",
     ) -> Dict[str, Any]:
-        """Deliver a notification row into `notifications` and fire optional ports."""
+        """Deliver a notification row into `notifications` and fire optional ports.
+
+        `dedupe_key` makes a repeated letter of one sender and type a no-op.
+        Without `target_session` the letter goes to the role's live session.
+        """
         target_role = str(target_role or "").strip()
         source_role = str(source_role or "").strip()
         if not source_role:
@@ -159,7 +166,12 @@ class NotifyMixin:
             }
 
         notif_id = f"notif_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+        if dedupe_key:
+            identity = json.dumps([source_role.lower(), ntype, dedupe_key])
+            notif_id = f"notif_{hashlib.sha256(identity.encode()).hexdigest()}"
         now = now_utc_iso()
+        if not target_session and ntype != _role_sessions.STOP_LETTER_NTYPE:
+            target_session = _role_sessions.active_session_id(self.db, target_role)
         try:
             self._ensure_notification_columns()
             stamp_hook = getattr(ports, "stamp_letter_hook", None) if ports else None
@@ -171,10 +183,10 @@ class NotifyMixin:
                     sender_model = ""
 
             with self.db:
-                self.db.execute(
+                inserted = self.db.execute(
                     "INSERT INTO notifications "
                     "(id, target_role, source_role, task_id, message, ntype, created_at, target_session, sender_model) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
                     (
                         notif_id,
                         target_role,
@@ -186,7 +198,9 @@ class NotifyMixin:
                         target_session or "",
                         sender_model,
                     ),
-                )
+                ).rowcount
+            if not inserted:
+                return {"success": True, "notification_id": notif_id, "deduplicated": True}
 
             # Side-channel signal hook (vibe signal / file signal / EventBus)
             signal_hook = getattr(ports, "on_notify_signal", None) if ports else None

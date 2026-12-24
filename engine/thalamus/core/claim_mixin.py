@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import claim_own as _claim_own
 from . import claim_stack as _claim_stack
 from . import deps_gate as _deps_gate
+from . import role_sessions as _role_sessions
 from .clock import now_utc_iso
 from .contract import (
     DEFAULT_EXECUTION_MODE,
@@ -189,6 +190,7 @@ class ClaimMixin:
         worktree_path: Optional[str] = None,
         bypass_deps: Any = False,
         bypass_reason: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Claim a task for an agent with identity, status, dependency, stack, and tool guards."""
         task = self.get_task(task_id)
@@ -225,6 +227,12 @@ class ClaimMixin:
                 role = validated_role
         if role:
             agent_name = role.strip()
+
+        replaced = _role_sessions.replaced_refusal(
+            self, role=agent_name, session_id=session_id
+        )
+        if replaced:
+            return {"success": False, "error": replaced, "session_replaced": True}
 
         agent_type, wrapping_mismatch, wrapping_source = self._resolve_agent_wrapping(
             agent_name, agent_type
@@ -346,6 +354,18 @@ class ClaimMixin:
             and task.get("proof_mode_source") == "inferred"
         ):
             update_fields["proof_mode_source"] = "inferred"
+
+        if not task.get("tool_hints") and self.ports.claim_tool_hints_provider is not None:
+            # A task born before the catalog knew it gets its hints with the claim.
+            try:
+                hints = self.ports.claim_tool_hints_provider(self, task)
+                if hints:
+                    update_fields["tool_hints"] = list(hints)
+                    if task.get("tool_hints_error"):
+                        update_fields["tool_hints_error"] = None
+            except Exception as exc:
+                logger.warning("[TaskBoard] claim hints failed for %s: %s", task_id, exc)
+                update_fields["tool_hints_error"] = "tool hints failed at claim; see logs"
 
         claim_written = self.update_task(
             task_id,

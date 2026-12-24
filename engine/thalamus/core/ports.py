@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple, runtime_checkable
 
+from .project_base import ProjectBaseResolver
+
 
 # --- Slice 1 seam type aliases ---
 
@@ -227,6 +229,16 @@ RoleTableCompleteHook = Callable[
 # --- Slice 4 seam protocols (local embeddings, vector backends, anti-duplicate) ---
 
 
+CallerSessionResolver = Callable[[str], Optional[str]]
+"""Session id of the process calling for `role`, when the caller did not pass one."""
+
+RoleAliasProvider = Callable[[str, str], Dict[str, str]]
+"""Spoken role aliases `(token, domain) -> {domain: callsign}` for search queries."""
+
+ClaimToolHintsHook = Callable[[Any, Dict[str, Any]], Optional[List[str]]]
+"""Hints for a task claimed without any `(board, task) -> hints`."""
+
+
 @runtime_checkable
 class EmbeddingProvider(Protocol):
     """Text-to-vector embedding provider port (e.g. local Ollama/Gemma or remote API).
@@ -402,3 +414,9 @@ class EnginePorts:
     embedding_provider: Optional[EmbeddingProvider] = None
     vector_backend: Optional[VectorBackend] = None
     query_translator: Optional[QueryTranslatorHook] = None
+
+    # Catch-up packet 1 seams (receipts, foreign landing, sessions, search, hints)
+    project_base_resolver: Optional[ProjectBaseResolver] = None
+    caller_session_resolver: Optional[CallerSessionResolver] = None
+    role_alias_provider: Optional[RoleAliasProvider] = None
+    claim_tool_hints_provider: Optional[ClaimToolHintsHook] = None

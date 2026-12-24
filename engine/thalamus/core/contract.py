@@ -393,6 +393,7 @@ ADDABLE_FIELDS = frozenset({
     "domain",
     "budget",
     "tool_hints",
+    "tool_hints_error",
     "execution_mode",
     "proof_mode",
     "report_to",

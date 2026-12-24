@@ -263,6 +263,25 @@ class AddMixin:
     # Knot 5: add_task
     # ------------------------------------------------------------------
 
+    def _prepare_tool_hints(self, task: Dict[str, Any]) -> None:
+        """Fill `tool_hints` from the port; on failure keep what is known and say so."""
+        parent = self.get_task(str(task.get("parent_task_id") or "")) or {}
+        parent_hints = list(parent.get("tool_hints") or [])
+        if self.ports.tool_hints_provider is not None:
+            try:
+                computed = self.ports.tool_hints_provider(self, task, parent_hints)
+                if computed is not None:
+                    task["tool_hints"] = list(computed)
+                return
+            except Exception as exc:
+                logger.warning(
+                    "[TaskBoard] tool hints failed for %s: %s", task["id"], exc
+                )
+                task["tool_hints_error"] = "tool hints failed at add; see logs"
+        if parent_hints:
+            merged = [*(task.get("tool_hints") or []), *parent_hints]
+            task["tool_hints"] = list(dict.fromkeys(merged))[:5]
+
     def add_task(
         self,
         title: str,
@@ -645,6 +664,8 @@ class AddMixin:
                 "project_id_source": project_id_source,
             },
         )
+        # Hints are part of the inserted row: no reader sees the task without them.
+        self._prepare_tool_hints(task_payload)
         self.tasks[task_id] = task_payload
         self._insert_task(task_payload)
 
@@ -667,29 +688,5 @@ class AddMixin:
                     self.update_task(task_id, **upd_kwargs)
             except Exception as exc:
                 logger.warning("[TaskBoard] Scout hook failed (non-fatal): %s", exc)
-
-        # Single collapsed tool-hints seam (replaces 3 duplicated REFLEX blocks)
-        parent_hints: List[str] = []
-        if lineage_parent_id:
-            parent_task = self.get_task(str(lineage_parent_id))
-            if parent_task:
-                parent_hints = list(parent_task.get("tool_hints") or [])
-
-        if self.ports.tool_hints_provider is not None:
-            try:
-                computed_hints = self.ports.tool_hints_provider(
-                    self, task_payload, parent_hints
-                )
-                if computed_hints is not None and computed_hints != task_payload.get("tool_hints"):
-                    task_payload["tool_hints"] = list(computed_hints)
-                    self._save_task(task_payload)
-            except Exception as exc:
-                logger.debug("[TaskBoard] tool_hints_provider failed (non-fatal): %s", exc)
-        elif parent_hints:
-            existing_hints = list(task_payload.get("tool_hints") or [])
-            merged_hints = list(dict.fromkeys(existing_hints + parent_hints))[:5]
-            if merged_hints != existing_hints:
-                task_payload["tool_hints"] = merged_hints
-                self._save_task(task_payload)
 
         return task_id

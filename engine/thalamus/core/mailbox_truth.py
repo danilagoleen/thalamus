@@ -1,8 +1,6 @@
 """THALAMUS core: G211 false-empty mailbox guard (`mailbox_truth`).
 
-Extracted from unmerged vetka_live_03 branch `agent/Zeta-tb_1791257148_85386_4`
-(commit b90a8ed28; escalated to Devin in notif_1797263633_f47ca2 because it
-never landed on vetka_live_03 main).
+Synced with vetka_live_03 main `src/thalamus/core/mailbox_truth.py` (2c5686b94).
 Class 1 (core) — guarantees an empty unread inbox response is proven empty via
 independent `_count_unread`, retries once on mismatch, fails loud on FALSE-EMPTY,
 and explicitly names `session_role != role` mismatches.
@@ -22,6 +20,7 @@ def verify(
     kind: Optional[str] = None,
     limit: int = 20,
     session_role: Optional[str] = None,
+    scope: str = "page",
 ) -> Dict[str, Any]:
     """Cross-check an inbox response against independent unread count.
 
@@ -36,7 +35,8 @@ def verify(
             f"Inbox read targeted role={role}, while session inbox summaries "
             f"track session_role={session_role} — these are different mailboxes."
         )
-    if unread_only and not kind and not notifs and limit > 0:
+    # An empty answer about named ids says nothing about the rest of the mailbox.
+    if scope != "ids" and unread_only and not kind and not notifs and limit > 0:
         total = board._count_unread(role)
         out["unread_total"] = total
         if total is None:
@@ -52,7 +52,13 @@ def verify(
                 role, unread_only=True, limit=limit, record_shown=True
             )
             if again:
-                out.update(notifications=again, count=len(again))
+                unacked = sum(1 for n in again if not n.get("read_at"))
+                out.update(
+                    notifications=again,
+                    count=len(again),
+                    shown_unacked=unacked,
+                    remaining=max(0, total - len(again)),
+                )
                 notes.append(
                     f"First read returned 0 while {total} unread existed; "
                     f"retry returned {len(again)}."

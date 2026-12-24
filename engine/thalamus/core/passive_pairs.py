@@ -144,11 +144,13 @@ def dedup_observation(
     surface: str,
     *,
     exclude_task_id: Optional[str] = None,
+    parent_task_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Capture what the dedup solver saw (including sub-threshold coverage buckets)."""
     from .dedup import (
         HARD_DEDUP_COVERAGE,
         SOFT_DEDUP_COVERAGE,
+        dedup_ancestor_ids,
         recall_query_terms,
         term_coverage,
     )
@@ -159,10 +161,11 @@ def dedup_observation(
         return None
 
     hits = board.search_fts(" OR ".join(terms), limit=24)
+    excluded = dedup_ancestor_ids(board, parent_task_id) if is_add else set()
     scored: List[Dict[str, Any]] = []
     for h in hits or []:
         tid = h.get("task_id")
-        if not tid or tid == exclude_task_id:
+        if not tid or tid == exclude_task_id or tid in excluded:
             continue
         cand = board.get_task(tid) or {}
         scored.append(
@@ -235,10 +238,16 @@ def record_add_dedup_pair(
     title: str,
     description: str = "",
     force_create: bool = False,
+    parent_task_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Record `tasks.extra.dedup_pair` and adopt prior `dedup_seen` rows on task creation."""
     obs = dedup_observation(
-        board, title, description, "add", exclude_task_id=task_id
+        board,
+        title,
+        description,
+        "add",
+        exclude_task_id=task_id,
+        parent_task_id=parent_task_id,
     )
     if obs is None:
         obs = {
@@ -342,9 +351,11 @@ def observe(
         elif action == "claim" and result.get("success") and arguments.get("task_id"):
             record_claim_source(board, str(arguments["task_id"]), actor)
         elif action == "precheck_dedup" and result.get("success") and title.strip():
-            obs = dedup_observation(board, title, "", "precheck")
+            # A role: query has no title text to compare; word: loses its prefix.
+            text = (result.get("interpretation") or {}).get("text_query", title)
+            obs = dedup_observation(board, text, "", "precheck") if text else None
             if obs:
-                record_dedup_seen(board, actor, title, obs)
+                record_dedup_seen(board, actor, text, obs)
         elif action == "add" and not result.get("success") and result.get("duplicate_warning"):
             tasks = (result["duplicate_warning"] or {}).get("tasks") or []
             cov = [{"task_id": t.get("task_id"), "coverage": t.get("coverage")} for t in tasks]
@@ -371,6 +382,7 @@ def observe(
                 title=title,
                 description=str(arguments.get("description") or ""),
                 force_create=bool(arguments.get("force_create")),
+                parent_task_id=arguments.get("parent_task_id"),
             )
     except Exception as exc:
         logger.warning("[THALAMUS] passive_pairs.observe failed: %s", exc)

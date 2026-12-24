@@ -22,6 +22,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from . import role_sessions as _role_sessions
+from . import step_receipts as _step_receipts
 from .clock import now_utc, now_utc_iso, parse_ts
 from .contract import (
     VALID_EXECUTION_MODES,
@@ -29,6 +31,7 @@ from .contract import (
     _normalize_proof_mode,
     result_class_of,
 )
+from .project_base import unlanded_on_base
 
 logger = logging.getLogger("THALAMUS_TASK_BOARD")
 
@@ -228,6 +231,14 @@ class CompleteMixin:
         if not task:
             return {"success": False, "error": f"Task {task_id} not found"}
 
+        replaced = _role_sessions.replaced_refusal(
+            self,
+            role=str(debrief_role or closed_by or task.get("assigned_to") or ""),
+            session_id=debrief_session_id if session_id == "default" else session_id,
+        )
+        if replaced:
+            return {"success": False, "error": replaced, "session_replaced": True}
+
         # Double-close idempotency guard (done*, verified, need_qa)
         current_status = str(task.get("status") or "")
         if (
@@ -373,6 +384,11 @@ class CompleteMixin:
         if proof_error:
             return {"success": False, "error": proof_error, "task_id": task_id}
 
+        # A step with declared receipts closes only on them; a parent waits for its steps.
+        receipt_stop = _step_receipts.board_refusal(self, task)
+        if receipt_stop:
+            return {"success": False, "error": receipt_stop, "task_id": task_id}
+
         # MARKER_DEBRIEF_GATE + MARKER_PARTIAL_STATE_HONESTY:
         # Enforce overdue debrief BEFORE any mutation to task or history.
         deb_q1, deb_q2, deb_q3, deb_q4, deb_q5 = self._resolve_debrief_answers(
@@ -423,6 +439,14 @@ class CompleteMixin:
                 wt_path, wt_src = "", ""
         wt_gone = bool(wt_path)
         is_worktree = branch != "main"
+        # Another project's commit that is not on its base has not landed.
+        unlanded = None
+        if not is_worktree and not manual_override:
+            unlanded = unlanded_on_base(
+                task, commit_hash, worktree_path, self.ports.project_base_resolver
+            )
+            if unlanded:
+                is_worktree, branch = True, unlanded["branch"] or branch
 
         is_auto_close = (closure_proof or {}).get("auto_close_method") == "commit_match"
 
@@ -558,7 +582,9 @@ class CompleteMixin:
                 "error": (
                     f"Cannot mark task {task_id} as done_worktree without commit_hash. "
                     "Provide commit_hash, use manual_override=True, or close with "
-                    "result_class=none if no commit was produced." + wt_tail
+                    "result_class=none if no commit was produced."
+                    + wt_tail
+                    + (f" {unlanded['note']}" if unlanded else "")
                 ),
                 "task_id": task_id,
                 "closed": False,
@@ -936,4 +962,6 @@ class CompleteMixin:
             except Exception:
                 pass
 
+        if unlanded:
+            result["landing_note"] = unlanded["note"]
         return result

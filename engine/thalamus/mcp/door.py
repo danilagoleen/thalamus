@@ -23,13 +23,17 @@ Zero `mcp` SDK imports, zero host-repo imports, zero Class 3 local settings.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import inspect
+from typing import Any, Callable, Dict, List, Optional
 
-from ..core import dedup, passive_pairs
+from ..core import dedup, inline_reports, search_query, step_receipts
 from ..core.board import TaskBoard
+from ..core.contract import _normalize_status
 from ..modules.bundle import ThalamusModuleBundle
 
 ActionHandler = Callable[[Dict[str, Any]], Dict[str, Any]]
+
+_ADD_FIELDS = frozenset(inspect.signature(TaskBoard.add_task).parameters) - {"self"}
 
 MODULE_ACTION_OWNERS: Dict[str, str] = {
     "remember": "memory",
@@ -174,7 +178,9 @@ class TaskBoardDoor:
 
         # Layer 1 & 2: Hard dedup + Sentinel hold gate (unless force_create)
         if not force_create:
-            hard_hits = self.board.hard_dedup_check(title, description)
+            hard_hits = self.board.hard_dedup_check(
+                title, description, parent_task_id=parent_task_id
+            )
             if hard_hits:
                 return {
                     "success": False,
@@ -202,26 +208,15 @@ class TaskBoardDoor:
                     }
 
         try:
-            task_id = self.board.add_task(
+            fields = {k: v for k, v in args.items() if k in _ADD_FIELDS and v is not None}
+            fields.update(
                 title=title,
                 description=description,
                 priority=int(args.get("priority", 2)),
                 phase_type=str(args.get("phase_type") or "build"),
-                project_id=project_id,
-                domain=str(args.get("domain") or ""),
-                assigned_to=args.get("assigned_to"),
                 created_by=str(args.get("created_by") or args.get("role") or "unknown"),
-                parent_task_id=parent_task_id,
-                tags=args.get("tags"),
-                dependencies=args.get("dependencies"),
-                execution_mode=args.get("execution_mode"),
-                proof_mode=args.get("proof_mode"),
-                report_to=args.get("report_to"),
-                tool_hints=args.get("tool_hints"),
-                result_class=args.get("result_class"),
-                worktree_hint=args.get("worktree_hint"),
-                allowed_paths=args.get("allowed_paths"),
             )
+            task_id = self.board.add_task(**fields)
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 
@@ -246,12 +241,15 @@ class TaskBoardDoor:
             worktree_path=args.get("worktree_path"),
             bypass_deps=args.get("bypass_deps", False),
             bypass_reason=args.get("bypass_reason"),
+            session_id=args.get("session_id"),
         )
 
     def _handle_complete(self, args: Dict[str, Any]) -> Dict[str, Any]:
         task_id = str(args.get("task_id") or "").strip()
         if not task_id:
             return {"success": False, "error": "task_id is required for complete"}
+        if "report_body" in args:
+            return self._complete_report(task_id, args)
         return self.board.complete_task(
             task_id,
             commit_hash=args.get("commit_hash"),
@@ -269,10 +267,33 @@ class TaskBoardDoor:
             session_id=str(args.get("session_id") or "default"),
         )
 
+    def _complete_report(self, task_id: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        problem = inline_reports.argument_problem(args)
+        if problem:
+            return {"success": False, "error": problem}
+        task = self.board.get_task(task_id)
+        if not task:
+            return {"success": False, "error": f"Task {task_id} not found"}
+        debrief = {
+            q: args.get(q)
+            for q in ("q1_bugs", "q2_worked", "q3_idea", "q4_handoff", "q5_hot_files")
+        }
+        return inline_reports.complete(
+            self.board, task, args,
+            {**debrief, "closed_by": args.get("closed_by") or args.get("role"),
+             "debrief_session_id": args.get("session_id")},
+        )
+
     def _handle_update(self, args: Dict[str, Any]) -> Dict[str, Any]:
         task_id = str(args.get("task_id") or "").strip()
         if not task_id:
             return {"success": False, "error": "task_id is required for update"}
+        if "report_keep" in args or "report_body" in args:
+            problem = inline_reports.argument_problem(args)
+            if problem:
+                return {"success": False, "error": problem}
+            wanted = {k: args[k] for k in args if k not in ("action", "role", "agent_name")}
+            return inline_reports.set_keep(self.board, wanted)
         updates = {
             k: v
             for k, v in args.items()
@@ -280,6 +301,14 @@ class TaskBoardDoor:
         }
         if not updates:
             return {"success": False, "error": "No fields provided for update"}
+        # update must not move a task into a closed status past the receipt gate.
+        closed = step_receipts.CLOSED_STATUSES
+        if _normalize_status(str(updates.get("status") or "")) in closed:
+            task = self.board.get_task(task_id)
+            if task and task.get("status") not in closed:
+                stop = step_receipts.board_refusal(self.board, task)
+                if stop:
+                    return {"success": False, "task_id": task_id, "error": stop}
         ok = self.board.update_task(task_id, **updates)
         return {"success": bool(ok), "task_id": task_id, "updated_fields": sorted(updates.keys())}
 
@@ -304,17 +333,17 @@ class TaskBoardDoor:
         task = self.board.get_task(task_id)
         if not task:
             return {"success": False, "error": f"Task '{task_id}' not found"}
-        return {"success": True, "task": task}
+        report = inline_reports.read(self.board.db, task_id)
+        return {"success": True, "task": task, **({"report": report} if report else {})}
 
     def _handle_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        tasks = self.board.list_tasks(
-            status=args.get("status"),
-            project_id=args.get("project_id"),
-            assigned_to=args.get("assigned_to"),
-            domain=args.get("domain"),
-            limit=int(args.get("limit", 50)),
-        )
-        return {"success": True, "count": len(tasks), "tasks": tasks}
+        tasks = self.board.list_tasks(status=args.get("status") or args.get("filter_status"))
+        for field in ("project_id", "assigned_to", "domain"):
+            wanted = str(args.get(field) or "").casefold()
+            if wanted:
+                tasks = [t for t in tasks if str(t.get(field) or "").casefold() == wanted]
+        shown = tasks[: int(args.get("limit", 50))]
+        return {"success": True, "count": len(shown), "total": len(tasks), "tasks": shown}
 
     def _handle_summary(self, _args: Dict[str, Any]) -> Dict[str, Any]:
         rows = self.board.db.execute(
@@ -338,22 +367,32 @@ class TaskBoardDoor:
         return {"success": True, "task_id": task_id, "ancestors": anc}
 
     def _handle_get_tree(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        task_id = str(args.get("task_id") or "").strip()
-        if not task_id:
-            return {"success": False, "error": "task_id is required"}
-        tree = self.board.get_tree(task_id)
-        return {"success": True, "task_id": task_id, "tree": tree}
+        project_id = str(args.get("project_id") or "").strip()
+        if not project_id:
+            return {"success": False, "error": "project_id is required for get_tree"}
+        return {"success": True, "tree": self.board.get_tree(project_id)}
 
     def _handle_link_tasks(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        src = str(args.get("source_task_id") or args.get("from_task_id") or "").strip()
-        dst = str(args.get("target_task_id") or args.get("to_task_id") or "").strip()
-        edge = str(args.get("edge_type") or args.get("predicate") or "related_to").strip()
+        def first(*names: str) -> str:
+            return next((str(args[n]).strip() for n in names if args.get(n)), "")
+
+        src = first("source_id", "source_task_id", "from_task_id")
+        dst = first("target_id", "target_task_id", "to_task_id")
+        edge = first("predicate", "edge_type") or "related_to"
         if not src or not dst:
-            return {"success": False, "error": "source_task_id and target_task_id are required"}
-        ok = self.board.link_tasks(
-            src, dst, edge, created_by=str(args.get("role") or "unknown")
-        )
-        return {"success": bool(ok), "source_task_id": src, "target_task_id": dst, "edge_type": edge}
+            return {"success": False, "error": "source_id and target_id are required"}
+        try:
+            link = self.board.link_tasks(
+                src,
+                dst,
+                edge,
+                created_by=first("created_by", "role") or "unknown",
+                note=str(args.get("note") or ""),
+            )
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+        return {"success": True, "source_task_id": src, "target_task_id": dst,
+                "edge_type": edge, **link}
 
     def _handle_get_edges(self, args: Dict[str, Any]) -> Dict[str, Any]:
         task_id = str(args.get("task_id") or "").strip()
@@ -363,47 +402,28 @@ class TaskBoardDoor:
         return {"success": True, "task_id": task_id, "edges": edges}
 
     def _handle_roadmap_export(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        data = self.board.export_roadmap(project_id=args.get("project_id"))
-        return {"success": True, "roadmap": data}
+        root = str(args.get("root_task_id") or args.get("task_id") or "").strip()
+        if not root:
+            return {"success": False, "error": "root_task_id is required for roadmap_export"}
+        return self.board.roadmap_export(root, write_path=args.get("write_path"))
 
     def _handle_roadmap_import(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        roadmap = args.get("roadmap")
-        if not isinstance(roadmap, dict):
-            return {"success": False, "error": "roadmap dict is required"}
-        res = self.board.import_roadmap(roadmap, created_by=str(args.get("role") or "unknown"))
-        return {"success": True, "imported": res}
+        content = str(args.get("md_content") or args.get("content") or "")
+        if not content.strip():
+            return {"success": False, "error": "md_content is required for roadmap_import"}
+        return self.board.roadmap_import(content, root_task_id=args.get("root_task_id"))
 
     def _handle_search_fts(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        query = str(args.get("query") or "").strip()
-        if not query:
-            return {"success": False, "error": "query is required for search_fts"}
-        hits = self.board.search_fts(query, limit=int(args.get("limit", 10)))
-        return {"success": True, "query": query, "count": len(hits), "hits": hits}
+        return search_query.fts_door(self.board, args)
 
     def _handle_search_semantic(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        query = str(args.get("query") or "").strip()
-        if not query:
-            return {"success": False, "error": "query is required for search_semantic"}
-        return self.board.search_semantic(
-            query,
-            limit=int(args.get("limit", 10)),
-            project_id=args.get("project_id"),
-            min_score=float(args.get("min_score", 0.33)),
-        )
+        return search_query.semantic_door(self.board, args)
 
     def _handle_precheck_dedup(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        title = str(args.get("title") or args.get("query") or "").strip()
-        if not title:
-            return {"success": False, "error": "title is required for precheck_dedup"}
-        return self.board.precheck_dedup(
-            title,
-            description=str(args.get("description") or ""),
-            project_id=args.get("project_id"),
-            limit=int(args.get("limit", 5)),
-        )
+        return search_query.precheck_door(self.board, args)
 
     def _handle_backfill_fts(self, _args: Dict[str, Any]) -> Dict[str, Any]:
-        count = self.board.backfill_fts()
+        count = self.board._backfill_fts()
         return {"success": True, "indexed": count}
 
     def _handle_notify(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -417,6 +437,8 @@ class TaskBoardDoor:
             source_role=str(args.get("source_role") or "unknown"),
             task_id=args.get("task_id"),
             ntype=str(args.get("ntype") or "custom"),
+            target_session=str(args.get("target_session") or ""),
+            dedupe_key=str(args.get("dedupe_key") or ""),
         )
 
     def _handle_notifications(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -427,6 +449,7 @@ class TaskBoardDoor:
             role,
             unread_only=bool(args.get("unread_only", True)),
             limit=int(args.get("limit", 20)),
+            kind=args.get("kind"),
         )
 
     def _handle_ack_notifications(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -436,6 +459,7 @@ class TaskBoardDoor:
         return self.board.ack_notifications(
             role,
             notification_ids=args.get("notification_ids"),
+            kind=args.get("kind"),
         )
 
     def _handle_reopen_notifications(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -468,15 +492,37 @@ class TaskBoardDoor:
     def _handle_unpin(self, args: Dict[str, Any]) -> Dict[str, Any]:
         role = str(args.get("role") or args.get("role_id") or "").strip()
         task_id = str(args.get("task_id") or "").strip()
+        pin_id = str(args.get("pin_id") or "").strip()
         if not role:
             return {"success": False, "error": "role is required for unpin"}
+        if pin_id:
+            match = next(
+                (p for p in self.board.get_pinned_tasks(role, limit=100)
+                 if p.get("pin_id") == pin_id),
+                None,
+            )
+            if match is None:
+                return {"success": False, "error": f"pin {pin_id} of {role} not found"}
+            if task_id and task_id != match["task_id"]:
+                return {
+                    "success": False,
+                    "error": f"pin {pin_id} is on {match['task_id']}, not {task_id}: pass one",
+                }
+            task_id = match["task_id"]
+        # An empty task_id means every pin of the role: only on an explicit all=true.
+        if not task_id and args.get("all") is not True:
+            return {
+                "success": False,
+                "error": "unpin needs task_id or pin_id (all=true removes every pin of the role)",
+            }
         return self.board.unpin(role, task_id=task_id)
 
     def _handle_restore_pin(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        pin_id = str(args.get("pin_id") or "").strip()
-        if not pin_id:
-            return {"success": False, "error": "pin_id is required for restore_pin"}
-        return self.board.restore_pin(pin_id)
+        role = str(args.get("role") or args.get("role_id") or "").strip()
+        task_id = str(args.get("task_id") or "").strip()
+        if not role or not task_id:
+            return {"success": False, "error": "role and task_id are required for restore_pin"}
+        return self.board.restore_pin(role, task_id)
 
     def _handle_heartbeat(self, args: Dict[str, Any]) -> Dict[str, Any]:
         return self.board.heartbeat(
@@ -491,21 +537,36 @@ class TaskBoardDoor:
         task_id = str(args.get("task_id") or "").strip()
         if not task_id:
             return {"success": False, "error": "task_id is required for debrief"}
-        ok = self.board.save_debrief(
-            task_id=task_id,
-            role=str(args.get("role") or "unknown"),
-            q1_bugs=str(args.get("q1_bugs") or ""),
-            q2_worked=str(args.get("q2_worked") or ""),
-            q3_idea=str(args.get("q3_idea") or ""),
+        task = self.board.get_task(task_id)
+        if not task:
+            return {"success": False, "error": f"Task '{task_id}' not found"}
+        answers = tuple(
+            str(args.get(q) or "")
+            for q in ("q1_bugs", "q2_worked", "q3_idea", "q4_handoff", "q5_hot_files")
         )
-        return {"success": bool(ok), "task_id": task_id}
+        if not any(answers):
+            return {"success": False, "error": "debrief needs at least one q1..q5 answer"}
+        out: Dict[str, Any] = {"task_id": task_id}
+        saved = self.board._persist_debrief_or_shout(
+            task_id=task_id,
+            answers=answers,
+            role=str(args.get("role") or task.get("assigned_to") or "unknown"),
+            domain=str(task.get("domain") or "general"),
+            session_id=str(args.get("session_id") or task_id),
+            result=out,
+            context="debrief",
+        )
+        return {"success": bool(saved), **out}
 
     def _handle_debriefs(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        items = self.board.get_debriefs(
-            task_id=args.get("task_id"),
-            role=args.get("role"),
-            limit=int(args.get("limit", 20)),
+        limit = int(args.get("limit", 20))
+        task_id = str(args.get("task_id") or "")
+        # The task filter runs after the read, so it must see every row.
+        items = self.board.query_debriefs(
+            agent_id=str(args.get("role") or ""), limit=1_000_000 if task_id else limit
         )
+        if task_id:
+            items = [d for d in items if d.get("task_id") == task_id][:limit]
         return {"success": True, "count": len(items), "debriefs": items}
 
     def _handle_manifest(self, _args: Dict[str, Any]) -> Dict[str, Any]:

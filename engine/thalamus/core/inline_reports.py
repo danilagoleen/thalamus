@@ -15,6 +15,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from . import step_receipts as _step_receipts
 from .contract import result_class_of
 
 DEFAULT_RETENTION_DAYS = 14
@@ -174,6 +175,9 @@ def complete(
         return _refuse(
             f"Cannot submit report_body while {task_id} is {task.get('status')}."
         )
+    stop = _step_receipts.board_refusal(board, task)
+    if stop:
+        return {"success": False, "task_id": task_id, "closed": False, "error": stop}
     keep = arguments.get("report_keep")
     now = datetime.now(timezone.utc).isoformat()
     ok = board.update_task(

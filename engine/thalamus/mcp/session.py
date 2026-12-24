@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Union
 
+from ..core import role_sessions
 from ..core.board import TaskBoard
 from ..modules.bundle import ThalamusModuleBundle
 
@@ -306,6 +307,11 @@ class SessionDoor:
                 env=env, mcp_client_name=mcp_client_name
             )["client_id"]
 
+        # Older sessions of the role are replaced here and told to stop.
+        binding = role_sessions.bind_role_session(
+            self.board, role=cleaned_role, session_id=sid, cli=detected_client, model=model
+        )
+        sid = binding["session_id"]
         ensure_session_schema(self.board.db)
         now = _utc_now()
         meta_json = json.dumps(metadata or {})
@@ -341,6 +347,7 @@ class SessionDoor:
             "success": True,
             "mode": "bind",
             "bound": True,
+            "replaced_sessions": binding["replaced"],
             "session": {
                 "session_id": sid,
                 "role": cleaned_role,

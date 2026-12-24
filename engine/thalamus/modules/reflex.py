@@ -320,7 +320,10 @@ class ReflexEngine:
         task_payload: Dict[str, Any],
         parent_hints: List[str],
     ) -> Optional[List[str]]:
-        """Implements `EnginePorts.tool_hints_provider`."""
+        """Implements `EnginePorts.tool_hints_provider`; the author's own hints win."""
+        explicit = list(task_payload.get("tool_hints") or [])
+        if explicit:
+            return list(dict.fromkeys([*explicit, *parent_hints]))
         query = " ".join(
             str(task_payload.get(k) or "")
             for k in ("title", "description", "phase_type", "domain")
@@ -338,6 +341,10 @@ class ReflexEngine:
     def wire_ports(self, ports: EnginePorts) -> EnginePorts:
         if ports.tool_hints_provider is None:
             ports.tool_hints_provider = self.suggest_tool_hints
+        if ports.claim_tool_hints_provider is None:
+            ports.claim_tool_hints_provider = lambda board, task: self.suggest_tool_hints(
+                board, task, []
+            )
         return ports
 
 
@@ -349,7 +356,7 @@ def reflex_manifest_entry(engine: Optional[ReflexEngine] = None) -> Dict[str, An
         "enabled": engine is not None,
         "catalog_size": len(engine) if engine is not None else 0,
         "actions": ["discover_tools", "admit_tool", "reflex_stats"],
-        "ports_wired": ["tool_hints_provider"],
+        "ports_wired": ["tool_hints_provider", "claim_tool_hints_provider"],
         "local_settings_required": "tool catalog descriptors (empty by default)",
     }
 
