@@ -1,7 +1,9 @@
 # Cutover: the board engine moves from vetka_live_03 to thalamus-beta
 
-Status: **proposal, nothing is switched.** The operator approves the moment.
-Task: `tb_1797326646_17801_1`. Measured at `vetka_live_03` main `3ec6fb1c1`, 2026-12-24.
+Status: **stage 1 is landed, 2026-12-24.** 14 modules in `vetka_live_03` are carried from
+here; everything else there is still the host's own code. Stages 2-4 are ahead (section 6).
+Plan: `tb_1797326646_17801_1`. The numbers of section 1 were measured before
+stage 1, at `vetka_live_03` main `3ec6fb1c1`, 2026-12-24.
 
 ## 1. Where we stand
 
@@ -10,7 +12,7 @@ Task: `tb_1797326646_17801_1`. Measured at `vetka_live_03` main `3ec6fb1c1`, 202
 | Commits to the taken code that this engine has not reviewed | 0 | `python3 scripts/cutover_packet.py` prints `IN SYNC` |
 | Engine files on the host's main | 143 | `python3 scripts/cutover_packet.py --coverage` |
 | of them with no module here | 107 | same; the four files of packet 1 now have a row |
-| Host modules that can be replaced today, tests unchanged | 14 | section 3 |
+| Host modules replaced in stage 1 | 14, with three host tests changed | section 3 |
 
 "In sync" means every host commit was reviewed, not that everything was ported.
 What was left out, and why, is in the "Synced baselines" table of the
@@ -50,10 +52,9 @@ the board's data. The host hands them to the engine through `EnginePorts`.
 
 ## 3. Stage 1: the first boundary commit
 
-**Boundary commit:** the commit on `vetka_live_03` main that lands the task
-"THALAMUS cutover, stage 1" (1b, `tb_1798125029_344_8`). It does not exist yet; its hash goes here: `________`.
-On its parent, `cutover_packet.py --ref <parent>` must print `IN SYNC`. The packet
-recognises a carry by its manifest and does not report it as work to port.
+**Boundary commit:** `f9e15d311` on `vetka_live_03` main, parent `294c2f515`, engine
+commit `74fc556`, task 1b `tb_1798125029_344_8`. The packet printed `IN SYNC` on the
+parent right before the landing. It recognises a carry by its manifest and does not report it as work to port.
 
 It contains:
 
@@ -102,7 +103,7 @@ database without an error. The first trial missed it because the copy lacked the
 | Carried files imported by every interpreter that starts a host script | all 9 ok, Python 3.9 to 3.14 |
 | Running bridge through a landing, a new engine version and a rollback | works, same process, no restart |
 
-The full host suite was not run: the gate must run it.
+The full host suite was not run, neither here nor by the gate (see "The landing").
 
 **Interpreters.** `python3 scripts/host_interpreters.py --host <host> --load <checkout>`
 derives the list from the client configs, hook files, launch agents and running
@@ -125,6 +126,36 @@ reload.
 3. Land through the merge gate, with no other merge in flight.
 4. Check in sessions already open, one per client: claim, letter, pin and complete on a
    real task. The answer must come from the carried files without a restart.
+
+**The landing, 2026-12-24 23:20 MSK**
+
+- **Correction: the host tests did not stay unchanged.** Three were edited in the
+  boundary commit. `test_claim_after_compact.py` and `test_jam_frictions_claim.py` quoted
+  Russian refusals that the engine says in English; they now check the structured fields
+  and the English text. `test_pending_readers_census.py` lists the functions that read
+  task statuses: one entry replaced, four added.
+- **Before the next carry, grep the host tests for the wording of the carried modules.**
+- **One restart was needed before it.** The commit `76b542e5b` changed the host's
+  `project_repos.py`, which is outside the reload set, so bridges started earlier refused
+  claim, complete and merge with `MIXED_STACK`. The carry itself needed no restart.
+- **The gate ran 6 test files and deferred 25**: its function map could not judge the
+  changed functions. The covering files were run by hand on the carried code: 1900 tests
+  passed, 7 failed. Four of the 7 were in the three files above and pass after the edits.
+  The other three (`test_cloud_gateway.py` 1, `test_falsenoop_all_commits_on_main.py` 2)
+  were known to be red before the carry. The four covering files missing from that run
+  were run on a copy of `f9e15d311` after the landing and pass.
+- **The scheduled job ran after the landing** (23:22) with the manifest on main and
+  stayed silent, as it must with nothing new to bring. A real engine fix has not come
+  through it yet.
+
+**Live check, no restart after the landing**
+
+| Client | Checked |
+|---|---|
+| Claude Code, session of Zeta | claim, repeated claim, letter through the `vetka` bridge; pin through the `mycelium` bridge. The repeated claim answered with the English text of the carried `claim_own.py`; the host's old file answered in Russian. Complete: this document's own task. |
+| Other open Claude Code sessions (four bridge pairs) | not checked |
+| Codex | not checked, it cannot be woken from outside |
+| Antigravity, OpenCode, Hermes | not checked |
 
 ## 4. Freeze rule
 
@@ -171,5 +202,5 @@ lacks the host's merge, QA and workplace steps, and its `pin` has no
 1. **Captain, decided 2026-12-24 (Devin):** go by module, do not wait for the merge station.
 2. **Captain, decided 2026-12-24 (Devin):** the automatic bring-in is its own task (1a),
    landed before the carry (1b), so that no engine fix ever waits for a person.
-3. **Operator, open:** the moment of stage 1. Sessions need no restart; the landing
-   needs a time with no other merge in flight.
+3. **Operator, decided 2026-12-24:** stage 1 goes now («да, переключай»), for these 14
+   modules only. Each later stage needs its own yes.
