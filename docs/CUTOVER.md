@@ -51,7 +51,7 @@ the board's data. The host hands them to the engine through `EnginePorts`.
 ## 3. Stage 1: the first boundary commit
 
 **Boundary commit:** the commit on `vetka_live_03` main that lands the task
-"THALAMUS cutover, stage 1". It does not exist yet; its hash goes here: `________`.
+"THALAMUS cutover, stage 1" (1b, `tb_1798125029_344_8`). It does not exist yet; its hash goes here: `________`.
 On its parent, `cutover_packet.py --ref <parent>` must print `IN SYNC`. The packet
 recognises a carry by its manifest and does not report it as work to port.
 
@@ -62,11 +62,13 @@ It contains:
    `pin_chain`, `pin_identity`, `pin_soft_delete`, `sentinel_economy`; and the manifest.
 2. A host test: every file named in the manifest has the recorded sha256. It needs
    only the host's tree, so the gate refuses a hand edit without knowing this repo.
-3. The automatic bring-in (**not built yet**): the job that already runs every 5
-   minutes (`com.vetka.nightly-gate-run`) also runs `--check`. When the engine's main
-   is ahead, it opens a board task with a workplace, carries, completes and submits it
-   to the merge gate. If the gate refuses, the author of the engine commit gets a letter.
-   Without this part each engine fix needs someone to run the script.
+
+**Before it, as its own task (1a, `tb_1798125003_344_7`): the automatic bring-in. Not
+built yet.** The job that already runs every 5 minutes (`com.vetka.nightly-gate-run`)
+also runs `--check`, and stays silent until a manifest exists. When the engine's main is
+ahead, it first runs the engine's own tests at that exact commit, since this repo's main
+has no gate. Then it opens a board task with a workplace, carries, completes and submits
+it to the merge gate. If anything refuses, the author of the engine commit gets a letter.
 
 **Correction: `store` is out.** The first version of this plan had 15 modules. In this
 engine `store` hands the role table to a port, and the host has no adapter for it: a
@@ -116,8 +118,8 @@ reload.
 | Has a ledger row, not carried | A fix may land in the host. The same author opens the twin task here. The packet stays non-empty until it is ported or stamped. |
 | No row (merge station, gate, ...) | Changes land in the host until its stage. |
 
-An engine fix is written once, here, with tests. It reaches the host through item 3 of
-section 3 and the host's own gate. An emergency fix goes the same way.
+An engine fix is written once, here, with tests. It reaches the host through the
+automatic bring-in (1a) and the host's own gate. An emergency fix goes the same way.
 
 ## 5. Rollback
 
@@ -149,7 +151,7 @@ lacks the host's merge, QA and workplace steps, and its `pin` has no
 ## 7. Decisions
 
 1. **Captain, decided 2026-12-24 (Devin):** go by module, do not wait for the merge station.
-2. **Captain, open:** the automatic bring-in (section 3, item 3) goes into stage 1, or
-   follows as its own task. Recommended: stage 1, so that no fix ever waits for a person.
+2. **Captain, decided 2026-12-24 (Devin):** the automatic bring-in is its own task (1a),
+   landed before the carry (1b), so that no engine fix ever waits for a person.
 3. **Operator, open:** the moment of stage 1. Sessions need no restart; the landing
    needs a time with no other merge in flight.
