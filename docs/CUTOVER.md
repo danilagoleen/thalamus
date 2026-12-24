@@ -63,12 +63,28 @@ It contains:
 2. A host test: every file named in the manifest has the recorded sha256. It needs
    only the host's tree, so the gate refuses a hand edit without knowing this repo.
 
-**Before it, as its own task (1a, `tb_1798125003_344_7`): the automatic bring-in. Not
-built yet.** The job that already runs every 5 minutes (`com.vetka.nightly-gate-run`)
-also runs `--check`, and stays silent until a manifest exists. When the engine's main is
-ahead, it first runs the engine's own tests at that exact commit, since this repo's main
-has no gate. Then it opens a board task with a workplace, carries, completes and submits
-it to the merge gate. If anything refuses, the author of the engine commit gets a letter.
+**Before it, as its own task (1a, `tb_1798125003_344_7`): the automatic bring-in. Built.**
+`src/thalamus/core/engine_bring_in.py` in the host, called first by the job that already
+runs every 5 minutes (`com.vetka.nightly-gate-run`). It stays silent until a manifest
+exists on the host's main. When the engine's local main is ahead for a carried file:
+
+1. The engine's own tests run at that exact commit, since this repo's main has no gate.
+2. A board task with a workplace is opened, never a second one while one is open, and
+   the files are carried into it.
+3. The host tests that name any module of the manifest run there. A test counts as a
+   new red when it is red with the carry twice and green without it. A timeout, or a run
+   that did not happen, is red. The gate alone is not enough: for a file its function map
+   does not know, it runs only its few contract tests.
+4. The task is completed and goes through the merge gate.
+
+If anything refuses, nothing lands, and the author of the engine commit and Devin get one
+letter for that commit. The manifest test is in the gate's always-run list
+(`GATE_PRIORITY_RATCHETS`): without that line a hand edit of a carried file landed in a
+trial with the real gate.
+
+**A fix can wait for the nightly run.** While the full nightly run is going, launchd does
+not start the job again. The last run in the log took 71 minutes. An urgent fix does not
+wait: carry it with `carry_engine.py` in the workplace of a board task.
 
 **Correction: `store` is out.** The first version of this plan had 15 modules. In this
 engine `store` hands the role table to a port, and the host has no adapter for it: a
@@ -119,13 +135,15 @@ reload.
 | No row (merge station, gate, ...) | Changes land in the host until its stage. |
 
 An engine fix is written once, here, with tests. It reaches the host through the
-automatic bring-in (1a) and the host's own gate. An emergency fix goes the same way.
+automatic bring-in (1a) and the host's own gate. An urgent fix is carried by hand with `carry_engine.py`
+through a board task and the same gate (section 3).
 
 ## 5. Rollback
 
 - **A bad engine version:** `carry_engine.py --commit <previous commit>` in a workplace,
-  through the gate. Running bridges reload it. The automatic job must not bring the bad
-  version back: revert the commit on this repo's main as well.
+  through the gate. Running bridges reload it. The automatic job does not bring a
+  version back that was taken back, until its files change here. Revert the commit on
+  this repo's main as well: the next fix would carry the bad code along.
 - **The whole stage:** revert the boundary commit through a board task. The 14 host files
   return as they were. Fixes made here after the boundary are lost to the host until
   ported back, so prefer the first way.
