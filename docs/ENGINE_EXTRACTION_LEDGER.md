@@ -174,6 +174,7 @@ Written by `scripts/cutover_packet.py --stamp`, read back by the same script. Do
 |---|---|---|---|---|
 | `-` | `src/orchestration/task_board.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | nothing to port: bounce wording by measured CLI, inbox_truth wrapper; similar_completed belongs to context_packet, which the engine does not have |
 | `-` | `src/thalamus/core/complete_branch.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
+| `-` | `src/thalamus/core/engine_bring_in.py` | `294c2f51534b5f803c7788b856eaf0e477b0d162` | whole file | host only: the job that carries this repo's files into the host; it has no place in the engine |
 | `-` | `src/thalamus/core/foreign_gate_env.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
 | `-` | `src/thalamus/core/foreign_own_red.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
 | `-` | `src/thalamus/core/g210_data_audit.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: no engine module yet, stage 2 of CUTOVER.md |
@@ -206,7 +207,7 @@ Written by `scripts/cutover_packet.py --stamp`, read back by the same script. Do
 | `modules/client_layouts.py` | `data/templates/cli_layouts/opencode.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
 | `modules/client_layouts.py` | `data/templates/cli_layouts/vibe.yaml` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
 | `modules/client_layouts.py` | `src/orchestration/cli_layouts.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: readiness report and yaml wake fields name host scripts (Class 3) |
-| `modules/wake.py` | `src/thalamus/core/wake_pulse.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | ported: inbox signal, armed stamp; NOT ported: the codex resume wording (host client text) |
-| `modules/workplaces.py` | `src/thalamus/core/gate.py` | `3ec6fb1c1c7bcde34c7b4e82405076ad77ff9294` | whole file | NOT ported: measured-data test selection; the engine gate has no test selection yet |
+| `modules/wake.py` | `src/thalamus/core/wake_pulse.py` | `294c2f51534b5f803c7788b856eaf0e477b0d162` | whole file | ported: inbox signal, armed stamp; NOT ported: the codex resume wording (host client text) and the stall watch (291d1c0fe): it reads step and tick_ts written by the host's vetka-wake plugin and takes captains from the host's goal_alarm |
+| `modules/workplaces.py` | `src/thalamus/core/gate.py` | `294c2f51534b5f803c7788b856eaf0e477b0d162` | whole file | NOT ported: measured-data test selection and the always-run test list (host test names); the engine gate has no test selection yet |
 
 <!-- cutover_packet:synced:end -->
