@@ -86,13 +86,15 @@ def found(host: Path) -> Dict[str, Set[str]]:
 
 
 def load(interpreter: str, checkout: Path) -> str:
-    """'' when every carried module imports, else the last line of the error."""
+    """'' when every carried module imports, else the last line of the error.
+
+    -E: a PYTHONPATH naming another checkout would answer for that one."""
     core = checkout / "src/thalamus/core"
     names = [Path(f).stem for f in json.loads((core / "ENGINE_CARRIED.json").read_text())["files"]]
     code = ("import importlib, sys; sys.path.insert(0, sys.argv[1]); "
             "[importlib.import_module('src.thalamus.core.' + n) for n in sys.argv[2:]]")
     try:
-        done = subprocess.run([interpreter, "-B", "-c", code, str(checkout), *names],
+        done = subprocess.run([interpreter, "-E", "-B", "-c", code, str(checkout), *names],
                               capture_output=True, text=True, timeout=60)
     except OSError as exc:
         return str(exc)

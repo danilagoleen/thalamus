@@ -150,3 +150,15 @@ def test_load_reports_a_module_that_does_not_import(pair):
     assert interpreters.load(sys.executable, host.path) == ""
     (host.core / "pin.py").write_text("import no_such_module\n")
     assert "no_such_module" in interpreters.load(sys.executable, host.path)
+
+
+def test_load_looks_only_at_the_checkout(pair, tmp_path, monkeypatch):
+    """The board's gate runs with PYTHONPATH set to the host's main checkout."""
+    engine, host = pair
+    run(engine, host, "--add", "pin")
+    other = tmp_path / "other" / "src" / "thalamus" / "core"
+    other.mkdir(parents=True)
+    for folder in (other, *list(other.parents)[:2]):
+        (folder / "__init__.py").touch()
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "other"))
+    assert interpreters.load(sys.executable, host.path) == ""
