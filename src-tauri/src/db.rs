@@ -1,10 +1,10 @@
-//! Read-only SQLite access for THALAMUS β.
+//! Read-only access to a task board for THALAMUS.
 //!
-//! Contract: the board the user picks is never written to. The connection is
-//! opened READ_ONLY; if a WAL database cannot be read that way, we copy the
-//! database (with its -wal/-shm) to a temp snapshot and read the copy.
+//! Contract: the board the user picks is never written to and never locked. SQLite opens a
+//! private copy (see snapshot.rs), and that connection refuses writes too.
 
-use rusqlite::{Connection, OpenFlags, Row};
+use crate::snapshot::{self, Snapshot};
+use rusqlite::{Connection, Row};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -13,7 +13,8 @@ use std::sync::Mutex;
 
 pub struct Board {
     pub path: String,
-    pub conn: Connection,
+    pub conn: Connection, // closed before the copy under it is removed
+    _copy: Snapshot,
 }
 
 pub struct BoardState(pub Mutex<Option<Board>>);
@@ -23,23 +24,14 @@ pub fn open(path: &str) -> Result<Board, String> {
     if !p.is_file() {
         return Err(format!("file not found: {path}"));
     }
-    match Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Ok(conn) => Ok(Board {
-            path: path.to_string(),
-            conn,
-        }),
-        Err(first) => {
-            let snapshot = snapshot(p)?;
-            // The snapshot is our own copy: opening it read-write lets SQLite
-            // recover the WAL without ever touching the original.
-            let conn = Connection::open(&snapshot)
-                .map_err(|e| format!("cannot open {path} ({first}) nor its snapshot: {e}"))?;
-            Ok(Board {
-                path: path.to_string(),
-                conn,
-            })
-        }
-    }
+    let copy = snapshot::take(p)?;
+    // Opened for writing so that SQLite can index the copied wal; then writes are refused.
+    let conn = Connection::open(&copy.db)
+        .and_then(|c| c.execute_batch("PRAGMA query_only = ON;").map(|_| c))
+        .map_err(|e| format!("cannot read {path}: {e}"))?;
+    conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'", [], |_| Ok(()))
+        .map_err(|_| format!("not a task board: {path}"))?;
+    Ok(Board { path: path.to_string(), conn, _copy: copy })
 }
 
 /// The demo board is compiled into the binary: no bundle resource path to get
@@ -47,12 +39,10 @@ pub fn open(path: &str) -> Result<Board, String> {
 const DEMO_DB: &[u8] = include_bytes!("../resources/task_board_demo.db");
 
 pub fn open_demo() -> Result<Board, String> {
-    let dir = std::env::temp_dir().join("thalamus-beta-demo");
+    let dir = std::env::temp_dir().join("thalamus-demo");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("task_board_demo.db");
-    if !path.is_file() {
-        fs::write(&path, DEMO_DB).map_err(|e| e.to_string())?;
-    }
+    fs::write(&path, DEMO_DB).map_err(|e| e.to_string())?;
     open(path.to_str().ok_or("bad demo path")?)
 }
 
@@ -75,7 +65,7 @@ pub fn revision(board: &Board) -> String {
         }
     };
     let p = Path::new(&board.path);
-    let wal = PathBuf::from(format!("{}-wal", board.path));
+    let wal = snapshot::beside(p, "-wal");
     format!("{}|{}", stat_of(p), stat_of(&wal))
 }
 
@@ -120,22 +110,6 @@ fn extract_capsule(extra: Option<&Value>) -> Value {
         "owner": owner,
         "verdict": verdict,
     })
-}
-
-fn snapshot(db: &Path) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("thalamus-beta-snap-{}", std::process::id()));
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name = db.file_name().unwrap_or_else(|| "board.db".as_ref());
-    let target = dir.join(name);
-    fs::copy(db, &target).map_err(|e| e.to_string())?;
-    for suffix in ["-wal", "-shm"] {
-        let from = PathBuf::from(format!("{}{suffix}", db.display()));
-        if from.exists() {
-            let to = PathBuf::from(format!("{}{suffix}", target.display()));
-            fs::copy(&from, &to).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(target)
 }
 
 fn row_to_map(row: &Row<'_>) -> rusqlite::Result<Map<String, Value>> {
@@ -589,6 +563,7 @@ pub fn semantic_pairs(board: &Board, min_cos: f32, top_k: usize) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::OpenFlags;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static FIXTURE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -637,6 +612,167 @@ mod tests {
             .conn
             .execute("INSERT INTO tasks (id) VALUES ('c')", [])
             .is_err());
+    }
+
+    /// A WAL board with a live writer: the last commits exist only in the -wal file.
+    fn wal_fixture() -> (PathBuf, Connection) {
+        let seq = FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("thalamus-test-wal-{}-{seq}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("board.db");
+        fs::copy(fixture(), &path).unwrap();
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                 INSERT INTO tasks (id, title) VALUES ('wal1', 'only in the wal');",
+            )
+            .unwrap();
+        (path, writer)
+    }
+
+    /// Name, size, mtime and bytes of every file beside the board.
+    fn folder_state(path: &Path) -> Vec<(String, u64, std::time::SystemTime, Vec<u8>)> {
+        let mut out: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let m = e.metadata().unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    m.len(),
+                    m.modified().unwrap(),
+                    fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn read_everything(board: &Board) {
+        assert!(info(board).unwrap()["tasks"].as_i64().unwrap() >= 3);
+        tree(board).unwrap();
+        pins(board).unwrap();
+        notifications(board, 20).unwrap();
+        task(board, "wal1").unwrap();
+        search(board, "wal").unwrap();
+        revision(board);
+    }
+
+    #[test]
+    fn takes_no_lock_a_board_held_exclusively_is_still_read() {
+        let (path, writer) = wal_fixture();
+        // Checkpointing out of WAL leaves a rollback database that one holder locks whole:
+        // any lock the reader asked for would come back as "database is locked".
+        writer
+            .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        assert!(Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+            .is_err());
+        read_everything(&open(path.to_str().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn changes_nothing_beside_the_board_and_sees_the_wal() {
+        let (path, _writer) = wal_fixture();
+        let before = folder_state(&path);
+        assert_eq!(before.len(), 3, "db, -wal and -shm");
+        for _ in 0..3 {
+            read_everything(&open(path.to_str().unwrap()).unwrap());
+        }
+        assert!(before == folder_state(&path), "a file of the board changed");
+    }
+
+    #[test]
+    fn a_folder_without_write_permission_is_enough() {
+        use std::os::unix::fs::PermissionsExt;
+        let (path, writer) = wal_fixture();
+        let dir = path.parent().unwrap().to_path_buf();
+        // Keep the wal, lose the shm: SQLite itself could not open such a board read-only.
+        let bare = dir.join("bare");
+        fs::create_dir(&bare).unwrap();
+        for name in ["board.db", "board.db-wal"] {
+            fs::copy(dir.join(name), bare.join(name)).unwrap();
+            fs::set_permissions(bare.join(name), fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        drop(writer);
+        fs::set_permissions(&bare, fs::Permissions::from_mode(0o555)).unwrap();
+        let opened = open(bare.join("board.db").to_str().unwrap());
+        if let Ok(board) = &opened {
+            read_everything(board);
+        }
+        fs::set_permissions(&bare, fs::Permissions::from_mode(0o755)).unwrap();
+        opened.unwrap();
+    }
+
+    #[test]
+    fn every_read_under_a_busy_writer_is_one_whole_state() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        let (path, writer) = wal_fixture();
+        writer
+            .execute_batch(
+                "CREATE TABLE pair_a (n INTEGER); CREATE TABLE pair_b (n INTEGER);
+                 CREATE TABLE filler (x BLOB);",
+            )
+            .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let hammer = std::thread::spawn(move || {
+            let mut n = 0i64;
+            while !flag.load(Ordering::Relaxed) {
+                n += 1;
+                writer
+                    .execute_batch(&format!(
+                        "BEGIN; INSERT INTO pair_a VALUES ({n});
+                         INSERT INTO filler VALUES (randomblob(20000));
+                         DELETE FROM filler WHERE rowid < (SELECT MAX(rowid) FROM filler) - 50;
+                         INSERT INTO pair_b VALUES ({n}); COMMIT;"
+                    ))
+                    .unwrap();
+                if n % 3 == 0 {
+                    // Restarts the wal: the moment a careless pair of copies would tear.
+                    let _ = writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+                }
+            }
+            n
+        });
+        let (mut last, mut seen) = (-1i64, HashSet::new());
+        for _ in 0..150 {
+            let board = open(path.to_str().unwrap()).unwrap();
+            let one = |sql: &str| board.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+            let (a, b) = (one("SELECT COUNT(*) FROM pair_a"), one("SELECT COUNT(*) FROM pair_b"));
+            assert_eq!(a, b, "half a transaction was read");
+            assert!(a >= last, "went back in time: {a} after {last}");
+            let ok: String = board
+                .conn
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ok, "ok");
+            last = a;
+            seen.insert(a);
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert!(hammer.join().unwrap() > 20 && seen.len() > 20, "the writer did not run beside us");
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_board_is_named() {
+        let dir = std::env::temp_dir().join(format!("thalamus-test-not-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let text = dir.join("notes.db");
+        fs::write(&text, "plain words, longer than a header of one hundred bytes. ".repeat(4)).unwrap();
+        let empty = dir.join("empty.db");
+        Connection::open(&empty).unwrap().execute_batch("CREATE TABLE other (x)").unwrap();
+        for file in [&text, &empty] {
+            let said = open(file.to_str().unwrap()).err().unwrap();
+            assert!(said.contains("not a task board"), "{said}");
+        }
+        assert!(open(dir.join("gone.db").to_str().unwrap()).err().unwrap().contains("not found"));
     }
 
     #[test]

@@ -1,41 +1,33 @@
-# THALAMUS β · user guide
+# THALAMUS · user guide
 
-A read-only window into a `task_board.db`. It never changes the board it
-opens.
+A read-only window into a `task_board.db`. It never changes the board it opens.
 
-## Install (macOS)
+## Install (macOS, Apple Silicon)
 
-1. Open `THALAMUS Beta_0.1.0_*.dmg`.
-2. Drag **THALAMUS Beta** into **Applications**.
-3. First launch: right-click the app → **Open** → **Open** again.
-   (The app is not signed yet, so macOS asks once. Later launches are normal.)
+1. Open `THALAMUS_*_aarch64.dmg` and drag **THALAMUS** into **Applications**.
+2. The app is not signed by Apple. On a Mac other than the one that built it,
+   allow the first launch in System Settings → Privacy & Security.
 
-Windows: run the `.exe` from the CI artifacts; SmartScreen asks once
-(**More info** → **Run anyway**).
+## Open a board
 
-## First screen
+The first launch shows the **demo board** (invented tasks). To open your own:
+**File → Open Board…** (`⌘O`), the folder button, or drop the file on the window.
+The path is remembered. If that file is gone at the next launch, the demo opens
+and the reason stays at the bottom of the window.
 
-On first launch the app opens its **demo board** (synthetic tasks only).
-The header shows the board path and a `read-only` badge.
+The app reads a private copy of the file and removes it when it reads the next
+one. The writers of the board never wait for it.
 
-## Open your own board
+## The map
 
-**Open board…** and pick a `task_board.db` (SQLite). The path is remembered
-for the next launch.
+- Up and down is time, left and right is kinship: children stand by their parent.
+- **Click** a task: its tree opens up, the rest steps back. **Double click**: the
+  whole record, with people, dates, commit, pin, letters and debrief.
+- **Click the time ruler**: everything that happened around that moment.
+- **Click a zigzag**: a gap without tasks unfolds or folds.
+- The project names above filter (click) and focus (double click).
+- `?` lists the keys.
 
-The file is opened read-only. If the board is busy (WAL mode), the app reads
-a temporary snapshot instead of touching the original.
+## What it is not
 
-## Using it
-
-- **Tree**: tasks ordered by time (created_at), children under their parent,
-  indented by depth. Click `▾`/`▸` to collapse a subtree.
-- **Search**: filters by title or id.
-- **Status**: pick a status to see only those tasks.
-- **Details**: click a task to see the whole record: identity, people, dates,
-  landing commit, extra fields, the active pin, recent letters, the debrief.
-
-## What it is not (v0.1)
-
-No editing, no claiming, no merging, no chat. It is a viewer. The board stays
-the only writer.
+No editing, no claiming, no merging. The board stays the only writer.

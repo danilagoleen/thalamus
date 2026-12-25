@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- docs/thalamus-logo.svg on the macOS icon grid; the set beside it: bun run tauri icon src-tauri/icons/app-icon.svg -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#0b0b0e"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="#2a2a30" stroke-width="4"/>
+  <g transform="translate(212 212) scale(25)" fill="none" stroke="#f2f4f8" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9.6"/>
+    <line x1="2.4" y1="12" x2="21.6" y2="12"/>
+    <line x1="12" y1="5.4" x2="12" y2="18.6"/>
+    <path d="M6.22 4.33 L12 9.6 L17.78 4.33"/>
+    <path d="M6.22 19.67 L12 14.4 L17.78 19.67"/>
+  </g>
+</svg>

@@ -1,9 +1,11 @@
 mod db;
+mod snapshot;
 
 use db::BoardState;
 use serde_json::Value;
 use std::sync::Mutex;
-use tauri::State;
+use tauri::menu::{Menu, MenuItem, MenuItemKind};
+use tauri::{Emitter, State};
 
 fn with_board<T>(
     state: &State<'_, BoardState>,
@@ -23,6 +25,12 @@ fn install(board: db::Board, state: &State<'_, BoardState>) -> Result<Value, Str
 #[tauri::command]
 fn open_board(path: String, state: State<'_, BoardState>) -> Result<Value, String> {
     install(db::open(&path)?, &state)
+}
+
+/// A board named on the command line: `THALAMUS /path/to/task_board.db`.
+#[tauri::command]
+fn startup_board() -> Option<String> {
+    std::env::args().nth(1).filter(|a| std::path::Path::new(a).is_file())
 }
 
 #[tauri::command]
@@ -77,12 +85,34 @@ fn get_semantic_pairs(
     })
 }
 
+/// The system menu plus File > Open Board… and File > Demo Board.
+fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    for item in menu.items()? {
+        if let MenuItemKind::Submenu(sub) = item {
+            if sub.text()? == "File" {
+                sub.prepend_items(&[
+                    &MenuItem::with_id(app, "open-board", "Open Board…", true, Some("CmdOrCtrl+O"))?,
+                    &MenuItem::with_id(app, "demo-board", "Demo Board", true, None::<&str>)?,
+                ])?;
+            }
+        }
+    }
+    Ok(menu)
+}
+
 pub fn run() {
+    snapshot::sweep();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            let _ = app.emit("menu", event.id().as_ref());
+        })
         .manage(BoardState(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             open_board,
+            startup_board,
             open_demo_board,
             get_tree,
             get_task,

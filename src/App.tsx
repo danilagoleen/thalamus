@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./api";
 import BranchRail from "./components/BranchRail";
@@ -46,6 +48,7 @@ import type {
   TaskNode,
 } from "./types";
 
+const LAST_BOARD = "thalamus:last-board";
 const LOG_MIN_ZOOM = Math.log(MIN_ZOOM);
 const LOG_MAX_ZOOM = Math.log(MAX_ZOOM);
 
@@ -173,9 +176,11 @@ export default function App() {
       try {
         const board = await api.openBoard(path);
         await hydrateBoard(board, false);
-        localStorage.setItem("thalamus-beta:last-board", path);
+        localStorage.setItem(LAST_BOARD, path);
+        return true;
       } catch (e) {
         setError(String(e));
+        return false;
       } finally {
         setLoading(false);
       }
@@ -185,7 +190,6 @@ export default function App() {
 
   const loadDemo = useCallback(async () => {
     setLoading(true);
-    setError("");
     try {
       const board = await api.openDemoBoard();
       await hydrateBoard(board, false);
@@ -197,9 +201,12 @@ export default function App() {
   }, [hydrateBoard]);
 
   useEffect(() => {
-    const last = api.isDesktopRuntime() ? localStorage.getItem("thalamus-beta:last-board") : null;
-    if (last) void loadBoard(last);
-    else void loadDemo();
+    void (async () => {
+      const saved = api.isDesktopRuntime() ? localStorage.getItem(LAST_BOARD) : null;
+      const first = (await api.startupBoard()) ?? saved;
+      // The board may have moved: the demo opens and the reason stays on screen.
+      if (!first || !(await loadBoard(first))) await loadDemo();
+    })();
   }, [loadBoard, loadDemo]);
 
   // Live Read-Only SQLite Watcher (Tauri desktop): polls db + wal mtime/size every 3s without locking
@@ -231,6 +238,24 @@ export default function App() {
     });
     if (typeof path === "string") await loadBoard(path);
   };
+
+  // File menu and a board file dropped on the window
+  useEffect(() => {
+    if (!api.isDesktopRuntime()) return;
+    const off = [
+      listen<string>("menu", ({ payload }) => {
+        if (payload === "open-board") void pickBoard();
+        if (payload === "demo-board") {
+          setError("");
+          void loadDemo();
+        }
+      }),
+      getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (payload.type === "drop" && payload.paths[0]) void loadBoard(payload.paths[0]);
+      }),
+    ];
+    return () => off.forEach((p) => void p.then((stop) => stop()));
+  }, [loadBoard, loadDemo]);
 
   // Focus IDs driving Focus Gap-Fold when active
   const activeFocusIds = useMemo(() => {
@@ -721,7 +746,7 @@ export default function App() {
             aria-label="THALAMUS Home Overview"
           >
             <ThalamusLogo size={20} />
-            <span className="brand-name">THALAMUS β</span>
+            <span className="brand-name">THALAMUS</span>
             <span className="hud-tip">
               <span>
                 Home Overview · {api.isDesktopRuntime() ? "live read-only" : "read-only"}
@@ -754,6 +779,7 @@ export default function App() {
               <IconFolder size={14} />
               <span className="hud-tip">
                 <span>Open SQLite board…</span>
+                <kbd>⌘O</kbd>
               </span>
             </button>
           )}
@@ -1169,6 +1195,7 @@ export default function App() {
               <span>Expand / fold single gap</span><kbd>Click 〰 seam</kbd>
               <span>Filter / focus project</span><kbd>1× / 2× Horizon</kbd>
               <div className="help-div" />
+              <span>Open board (or drop the file)</span><kbd>⌘O</kbd>
               <span>Home overview reset</span><kbd>0</kbd>
               <span>Zoom overview / mid / detail</span><kbd>1 · 2 · 3</kbd>
               <span>Fold / unfold all gaps</span><kbd>G</kbd>

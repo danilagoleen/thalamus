@@ -23,6 +23,9 @@ export const isDesktopRuntime = () => inTauri;
 export const openBoard = async (path: string): Promise<BoardInfo> =>
   inTauri ? invoke<BoardInfo>("open_board", { path }) : (await mock()).openBoard(path);
 
+export const startupBoard = async (): Promise<string | null> =>
+  inTauri ? invoke<string | null>("startup_board") : null;
+
 export const openDemoBoard = async (): Promise<BoardInfo> =>
   inTauri ? invoke<BoardInfo>("open_demo_board") : (await mock()).openDemoBoard();
 

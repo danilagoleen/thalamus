@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DB = Path("/Users/danilagulin/Documents/VETKA_Project/vetka_live_03/data/task_board.db")
+DEFAULT_DB = Path(__file__).resolve().parents[2] / "vetka_live_03" / "data" / "task_board.db"
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "src" / "dev" / "real-board.json"
 DEFAULT_VECTORS = Path.home() / ".vetka" / "task_vectors.json"
 

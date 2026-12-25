@@ -1,46 +1,70 @@
-# THALAMUS β · Zeta edition
+# THALAMUS
 
-A small, standalone desktop viewer for a `task_board.db` (SQLite): the task
-hierarchy, the full record of every task, search and filters. Read-only by
-design — it never writes to the board it opens.
+A desktop window into a task board: a `task_board.db` (SQLite) drawn as a map
+where the vertical axis is time and the horizontal one is kinship. Every task,
+its branch, its letters and its pin, in one place. The app only reads.
 
-- **Zeta edition**: this is Zeta's alternative branch of THALAMUS. It shares
-  ideas and documents with the main THALAMUS line, not code. Work may flow
-  between the branches by the operator's word; neither branch depends on the
-  other.
-- **No interaction with the live VETKA board**: no MCP bridge, no writes, no
-  imports from the VETKA repository. The only contact is opening a copy of a
-  `task_board.db` for reading.
-- **Stack**: React + Vite for the interface, Tauri v2 (Rust) for the window and
-  the SQLite reader.
+## What it promises
 
-## Versions
+- **It never writes to the board and never locks it.** SQLite does not open the
+  board file at all: the app copies the database and its `-wal` (an instant
+  clone on APFS) and reads the copy. A read-only SQLite connection would not be
+  enough, it still locks and writes the `-shm` file of a WAL database.
+- **It follows a live board.** Every three seconds it looks at the size and the
+  time of the files, and reads a new copy when they changed.
+- **It sends nothing anywhere.** The page may talk only to its own window.
+- **It keeps one thing**: the path of the last board.
 
-`v0.1` today. Minor versions advance in tenths (0.1 → 0.2 → … → 0.9), major
-versions are whole numbers (1.0). A version is a product statement, not a
-commit count.
+If the task vectors in `~/.vetka/task_vectors.json` exist, neighbours in meaning
+are drawn closer. Without that file everything else works.
 
-## Run (development)
+## Install
 
-```bash
-bun install
-bun run tauri dev
-```
+Open `THALAMUS_*_aarch64.dmg` and drag **THALAMUS** into **Applications**. The
+build is not signed by Apple. One made on this Mac opens at once; on another Mac
+the first launch needs a permission in System Settings → Privacy & Security.
+
+The first launch shows a small demo board. Open your own with **File → Open
+Board…** (`⌘O`), or drop the file on the window.
+
+## Keys
+
+| Key | Does |
+| --- | --- |
+| click / double click | focus a task and its tree / open its record |
+| `⌘O` | open a board |
+| `⌘K`, `/` | search |
+| `0` | home |
+| `1` `2` `3` | overview, middle, detail |
+| `G` `T` | fold the gaps in time / turn time over |
+| `E` `V` | links / trees only |
+| `B` `P` `M` | branches, pulse, table |
+| `A` | next active agent |
+| `?` | all of them |
 
 ## Build
 
 ```bash
-bun run tauri build   # macOS .dmg / .app on this machine
+bun install
+bun run tauri dev      # the window with live reload
+bun run tauri build    # .app and .dmg in src-tauri/target/release/bundle
 ```
 
-Windows and macOS Intel builds come from CI (see `docs/RECON_v0.1.md` §6).
+Tests:
 
-## Documentation
+```bash
+bun run test
+cargo test --manifest-path src-tauri/Cargo.toml
+python -m pytest engine/tests
+```
 
-- `docs/RECON_v0.1.md` — what v0.1 is, what is taken from the proven THALAMUS
-  work, what is cut, how the tree is drawn, packaging and test plan.
-- `docs/REFERENCES.md` — the documents and code paths this version was read
-  from, with what each one contributes.
+## Where things are
+
+- `src/`: the interface (React). `src/engine/` is the layout of the map.
+- `src-tauri/src/snapshot.rs`: the copy of the board. `db.rs`: the queries.
+- `engine/`: the board engine in Python with its own tests. The app does not
+  contain it and does not need it.
+- `docs/USER_GUIDE.md`: the guide. `docs/REFERENCES.md`: what this grew from.
 
 ## Licence
 
