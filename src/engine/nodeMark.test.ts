@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import mapSource from "../components/MaceCanvas.tsx?raw";
 import { ALERT, STATUS_META } from "../status";
-import { formPath, kindOf, markLayers, markRadius, nodeLight, pointBefore, RINGS_FROM, roomAround, type Kind, type LightInput } from "./nodeMark";
+import { drawContour, formPath, kindOf, markLayers, markRadius, nodeLight, pointBefore, RINGS_FROM, roomAround, type Kind, type LightInput } from "./nodeMark";
 
 const base: LightInput = {
   isPicked: false, isHovered: false, hasFocus: false, inGroup: false,
@@ -123,5 +124,42 @@ describe("mark of a task", () => {
     expect(round.at[1]).toBeCloseTo(7);
     expect(round.angle).toBeCloseTo(Math.PI / 2);
     expect(pointBefore(line, 99).at).toEqual([0, 0]);
+  });
+});
+
+describe("lines around a task", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("have the form of the kind at any radius, with the line and the dash as thick as asked", () => {
+    const made: string[] = [];
+    vi.stubGlobal("Path2D", class { constructor(public d: string) { made.push(d); } });
+    for (const kind of ["media", "code", "life"] as Kind[])
+      for (const r of [7, 12.34, 40]) {
+        const seen: Record<string, unknown> = {};
+        const ctx = {
+          save() {}, restore() {},
+          translate: (x: number, y: number) => (seen.at = [x, y]),
+          scale: (x: number, y: number) => (seen.scale = [x, y]),
+          setLineDash: (d: number[]) => (seen.dash = d),
+          stroke: (p: { d: string }) => (seen.d = p.d),
+          lineWidth: 0,
+          strokeStyle: "",
+        };
+        drawContour(ctx as unknown as CanvasRenderingContext2D, 3, 4, kind, r, "#abc", 0.9, [2, 3]);
+        expect(seen).toMatchObject({ at: [3, 4], scale: [r, r], d: formPath(kind, 1) });
+        expect(ctx.strokeStyle).toBe("#abc");
+        expect(ctx.lineWidth * r).toBeCloseTo(0.9);
+        expect((seen.dash as number[]).map((v) => v * r)).toEqual([expect.closeTo(2), expect.closeTo(3)]);
+      }
+    // A breathing line has a new radius in every frame: it must not leave a new path behind each time
+    expect(made).toHaveLength(3);
+  });
+
+  it("on the map no circle is stroked around a task", () => {
+    const from = mapSource.indexOf("const contour = ");
+    const body = mapSource.slice(from, mapSource.indexOf("const hitR = ", from));
+    expect(body.match(/\bcontour\(/g)).toHaveLength(5);
+    expect(body).toContain("drawContour(ctx, sx, sy, kind, r,");
+    expect(body).not.toMatch(/ctx\.arc\([^;]*;\s*ctx\.stroke\(/);
   });
 });

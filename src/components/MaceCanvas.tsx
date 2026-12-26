@@ -41,7 +41,7 @@ import {
 } from "../engine/time";
 import { anchorOf, carryOver, settleBloom } from "../engine/liveMap";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
-import { drawMark, kindOf, markLayers, markRadius, nodeLight, pointBefore, roomAround } from "../engine/nodeMark";
+import { drawContour, drawMark, kindOf, markLayers, markRadius, nodeLight, pointBefore, roomAround } from "../engine/nodeMark";
 import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
@@ -2436,6 +2436,11 @@ export default function MaceCanvas({
       // The ring of children keeps off the mark, or it would read as one more step of the work
       const ringR = ln.directChildrenCount > 0 ? Math.max(coreR + 4, ln.ringRadius * scaleFactor) : 0;
 
+      // Every line around a task repeats its form: a circle would say "media" about any of them
+      const kind = kindOf(ln.node);
+      const contour = (r: number, stroke: string, width: number, dash?: [number, number]) =>
+        drawContour(ctx, sx, sy, kind, r, stroke, width, dash);
+
       ctx.save();
       ctx.globalAlpha = light;
 
@@ -2468,28 +2473,18 @@ export default function MaceCanvas({
           ctx.fill();
         }
 
-        ctx.strokeStyle =
-          isHovered
-              ? `rgba(244, 245, 250, ${0.55 + hoverAlpha * 0.4})`
-              : isHit
-                ? "rgba(236, 238, 244, 0.85)"
-                : unfoldedIds.has(ln.id) || inBloom
-                  ? "rgba(222, 224, 232, 0.66)"
-                  : HUB_RING;
-        ctx.lineWidth = 0.95;
-        ctx.beginPath();
-        ctx.arc(sx, sy, ringR, 0, Math.PI * 2);
-        ctx.stroke();
+        const ringLight = isHovered
+          ? `rgba(244, 245, 250, ${0.55 + hoverAlpha * 0.4})`
+          : isHit
+            ? "rgba(236, 238, 244, 0.85)"
+            : unfoldedIds.has(ln.id) || inBloom
+              ? "rgba(222, 224, 232, 0.66)"
+              : HUB_RING;
+        contour(ringR, ringLight, 0.95);
 
         // Outer delicate dashed depth halo if subtree has nested grandchildren
         if (ln.subtreeSize > ln.directChildrenCount + 1 && !dim) {
-          ctx.strokeStyle = "rgba(198, 200, 208, 0.22)";
-          ctx.lineWidth = 0.75;
-          ctx.setLineDash([2, 3]);
-          ctx.beginPath();
-          ctx.arc(sx, sy, ringR + 4, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.setLineDash([]);
+          contour(ringR + 4, "rgba(198, 200, 208, 0.22)", 0.75, [2, 3]);
         }
 
         if (foldedHubs.has(ln.id) && ringR >= 8 && !dim) {
@@ -2503,18 +2498,12 @@ export default function MaceCanvas({
 
       // Summoned flank relative ring cue during Focus Bloom
       if (isPulled && !dim) {
-        ctx.strokeStyle = "rgba(226, 228, 236, 0.56)";
-        ctx.lineWidth = 0.9;
-        ctx.setLineDash([2, 2]);
-        ctx.beginPath();
-        ctx.arc(sx, sy, Math.max(coreR + 5.5, ringR + 4), 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
+        contour(Math.max(coreR + 5.5, ringR + 4), "rgba(226, 228, 236, 0.56)", 0.9, [2, 2]);
       }
 
       // The task itself: kind, state and pin in one mark
       ctx.globalAlpha = coreAlpha;
-      drawMark(ctx, sx, sy, markLayers(kindOf(ln.node), ln.node.status, Boolean(ln.node.has_pin), coreR));
+      drawMark(ctx, sx, sy, markLayers(kind, ln.node.status, Boolean(ln.node.has_pin), coreR));
       // The picked task gets its own static mark (corners), never the light of live work
       if (isFocus || isSelected) {
         const m = Math.max(coreR, ringR) + 7;
@@ -2547,18 +2536,10 @@ export default function MaceCanvas({
         ctx.fill();
 
         // Steady breathing inner white ring
-        ctx.strokeStyle = `rgba(250, 252, 255, ${0.42 + breath * 0.48})`;
-        ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        ctx.arc(sx, sy, beaconR, 0, Math.PI * 2);
-        ctx.stroke();
+        contour(beaconR, `rgba(250, 252, 255, ${0.42 + breath * 0.48})`, 1.25);
 
         // Gently expanding & fading gossamer white sonar ring
-        ctx.strokeStyle = `rgba(255, 255, 255, ${(1 - breath) * 0.44})`;
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.arc(sx, sy, beaconR + 2 + breath * 9, 0, Math.PI * 2);
-        ctx.stroke();
+        contour(beaconR + 2 + breath * 9, `rgba(255, 255, 255, ${(1 - breath) * 0.44})`, 0.9);
 
         const callsign = `◉ ${ln.node.assigned_to || "active"}`;
         const nearbySameRole = placedBeaconBadges.some(

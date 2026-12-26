@@ -53,7 +53,7 @@ The form says what the task is about, the inside says how far it is.
 A wedge under the form means that the task is pinned. Four corners stand around the task you picked.
 From far away and in tight places the marks are small: there the second ring is one thick ring and the third one leaves only a dot of ground in the middle. The lists, cards and windows use the same marks; a status without a task is drawn as a square.
 
-A thin grey ring at a distance around a task means that it has children. Priority is `▲` in the title, not brightness.
+Lines at a distance around a task repeat its form: a thin grey one means that it has children (the more children, the wider), a faint dashed one outside it that there are grandchildren, a dashed one around a task from elsewhere that a side relation brought it here, a breathing one that work goes on. Priority is `▲` in the title, not brightness.
 While a tree is open, a search does not dim it.
 
 ### Order view (prototype, off by default)

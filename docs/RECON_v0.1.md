@@ -158,6 +158,9 @@ One table for every view (`src/status.ts`), one drawing for the map and the list
 - Inside is the way to main: outline, second ring, third ring, then filled dark grey. A needed fix goes
   back to the second ring, in orange: the only colour of a mark. `hold` and `blocked` wait for something
   and are a dashed outline, not an alarm. Closed without work is a cross.
+- Every line around a mark (children, grandchildren, side relation, live work) has the form of the task,
+  drawn by one function `drawContour`. A circle around a square would say "media" about code. The soft
+  light of hover, search and live work has no edge and stays round.
 - A pin is a wedge attached under the form. The form is laid over the wedge, so the joint is clean.
 - Rings need a radius of 5 px. The marks of an open group are 13 px wide, less where a neighbour is
   near, so that nobody is covered and no task moves; below 5 px the rings merge into one.

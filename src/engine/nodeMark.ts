@@ -160,12 +160,41 @@ export function pointBefore(pts: [number, number][], gap: number): { at: [number
 
 const paths = new Map<string, Path2D>();
 
+function pathOf(d: string): Path2D {
+  let p = paths.get(d);
+  if (!p) paths.set(d, (p = new Path2D(d)));
+  return p;
+}
+
+/**
+ * A line around a task in the form of its kind: children, a side relation, live work.
+ * One path per kind is scaled, so a breathing line does not fill the cache with new paths.
+ */
+export function drawContour(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  kind: Kind,
+  r: number,
+  stroke: string,
+  width: number,
+  dash: number[] = [],
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(r, r);
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = width / r;
+  ctx.setLineDash(dash.map((v) => v / r));
+  ctx.stroke(pathOf(formPath(kind, 1)));
+  ctx.restore();
+}
+
 export function drawMark(ctx: CanvasRenderingContext2D, x: number, y: number, layers: Layer[]) {
   ctx.save();
   ctx.translate(x, y);
   for (const l of layers) {
-    let p = paths.get(l.d);
-    if (!p) paths.set(l.d, (p = new Path2D(l.d)));
+    const p = pathOf(l.d);
     if (l.fill) {
       ctx.fillStyle = l.fill;
       ctx.fill(p);
