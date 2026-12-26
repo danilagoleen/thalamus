@@ -34,9 +34,11 @@ Press `O`, or the last button of the arrows group. It changes only the picture; 
 
 - With a task in focus, height means order and not date: what must come first stands below. The solid arrows go up, from the earlier task to the one that waits for it.
 - Order comes only from `depends_on` and `next_after`, never from a status. The board writes them in opposite directions: `A depends_on B` puts B below, `A next_after B` puts A below.
-- Thin lines are nesting (parent and child), not order. An order arrow wins over them.
-- Other relations stand at the side with a dashed line. A cycle shares one row and its arrows are terracotta.
-- Brightness is status: active, then waiting, then finished. Blocked, failed and needs_fix keep the terracotta diamond.
+- Plain lines without an arrow are nesting (parent and child), not order. They are thicker where they carry a bigger branch. An order arrow wins over them. A tree without any order says so on the ruler.
+- Left and right is belonging: tasks stand near what they are linked to, by the same weights as on the main map. No trunk is drawn on purpose: where the links branch you see a tree, where several branches meet you see them meet.
+- `next →` names the nearest step that the order confirms: what waits for the task in work, or, with nothing in work, the lowest task that waits for nothing. A picked task that waits says for what.
+- Other relations are folded into a number, `⇄3`; pick the task and they open beside it with a dashed line. What blocks a task is an order arrow and is never folded. A cycle shares one row and its arrows are terracotta.
+- Brightness is status: active, then waiting, then finished; the rings and the title of a finished task are quiet too. A half-filled circle is finished but not accepted into main. The picked task has four corners around it, only a task in work breathes. Blocked, failed and needs_fix keep the terracotta diamond.
 - A tag that only repeats the project of the tree, such as `[HARNESS]` in HARNESS, is hidden. The task window keeps the full title and the ID. The date is in the preview.
 
 ## What it is not

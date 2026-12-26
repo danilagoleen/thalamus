@@ -2,7 +2,7 @@
 // Status is communicated by GEOMETRIC SHAPE + MOTION (breathing white pulse = alive/active NOW),
 // reserving the SOLE color accent in the entire UI strictly for alerts:
 //   - Muted terracotta (#c87478): alert (needs_fix / blocked / failed)
-export type StatusShape = "solid" | "hollow" | "target" | "diamond" | "dashed" | "cross";
+export type StatusShape = "solid" | "half" | "hollow" | "target" | "diamond" | "dashed" | "cross";
 
 export type StatusMeta = {
   color: string;
@@ -64,7 +64,21 @@ export const colorOf = (status: string, orderView = false): string => {
   return (orderView && ORDER_VIEW_COLOR[meta.group]) || meta.color;
 };
 export const glyphOf = (status: string): string => metaOf(status).glyph;
-export const shapeOf = (status: string): StatusShape => metaOf(status).shape;
+
+/** Finished but not accepted into main: in the order view such work is a half-filled circle. */
+const NOT_LANDED = new Set(["done_worktree", "verified"]);
+export const shapeOf = (status: string, orderView = false): StatusShape =>
+  orderView && NOT_LANDED.has(status) ? "half" : metaOf(status).shape;
+
+/**
+ * Strength of everything drawn around the core of a task (child ring, priority, pin, title box).
+ * In the order view it follows the status, so a finished task is quiet as a whole.
+ */
+export const haloOf = (status: string, orderView = false): number => {
+  if (!orderView) return 1;
+  if (NOT_LANDED.has(status)) return 0.6;
+  return { active: 1, alert: 1, pending: 0.9, done: 0.36, closed: 0.3 }[metaOf(status).group];
+};
 
 // Strict neutral graphite priority encoding (luminance + stroke weight + glyph)
 export type PriorityMeta = {

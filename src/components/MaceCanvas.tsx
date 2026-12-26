@@ -23,6 +23,7 @@ import {
 } from "../engine/spectral";
 import {
   computeFocusOrderTargets,
+  stepsOf,
   titleInView,
   viewProjectOf,
   type FocusOrderResult,
@@ -36,7 +37,7 @@ import {
   formatShortDate,
   HOUR_MS,
 } from "../engine/time";
-import { colorOf, glyphOf, priorityMeta, shapeOf, type StatusShape } from "../status";
+import { colorOf, glyphOf, haloOf, metaOf, priorityMeta, shapeOf, type StatusShape } from "../status";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
 
@@ -241,6 +242,18 @@ function drawNodeShape(
     ctx.fillStyle = fill;
     ctx.beginPath();
     ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (shape === "half") {
+    ctx.fillStyle = "#08090c";
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = fill;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI);
     ctx.fill();
   } else if (shape === "hollow") {
     ctx.fillStyle = "#08090c";
@@ -552,6 +565,7 @@ export default function MaceCanvas({
     return null;
   }, [bloomFor, selectedId, selectedEdge]);
   const orderBloom = orderView ? (focusBloom as FocusOrderResult | null) : null;
+  const orderSteps = useMemo(() => (orderBloom ? stepsOf(layout, orderBloom) : null), [layout, orderBloom]);
 
   // Turning the order view on or off with a task in focus frames the group again
   const prevOrderViewRef = useRef(orderView);
@@ -1856,7 +1870,7 @@ export default function MaceCanvas({
             ? baseFan * (1 - focusDim) + 0.48 * focusDim
             : hubHovered
               ? baseFan + hoverAlpha * 0.28
-              : baseFan * (1 - focusDim) + 0.04 * focusDim;
+              : baseFan * (1 - focusDim) + (orderBloom ? 0.006 : 0.04) * focusDim;
 
       const desc: LayoutNode[] = [];
       const inSubtree = new Set<string>([hubId]);
@@ -1905,6 +1919,7 @@ export default function MaceCanvas({
       if (!ln.parentId || !visible.has(ln.id) || !visible.has(ln.parentId)) continue;
       const parent = layout.byId.get(ln.parentId);
       if (!parent) continue;
+      if (orderBloom?.coreSet.has(ln.id) && orderBloom.coreSet.has(parent.id)) continue; // drawn in 5c
 
       const pp = worldPosOf(parent);
       const cp = worldPosOf(ln);
@@ -1941,7 +1956,7 @@ export default function MaceCanvas({
             ? restAlpha * (1 - focusDim) + 0.78 * focusDim
             : isHoveredBranch
               ? Math.min(0.84, restAlpha + hoverAlpha * 0.44)
-              : restAlpha * (1 - focusDim) + (isCrossProject ? 0.015 : 0.04) * focusDim;
+              : restAlpha * (1 - focusDim) + (orderBloom ? 0.01 : isCrossProject ? 0.015 : 0.04) * focusDim;
 
       // Leonardo da Vinci area-preserving tapering: heavy real lineages naturally read as living trunks!
       const wStartRest = Math.min(3.4, 0.95 + Math.sqrt(parent.subtreeSize) * 0.34);
@@ -1954,15 +1969,13 @@ export default function MaceCanvas({
       const wStart = (wStartRest + (wStartBloom - wStartRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
       const wEnd = (wEndRest + (wEndBloom - wEndRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
 
-      // Order view: nesting steps back so that the order arrows lead
-      const nestingOnly = Boolean(orderBloom?.targets.has(ln.id)) && !isSelectedBranch;
       const { geom, isBraided } = resolveVascularGeom(parent, ln, px, py, cx, cy, inLin);
       if (isBraided) braidedEdgesDrawn++;
 
       const fillCol = isSelectedBranch
         ? "#f4f5fa"
         : inLin
-          ? `rgba(234, 237, 244, ${nestingOnly ? alpha * 0.38 : alpha})`
+          ? `rgba(234, 237, 244, ${alpha})`
           : isHoveredBranch
             ? `rgba(240, 242, 248, ${alpha})`
             : `rgba(208, 212, 224, ${alpha})`;
@@ -1977,8 +1990,8 @@ export default function MaceCanvas({
         geom.c2y,
         geom.x1,
         geom.y1,
-        nestingOnly ? Math.min(1.3, wStart) : wStart,
-        nestingOnly ? Math.min(0.8, wEnd) : wEnd,
+        wStart,
+        wEnd,
         fillCol,
         12,
       );
@@ -1990,7 +2003,7 @@ export default function MaceCanvas({
     trunkHuggingRef.current = braidedEdgesDrawn;
 
     // 5b. Focus Bloom Glide Tethers: whisper-fine horizontal dashed trail for distant relatives pulled to the flanks
-    if (focusBloom && focusBloom.pulledSet.size > 0) {
+    if (focusBloom && !orderBloom && focusBloom.pulledSet.size > 0) {
       ctx.save();
       ctx.setLineDash([2, 5]);
       ctx.lineWidth = 0.85;
@@ -2015,6 +2028,48 @@ export default function MaceCanvas({
       }
       ctx.setLineDash([]);
       ctx.restore();
+    }
+
+    // 5c. Order view: links of the group follow the bends the layout kept free for them.
+    // World points from task `a` to task `b`, whichever of them is the lower one.
+    const routeOf = (a: LayoutNode, b: LayoutNode): [number, number][] => {
+      const straight = orderBloom?.routes.get(`${a.id}|${b.id}`);
+      const bends = straight ?? [...(orderBloom?.routes.get(`${b.id}|${a.id}`) ?? [])].reverse();
+      return [worldPosOf(a), ...bends, worldPosOf(b)].map((p) => [toScreenX(p.x, cam, w), toScreenY(p.y, cam, h)]);
+    };
+    const traceRoute = (pts: [number, number][]) => {
+      const sampled: [number, number][] = [];
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) {
+        const [x0, y0] = pts[i - 1];
+        const [x1, y1] = pts[i];
+        // Leaves and enters tasks upright, passes a bend along the way it already goes
+        const lean = (k: number) =>
+          k > 0 && k < pts.length - 1 ? (pts[k + 1][0] - pts[k - 1][0]) / (pts[k + 1][1] - pts[k - 1][1] || 1) : 0;
+        const reach = (y1 - y0) * 0.42;
+        const c0x = x0 + lean(i - 1) * reach;
+        const c1x = x1 - lean(i) * reach;
+        ctx.bezierCurveTo(c0x, y0 + reach, c1x, y1 - reach, x1, y1);
+        sampled.push(...sampleCubic(x0, y0, c0x, y0 + reach, c1x, y1 - reach, x1, y1, 6));
+      }
+      return sampled;
+    };
+    for (const { parentId, childId } of orderBloom?.nesting ?? []) {
+      const parent = layout.byId.get(parentId)!;
+      const child = layout.byId.get(childId)!;
+      const sel: SelectedEdge = { kind: "parent", parentId, childId };
+      const exact = edgeEquals(activeEdge, sel);
+      // Nesting is not order: no arrow, and as strong as the subtree it carries
+      const mass = Math.log2(1 + child.subtreeSize);
+      const lit = hGlow.edgeKeys.has(`p:${parentId}|${childId}`) ? hoverAlpha * 0.4 : 0;
+      ctx.strokeStyle = exact
+        ? "#f4f5fa"
+        : `rgba(196, 201, 214, ${Math.min(0.85, 0.17 + mass * 0.052 + lit) * Math.max(focusDim, 0.3)})`;
+      ctx.lineWidth = exact ? 2.2 : Math.min(4, 0.35 + mass * 0.5);
+      const pts = traceRoute(routeOf(parent, child));
+      ctx.stroke();
+      edgeHits.push({ sel, pts });
     }
 
     // 6. Hierarchical Trunk-Bundled `task_edges` (Danny Holten style along Project Trunks!):
@@ -2152,28 +2207,35 @@ export default function MaceCanvas({
       const a = layout.byId.get(o.before);
       const b = layout.byId.get(o.after);
       if (!a || !b) return;
-      const pa = worldPosOf(a);
-      const pb = worldPosOf(b);
-      const ax = toScreenX(pa.x, cam, w);
-      const ay = toScreenY(pa.y, cam, h);
-      const bx = toScreenX(pb.x, cam, w);
-      const by = toScreenY(pb.y, cam, h);
+      const route = routeOf(a, b);
+      const [ax, ay] = route[0];
+      const [bx, by] = route[route.length - 1];
+      const qy = route[route.length - 2][1];
       const sel: SelectedEdge = { kind: "edge", edge: o.edge };
       const exact = edgeEquals(activeEdge, sel);
       // Ties inside a cycle bow down so that both directions stay visible
       const sag = o.inCycle ? 34 + Math.abs(bx - ax) * 0.12 : 0;
-      const c1y = o.inCycle ? ay + (bx > ax ? sag : -sag) : ay + (by - ay) * 0.45;
-      const c2y = o.inCycle ? by + (bx > ax ? sag : -sag) : by - (by - ay) * 0.45;
-      const c1x = o.inCycle ? ax + (bx - ax) * 0.3 : ax;
+      const c1x = ax + (bx - ax) * 0.3;
+      const c1y = ay + (bx > ax ? sag : -sag);
       const c2x = o.inCycle ? ax + (bx - ax) * 0.7 : bx;
+      const c2y = o.inCycle ? by + (bx > ax ? sag : -sag) : by - (by - qy) * 0.45;
       const rgb = o.inCycle ? "200, 116, 120" : "240, 242, 248";
-      const alpha = 0.9 * Math.max(focusDim, 0.4);
+      // The way already walked is quiet, the way ahead leads the eye
+      const walked = ["done", "closed"].includes(metaOf(b.node.status).group);
+      const ahead = orderSteps?.next.has(b.id) ?? false;
+      const alpha = (walked && !o.inCycle ? 0.5 : 0.95) * Math.max(focusDim, 0.4);
       ctx.save();
       ctx.strokeStyle = exact ? "#ffffff" : `rgba(${rgb}, ${alpha})`;
-      ctx.lineWidth = exact ? 2.4 : 1.7;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
+      ctx.lineWidth = exact || ahead ? 2.4 : walked ? 1.3 : 1.9;
+      let pts: [number, number][];
+      if (o.inCycle) {
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
+        pts = sampleCubic(ax, ay, c1x, c1y, c2x, c2y, bx, by, 8);
+      } else {
+        pts = traceRoute(route);
+      }
       ctx.stroke();
       const ang = Math.atan2(by - c2y, bx - c2x);
       const tipX = bx - Math.cos(ang) * 9;
@@ -2186,7 +2248,7 @@ export default function MaceCanvas({
       ctx.closePath();
       ctx.fill();
       ctx.restore();
-      edgeHits.push({ sel, pts: sampleCubic(ax, ay, c1x, c1y, c2x, c2y, bx, by, 8) });
+      edgeHits.push({ sel, pts });
     };
 
     const focusedEdgeKeys = new Set<string>();
@@ -2210,6 +2272,7 @@ export default function MaceCanvas({
       for (const e of layout.edges) {
         const k = `${e.source_id}|${e.target_id}|${e.predicate}`;
         if (focusedEdgeKeys.has(k)) continue;
+        if (orderBloom && !(orderBloom.targets.has(e.source_id) && orderBloom.targets.has(e.target_id))) continue;
         if (hGlow.edgeKeys.has(`e:${k}`)) {
           drawBundledTaskEdge(e, false, false, hoverAlpha);
         }
@@ -2317,7 +2380,10 @@ export default function MaceCanvas({
         (hasScopeLens && !inScope && !isFocus && !isSelected);
       const pMeta = priorityOf(ln);
       const stColor = colorOf(ln.node.status, orderView);
-      const stShape = shapeOf(ln.node.status);
+      const stShape = shapeOf(ln.node.status, orderView);
+      const halo = haloOf(ln.node.status, orderView);
+      // Order view: the picked task gets its own static mark (corners), never the light of live work
+      const isLit = (isFocus || isSelected) && !orderView;
 
       // Subtle vertical lifespan fiber
       if (ln.endY !== null && !(orderBloom && inBloom) && (isFocus || isSelected || (isStreets && !dim))) {
@@ -2375,7 +2441,7 @@ export default function MaceCanvas({
               : 3.0;
 
       ctx.save();
-      const smoothDimAlpha = pMeta.alpha * (1 - focusDim) + 0.16 * focusDim;
+      const smoothDimAlpha = pMeta.alpha * (1 - focusDim) + (orderBloom ? 0.07 : 0.16) * focusDim;
       ctx.globalAlpha =
         isFocus || isSelected || isHovered
           ? 1
@@ -2387,6 +2453,7 @@ export default function MaceCanvas({
                 ? smoothDimAlpha
                 : pMeta.alpha;
 
+      const coreAlpha = ctx.globalAlpha;
       // Calm Hover smooth luminous halo (zero strobe — illuminates hovered node + direct neighbors softly!)
       if (isHoverNeighbor && !dim) {
         const haloR = Math.max(coreR + 10, ringR * 1.48 + 4);
@@ -2400,9 +2467,11 @@ export default function MaceCanvas({
         ctx.fill();
       }
 
+      ctx.globalAlpha = coreAlpha * (isHovered ? 1 : halo);
+
       // Hub ring strictly scaled by directChildrenCount
       if (ringR > 0) {
-        if (isFocus || isSelected || isHit) {
+        if (isLit || isHit) {
           const glow = ctx.createRadialGradient(sx, sy, coreR, sx, sy, ringR * 1.55);
           glow.addColorStop(0, "rgba(238, 240, 246, 0.26)");
           glow.addColorStop(1, "rgba(238, 240, 246, 0)");
@@ -2413,7 +2482,7 @@ export default function MaceCanvas({
         }
 
         ctx.strokeStyle =
-          isFocus || isSelected
+          isLit
             ? "rgba(250, 251, 254, 0.95)"
             : isHovered
               ? `rgba(244, 245, 250, ${0.55 + hoverAlpha * 0.4})`
@@ -2422,7 +2491,7 @@ export default function MaceCanvas({
                 : unfoldedIds.has(ln.id) || inBloom
                   ? "rgba(222, 224, 232, 0.66)"
                   : pMeta.stroke;
-        ctx.lineWidth = isFocus || isSelected ? 1.6 : Math.max(0.95, pMeta.borderWidth);
+        ctx.lineWidth = isLit ? 1.6 : Math.max(0.95, pMeta.borderWidth);
         ctx.beginPath();
         ctx.arc(sx, sy, ringR, 0, Math.PI * 2);
         ctx.stroke();
@@ -2482,15 +2551,20 @@ export default function MaceCanvas({
       }
 
       // Form-over-Color status core glyph (solid ● / hollow ○ / target ◉ / diamond ◆ / dashed ◌ / cross ×)
-      drawNodeShape(
-        ctx,
-        sx,
-        sy,
-        isFocus || isSelected ? coreR + 1.3 : coreR,
-        stShape,
-        stColor,
-        isFocus || isSelected,
-      );
+      ctx.globalAlpha = coreAlpha;
+      drawNodeShape(ctx, sx, sy, isLit ? coreR + 1.3 : coreR, stShape, stColor, isLit);
+      if (orderView && (isFocus || isSelected)) {
+        const m = Math.max(coreR, ringR) + 7;
+        ctx.strokeStyle = "rgba(248, 249, 252, 0.95)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (const [cx, cy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+          ctx.moveTo(sx + cx * m, sy + cy * (m - 5));
+          ctx.lineTo(sx + cx * m, sy + cy * m);
+          ctx.lineTo(sx + cx * (m - 5), sy + cy * m);
+        }
+        ctx.stroke();
+      }
       ctx.restore();
 
       // Slow Breathing Luminous White Pulse for active agents (motion > color; zero yellow!)
@@ -2565,7 +2639,11 @@ export default function MaceCanvas({
       }
 
       // Register candidate for VETKA 3D Label Championship
-      if (!dim || isFocus || isSelected || isHovered) {
+      // Order view: a finished leaf has no title of its own until it is hovered or picked
+      const isOpen = !["done", "closed"].includes(metaOf(ln.node.status).group);
+      const isQuiet = Boolean(orderBloom) && !isOpen && ln.directChildrenCount === 0 && !isFocus && !isSelected && !isHovered;
+      const isStep = orderSteps ? orderSteps.now.has(ln.id) || orderSteps.ahead.has(ln.id) : false;
+      if ((!dim && !isQuiet) || isFocus || isSelected || isHovered) {
         const isAlert =
           ln.node.status === "needs_fix" ||
           ln.node.status === "blocked" ||
@@ -2573,17 +2651,20 @@ export default function MaceCanvas({
         const rMax = Math.max(ringR, coreR);
         champCandidates.push({
           id: ln.id,
-          sx: sx + rMax + 72,
+          // Order view: titles look for their own free place below, the contest only ranks them
+          sx: orderBloom ? sx : sx + rMax + 72,
           sy,
-          width: isFocus ? 220 : 175,
+          width: orderBloom ? 16 : isFocus ? 220 : 175,
           height: isFocus ? 30 : 18,
           directChildrenCount: ln.directChildrenCount,
           subtreeSize: ln.subtreeSize,
           priority: ln.node.priority,
           hasPin: Boolean(ln.node.has_pin),
           isActiveAgent: ln.isActiveAgent,
-          isAlert,
-          isFocused: isFocus || isSelected || isPulled || (hasFocus && inLin && ln.directChildrenCount >= 1),
+          isAlert: isAlert || (Boolean(orderBloom) && isOpen),
+          isFocused: orderBloom
+            ? isFocus || isSelected || isStep || isPulled || isAlert
+            : isFocus || isSelected || isPulled || (hasFocus && inLin && ln.directChildrenCount >= 1),
           isHovered,
         });
         nodeByChampId.set(ln.id, { ln, sx, sy, r: rMax });
@@ -2601,7 +2682,7 @@ export default function MaceCanvas({
       const cy0 = sy - cardH / 2;
 
       ctx.save();
-      ctx.globalAlpha = isFocus ? 1 : pMeta.alpha;
+      ctx.globalAlpha = isFocus ? 1 : pMeta.alpha * (0.5 + 0.5 * haloOf(ln.node.status, orderView));
       drawRoundedRect(ctx, cx0, cy0, cardW, cardH, 6);
       ctx.fillStyle = isFocus || isSelected ? "rgba(18, 19, 24, 0.97)" : "rgba(12, 12, 16, 0.94)";
       ctx.fill();
@@ -2789,6 +2870,7 @@ export default function MaceCanvas({
       vh: h,
       visibleNodeCount: renderNodes.length,
       hysteresis: hysteresisRef.current,
+      maxTaskLabelsOverride: orderBloom ? 30 : undefined,
     });
     let drawnLabels = 0;
 
@@ -2800,18 +2882,46 @@ export default function MaceCanvas({
       const isHovered = ln.id === hoverId;
       const isHub = ln.isHub;
       const pPrefix = ln.node.priority <= 1 ? `▲ ` : "";
-      const pullPrefix = focusBloom?.pulledSet.has(ln.id) ? `⇄ ` : "";
+      const pullPrefix = orderSteps?.next.has(ln.id) ? "next → " : focusBloom?.pulledSet.has(ln.id) ? `⇄ ` : "";
+      const folded = orderBloom?.foldedSides.get(ln.id);
+      const sideCount = folded ? ` ⇄${folded}` : "";
 
-      const text =
+      const compose = (max: number) =>
         isHub && tier !== "streets"
-          ? `${pullPrefix}${pPrefix}${clipLabel(titleOf(ln), 30)} · ↳${ln.directChildrenCount}`
-          : `${pullPrefix}${pPrefix}${clipLabel(titleOf(ln), isFocus || isHovered ? 44 : 28)}`;
+          ? `${pullPrefix}${pPrefix}${clipLabel(titleOf(ln), Math.min(30, max))} · ↳${ln.directChildrenCount}${sideCount}`
+          : `${pullPrefix}${pPrefix}${clipLabel(titleOf(ln), isFocus || isHovered ? 44 : Math.min(28, max))}${sideCount}`;
+      let text = compose(44);
 
       const fontSize = isFocus || isHovered ? 12 : isHub ? 10.8 : 10.2;
       ctx.font = `${isFocus || isHovered || isHub ? 500 : 400} ${fontSize}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
-      const tw = ctx.measureText(text).width;
+      let tw = ctx.measureText(text).width;
       // Place label to the right, or flip cleanly to the left if close to right viewport edge (e.g. right-flank bloom relatives!)
-      const preferLeft = sx + r + 7 + tw + 10 > w - 12;
+      let preferLeft = sx + r + 7 + tw + 10 > w - 12;
+      if (orderBloom && !isFocus && !isHovered) {
+        // Order view: a title does not cover a task. Right, left, then the same with a short title.
+        const free = (x0: number, x1: number) =>
+          [...textBoxes, ...placedBoxes].every(
+            ([ox0, oy0, ox1, oy1]) => x0 >= ox1 || x1 <= ox0 || sy - 8 >= oy1 || sy + 8 <= oy0,
+          );
+        let found = false;
+        for (const max of [44, 18, 11]) {
+          text = compose(max);
+          tw = ctx.measureText(text).width;
+          const side = [false, true].find((left) =>
+            left
+              ? sx - r - 11 - tw > RULER_W + 4 && free(sx - r - 11 - tw, sx - r - 5)
+              : sx + r + tw + 17 < w - 10 && free(sx + r + 5, sx + r + tw + 13),
+          );
+          if (side !== undefined) {
+            preferLeft = side;
+            found = true;
+            break;
+          }
+        }
+        // The next step and what is stuck are named even when it is crowded
+        const must = orderSteps?.next.has(ln.id) || metaOf(ln.node.status).group === "alert";
+        if (!found && !must) continue;
+      }
       const lx = preferLeft ? sx - r - 7 - tw : sx + r + 7;
       const ly = sy;
       const bx0 = lx - 4;
@@ -2835,7 +2945,8 @@ export default function MaceCanvas({
       textBoxes.push([bx0 - 2, by0 - 2, bx1 + 2, by1 + 2]);
       drawnLabels++;
 
-      if (isFocus || isHovered || isHub || focusBloom?.pulledSet.has(ln.id)) {
+      if (!isFocus && !isHovered) ctx.globalAlpha = 0.5 + 0.5 * haloOf(ln.node.status, orderView);
+      if (isFocus || isHovered || isHub || orderBloom || focusBloom?.pulledSet.has(ln.id)) {
         ctx.fillStyle = isFocus || isHovered ? "rgba(10, 10, 13, 0.94)" : "rgba(10, 10, 13, 0.84)";
         ctx.fillRect(bx0, by0, bx1 - bx0, by1 - by0);
       }
@@ -2851,9 +2962,13 @@ export default function MaceCanvas({
             ? "rgba(228, 230, 236, 0.88)"
             : "rgba(196, 198, 206, 0.80)";
       ctx.fillText(text, lx, ly);
+      ctx.globalAlpha = 1;
 
       if (isFocus) {
-        const sub = `P${ln.node.priority} · ${glyphOf(ln.node.status)} ${ln.node.assigned_to || ln.node.status} · ${formatShortDate(ln.createdMs)}`;
+        const waits = orderSteps?.waitsFor.get(ln.id)?.map((id) => layout.byId.get(id)!);
+        const sub = waits
+          ? `waits for: ${clipLabel(titleOf(waits[0]), 34)}${waits.length > 1 ? ` +${waits.length - 1}` : ""}`
+          : `P${ln.node.priority} · ${glyphOf(ln.node.status)} ${ln.node.assigned_to || ln.node.status} · ${formatShortDate(ln.createdMs)}`;
         ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = "rgba(176, 180, 188, 0.86)";
         ctx.fillText(sub, lx, ly + fontSize + 1.5);
@@ -2975,10 +3090,11 @@ export default function MaceCanvas({
       ctx.textAlign = "center";
       ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = "rgba(238, 240, 246, 0.90)";
-      ctx.fillText("height = order, not date  →", 0, -7);
+      const hasOrder = orderBloom.orderEdges.length > 0;
+      ctx.fillText(hasOrder ? "height = order, not date  →" : "no order set: height = nesting", 0, -7);
       ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = "rgba(188, 192, 202, 0.80)";
-      ctx.fillText("below: comes first", 0, 10);
+      ctx.fillText(hasOrder ? "arrow: comes next · plain line: nesting" : "plain line: nesting, not order", 0, 10);
       ctx.restore();
     }
     for (const tk of orderBloom ? [] : ticks) {

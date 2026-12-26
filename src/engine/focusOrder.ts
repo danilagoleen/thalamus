@@ -5,13 +5,18 @@
  * - Order comes only from `depends_on` and `next_after`, never from a status.
  * - Parent -> child is containment. It grows the tree upwards where no order edge objects,
  *   and gives way where one does (an open parent that waits for its child stands above it).
- * - Every other relation stands at the side, level with the task it belongs to.
+ * - Every other relation is counted on its task and stands at the side only for the picked one.
  * - Tasks in a cycle have no order between them: they share a row and their edges are reported.
+ * X is belonging, solved from the weights the map already uses (see placeRows). No trunk and no
+ * main parent is chosen: where the links branch the picture is a tree, where they meet it is not.
  * The main map is not touched: this only returns target positions, like the plain bloom.
  */
+import { metaOf } from "../status";
 import type { Edge } from "../types";
 import {
   collectBranchIds,
+  edgeWeight,
+  PARENT_WEIGHT,
   type FocusBloomResult,
   type LayoutNode,
   type MaceLayout,
@@ -22,19 +27,27 @@ export type OrderEdge = { before: string; after: string; edge: Edge; inCycle: bo
 
 export type FocusOrderResult = FocusBloomResult & {
   orderEdges: OrderEdge[];
+  /** Relations that say nothing about order, of the picked task or edge only. */
   sideEdges: Edge[];
+  /** How many such relations each task of the group has while they are not drawn. */
+  foldedSides: Map<string, number>;
+  /** Parent -> child pairs of the group whose order is not already said by an order edge. */
+  nesting: { parentId: string; childId: string }[];
+  /** Bends of links longer than one row, from the lower end to the upper one: `a|b` -> points. */
+  routes: Map<string, { x: number; y: number }[]>;
   rankOf: Map<string, number>;
   cycles: string[][];
 };
 
-/** Room for one title between two neighbours of the same line. */
+/** One place in a row: wide enough for a title when the group is small, narrow when it is big. */
+const STEP_MAX = 230;
+const STEP_MIN = 46;
+const GROUP_WIDTH = 1700;
 const LABEL_STEP = 270;
-/** Tasks of one row go to several lines when there are more than this. */
-const PER_LINE = 3;
-const MAX_LINES = 6;
-const LINE_STEP = 34;
+const LINE_STEP = 30;
 const ROW_GAP = 92;
 const SIDE_MARGIN = 280;
+const TITLE_ROOM = 140;
 
 /**
  * Which end of the edge comes first, or null when the predicate says nothing about order.
@@ -92,20 +105,227 @@ function components(ids: string[], out: Map<string, string[]>): Map<string, numb
   return comp;
 }
 
-/** Keep the given order, at least `gap` between neighbours, as close to `wanted` as possible. */
-function spread(wanted: number[], gap: number): number[] {
-  const blocks: { sum: number; n: number }[] = [];
+/** One place of a row: a task, a group of sibling leaves, or a bend of a long link (no ids). */
+type Unit = {
+  ids: string[];
+  row: number;
+  lines: number;
+  width: number; // in steps
+  branch: string; // what it grows from: units of one branch stand closer
+  x: number;
+  at: number; // place in its row while neighbours are compared
+};
+/** `w` is how hard the link pulls, `c` is how much a crossing with it costs. */
+type Pull = { to: Unit; w: number; c: number };
+
+/** Least-squares places near `wanted` that keep the order of the row and its minimal distances. */
+function spread(wanted: number[], weight: number[], offset: number[]): number[] {
+  const blocks: { sum: number; w: number; n: number }[] = [];
   wanted.forEach((x, i) => {
-    let b = { sum: x - i * gap, n: 1 };
-    while (blocks.length && blocks[blocks.length - 1].sum / blocks[blocks.length - 1].n > b.sum / b.n) {
+    let b = { sum: (x - offset[i]) * weight[i], w: weight[i], n: 1 };
+    while (blocks.length && blocks[blocks.length - 1].sum / blocks[blocks.length - 1].w > b.sum / b.w) {
       const prev = blocks.pop()!;
-      b = { sum: prev.sum + b.sum, n: prev.n + b.n };
+      b = { sum: prev.sum + b.sum, w: prev.w + b.w, n: prev.n + b.n };
     }
     blocks.push(b);
   });
   const res: number[] = [];
-  for (const b of blocks) for (let k = 0; k < b.n; k++) res.push(b.sum / b.n + res.length * gap);
+  for (const b of blocks) for (let k = 0; k < b.n; k++) res.push(b.sum / b.w + offset[res.length]);
   return res;
+}
+
+/**
+ * X of every unit, in steps: a layered drawing (Sugiyama) over all the links at once.
+ * `drawn` are links between neighbouring rows, they pull and must not cross;
+ * `felt` are relations that are not drawn (semantic, related), they only pull.
+ * Order of a row: fewer weighted crossings first, then a shorter weighted length.
+ */
+function placeRows(rows: Unit[][], drawn: Map<Unit, Pull[]>, felt: Map<Unit, Pull[]>) {
+  const settle = (row: Unit[], from: (u: Unit) => Pull[]) => {
+    const wanted = row.map((u) => {
+      let sum = 0;
+      let w = 0;
+      for (const p of from(u)) {
+        sum += p.to.x * p.w;
+        w += p.w;
+      }
+      return w ? { u, x: sum / w, w } : { u, x: u.x, w: 1 };
+    });
+    return wanted;
+  };
+  const put = (list: { u: Unit; x: number; w: number }[]) => {
+    const offset = [0];
+    for (let i = 1; i < list.length; i++) {
+      const a = list[i - 1].u;
+      const b = list[i].u;
+      offset.push(offset[i - 1] + (a.width + b.width) / 2 + (a.branch === b.branch ? 0 : 0.5));
+    }
+    const xs = spread(list.map((l) => l.x), list.map((l) => l.w), offset);
+    list.forEach((l, i) => (l.u.x = xs[i]));
+  };
+  const all = (u: Unit) => [...(drawn.get(u) ?? []), ...(felt.get(u) ?? [])];
+
+  const crossings = (lower: Unit[], upper: Unit[]) => {
+    const at = new Map(upper.map((u, i) => [u, i]));
+    const segs: { a: number; b: number; w: number }[] = [];
+    lower.forEach((u, a) => {
+      for (const p of drawn.get(u) ?? []) {
+        const b = at.get(p.to);
+        if (b !== undefined) segs.push({ a, b, w: p.c });
+      }
+    });
+    let sum = 0;
+    for (let i = 0; i < segs.length; i++) {
+      for (let j = i + 1; j < segs.length; j++) {
+        if ((segs[i].a - segs[j].a) * (segs[i].b - segs[j].b) < 0) sum += Math.sqrt(segs[i].w * segs[j].w);
+      }
+    }
+    return sum;
+  };
+  /** Crossings between the links of two neighbours of a row, when `a` stands left of `b`. */
+  const tangle = (a: Unit, b: Unit) => {
+    let sum = 0;
+    for (const p of drawn.get(a) ?? []) {
+      for (const q of drawn.get(b) ?? []) {
+        if (p.to.row === q.to.row && p.to.at > q.to.at) sum += Math.sqrt(p.c * q.c);
+      }
+    }
+    return sum;
+  };
+  const number = (row: Unit[]) => row.forEach((u, i) => (u.at = i));
+  const lengthOf = (u: Unit) => all(u).reduce((sum, p) => sum + p.w * Math.abs(p.to.x - u.x), 0);
+  const cost = () => {
+    let cross = 0;
+    for (let r = 1; r < rows.length; r++) cross += crossings(rows[r - 1], rows[r]);
+    let length = 0;
+    for (const row of rows) for (const u of row) length += lengthOf(u);
+    return { cross, length };
+  };
+
+  for (const row of rows) put(row.sort((a, b) => a.x - b.x).map((u) => ({ u, x: u.x, w: 1 })));
+  let best = cost();
+  let kept = rows.map((row) => [...row]);
+  for (let turn = 0; turn < 16; turn++) {
+    const upwards = turn % 2 === 0;
+    for (let k = 0; k < rows.length; k++) {
+      const r = upwards ? k : rows.length - 1 - k;
+      const near = upwards ? r - 1 : r + 1;
+      const list = settle(rows[r], (u) => {
+        const own = (drawn.get(u) ?? []).filter((p) => p.to.row === near);
+        return own.length ? [...own, ...(felt.get(u) ?? [])] : all(u);
+      });
+      list.sort((a, b) => a.x - b.x || a.u.x - b.u.x);
+      rows[r] = list.map((l) => l.u);
+      put(list);
+    }
+    // Two neighbours change places when that removes crossings, or shortens the links at no cost.
+    rows.forEach(number);
+    for (const row of rows) {
+      for (let i = 0; i + 1 < row.length; i++) {
+        const [a, b] = [row[i], row[i + 1]];
+        const gain = tangle(a, b) - tangle(b, a);
+        if (gain < -1e-9) continue;
+        const [ax, bx] = [a.x, b.x];
+        const before = lengthOf(a) + lengthOf(b);
+        b.x = ax + (b.width - a.width) / 2;
+        a.x = bx + (b.width - a.width) / 2;
+        if (gain > 1e-9 || lengthOf(a) + lengthOf(b) < before - 1e-9) {
+          [row[i], row[i + 1]] = [b, a];
+          number(row);
+        } else {
+          a.x = ax;
+          b.x = bx;
+        }
+      }
+    }
+    for (const row of rows) put(settle(row, all));
+    const now = cost();
+    if (now.cross < best.cross - 1e-9 || (now.cross <= best.cross + 1e-9 && now.length < best.length)) {
+      best = now;
+      kept = rows.map((row) => [...row]);
+    }
+  }
+  // The order is final: pull every link as short as the distances allow.
+  kept.forEach((row, r) => (rows[r] = row));
+  for (const row of rows) put(settle(row, all));
+  for (let turn = 0; turn < 40; turn++) {
+    for (let k = 0; k < rows.length; k++) {
+      const row = rows[turn % 2 ? rows.length - 1 - k : k];
+      put(settle(row, all));
+    }
+  }
+  return best;
+}
+
+/**
+ * Left-to-right order of the brother branches of every parent: from the order of the map, a branch
+ * moves only where that shortens the weighted links between whole branches (the map lifts its
+ * semantic weights to whole trees in the same way).
+ */
+function seatBranches(layout: MaceLayout, treeOrder: string[]): string[] {
+  const inTree = new Set(treeOrder);
+  const kids = new Map<string, string[]>();
+  for (const id of treeOrder.slice(1)) {
+    const p = layout.byId.get(id)!.parentId!;
+    kids.set(p, [...(kids.get(p) ?? []), id]);
+  }
+  const wayUp = (id: string) => {
+    const way = [id];
+    while (way[way.length - 1] !== treeOrder[0]) way.push(layout.byId.get(way[way.length - 1])!.parentId!);
+    return way.reverse();
+  };
+  const ways = new Map(treeOrder.map((id) => [id, wayUp(id)]));
+  const between = new Map<string, number>();
+  for (const id of treeOrder) {
+    for (const { otherId, weight } of layout.affinity.get(id) ?? []) {
+      if (id >= otherId || !inTree.has(otherId)) continue;
+      const a = ways.get(id)!;
+      const b = ways.get(otherId)!;
+      let i = 0;
+      while (i < a.length && i < b.length && a[i] === b[i]) i++;
+      if (i === a.length || i === b.length) continue; // one holds the other
+      for (const k of [`${a[i]}|${b[i]}`, `${b[i]}|${a[i]}`]) between.set(k, (between.get(k) ?? 0) + weight);
+    }
+  }
+  for (const [p, list] of kids) {
+    const size = list.map((id) => layout.byId.get(id)!.subtreeSize);
+    const tie = list.map((a) => list.map((b) => between.get(`${a}|${b}`) ?? 0));
+    const length = (row: number[]) => {
+      let at = 0;
+      const mid = row.map((k) => (at += size[k]) - size[k] / 2);
+      let sum = 0;
+      for (let i = 0; i < row.length; i++) {
+        for (let j = i + 1; j < row.length; j++) sum += tie[row[i]][row[j]] * (mid[j] - mid[i]);
+      }
+      return sum;
+    };
+    let row = list.map((_, i) => i);
+    let best = length(row);
+    for (let turn = 0; best > 0 && turn < 3; turn++) {
+      const was = best;
+      for (let id = 0; id < list.length; id++) {
+        const rest = row.filter((k) => k !== id);
+        for (let i = 0; i <= rest.length; i++) {
+          const tried = [...rest.slice(0, i), id, ...rest.slice(i)];
+          const l = length(tried);
+          if (l < best - 1e-9) {
+            best = l;
+            row = tried;
+          }
+        }
+      }
+      if (best === was) break;
+    }
+    kids.set(p, row.map((k) => list[k]));
+  }
+  const seated: string[] = [];
+  const walk = [treeOrder[0]];
+  while (walk.length) {
+    const id = walk.pop()!;
+    seated.push(id);
+    walk.push(...[...(kids.get(id) ?? [])].reverse());
+  }
+  return seated;
 }
 
 export function computeFocusOrderTargets(
@@ -120,12 +340,14 @@ export function computeFocusOrderTargets(
   const coreSet = collectBranchIds(layout, rootId, false);
   coreSet.add(first);
 
-  // The focused tree plus everything one edge away from it (and the other end of a clicked edge).
+  // The focused tree, everything its order depends on or leads to (a blocker is never folded),
+  // and the other relations of the picked task only.
+  const picked = new Set(selectedEdge ? [] : focusIds);
   const shown = new Set(coreSet);
   for (const id of coreSet) {
     for (const e of layout.edgesByNode.get(id) ?? []) {
       const other = e.source_id === id ? e.target_id : e.source_id;
-      if (layout.byId.has(other)) shown.add(other);
+      if (layout.byId.has(other) && (orderOf(e) || picked.has(id))) shown.add(other);
     }
   }
   if (selectedEdge) {
@@ -140,14 +362,26 @@ export function computeFocusOrderTargets(
   const seen = new Set<Edge>();
   const ordered: { before: string; after: string; edge: Edge }[] = [];
   const sideEdges: Edge[] = [];
+  const foldedSides = new Map<string, number>();
   for (const id of ids) {
     for (const e of layout.edgesByNode.get(id) ?? []) {
       if (seen.has(e) || !shown.has(e.source_id) || !shown.has(e.target_id)) continue;
       seen.add(e);
       const o = orderOf(e);
       if (o) ordered.push({ ...o, edge: e });
-      else if (e.source_id !== e.target_id) sideEdges.push(e);
+      else if (
+        picked.has(e.source_id) ||
+        picked.has(e.target_id) ||
+        (selectedEdge?.kind === "edge" && selectedEdge.edge === e)
+      ) {
+        sideEdges.push(e);
+      }
     }
+    if (picked.has(id) || !coreSet.has(id)) continue;
+    const folded = (layout.edgesByNode.get(id) ?? []).filter(
+      (e) => !orderOf(e) && !picked.has(e.source_id) && !picked.has(e.target_id),
+    ).length;
+    if (folded) foldedSides.set(id, folded);
   }
 
   // Cycles: their members collapse into one component and share a row.
@@ -247,55 +481,148 @@ export function computeFocusOrderTargets(
     rankOf.set(id, near.length ? Math.min(...near) : rankOf.get(first)!);
   }
 
-  // X: rows from the bottom, each task as near as it can to what it grows from.
-  const rows = new Map<number, string[]>();
-  for (const id of middle) rows.set(rankOf.get(id)!, [...(rows.get(rankOf.get(id)!) ?? []), id]);
-  const ranks = [...rows.keys()].sort((a, b) => a - b);
-  const treeIdx = new Map(treeOrder.map((id, i) => [id, i]));
-  const below = new Map<string, string[]>();
-  for (const o of ordered) below.set(o.after, [...(below.get(o.after) ?? []), o.before]);
-  const xOf = new Map<string, number>();
-  const lineOf = new Map<string, number>();
-  const rowBase = new Map<number, number>();
-  let up = 0;
-  for (const r of ranks) {
-    const list = rows.get(r)!;
-    const wanted = new Map<string, number>();
-    for (const id of list) {
-      const from = [...(below.get(id) ?? []), layout.byId.get(id)?.parentId ?? ""]
-        .map((p) => xOf.get(p))
-        .filter((x): x is number => x !== undefined);
-      wanted.set(id, from.length ? from.reduce((a, b) => a + b, 0) / from.length : 0);
-    }
-    list.sort(
-      (a, b) =>
-        wanted.get(a)! - wanted.get(b)! ||
-        (treeIdx.get(a) ?? Infinity) - (treeIdx.get(b) ?? Infinity) ||
-        (a < b ? -1 : 1),
-    );
-    const lines = Math.min(MAX_LINES, Math.ceil(list.length / PER_LINE));
-    const xs = spread(list.map((id) => wanted.get(id)!), LABEL_STEP / lines);
-    list.forEach((id, i) => {
-      xOf.set(id, xs[i]);
-      lineOf.set(id, i % lines);
-    });
-    rowBase.set(r, up);
-    up += (lines - 1) * LINE_STEP + ROW_GAP;
+  // Rows from the bottom. Leaves of one parent with no order of their own stand as one group.
+  const ranks = [...new Set(middle.map((id) => rankOf.get(id)!))].sort((a, b) => a - b);
+  const rowAt = new Map(ranks.map((r, i) => [r, i]));
+  const rowOf = (id: string) => rowAt.get(rankOf.get(id)!)!;
+  const parentIn = (id: string) => {
+    const p = layout.byId.get(id)?.parentId;
+    return p && coreSet.has(id) && coreSet.has(p) ? p : null;
+  };
+  const mapX = (id: string) => layout.byId.get(id)!.x;
+  const rows: Unit[][] = ranks.map(() => []);
+  const unitOf = new Map<string, Unit>();
+  const leaves = new Map<string, string[]>();
+  const middleSet = new Set(middle);
+  const inTree = new Set(treeOrder);
+  const sequence = [...treeOrder, ...middle.filter((id) => !inTree.has(id))].filter((id) => middleSet.has(id));
+  const addUnit = (list: string[], row: number, branch: string): Unit => {
+    const n = list.length;
+    const lines = n <= 3 ? 1 : n <= 8 ? 2 : 3;
+    const u: Unit = { ids: list, row, lines, width: n ? Math.ceil(n / lines) : 0.4, branch, x: 0, at: 0 };
+    rows[row].push(u);
+    for (const id of list) unitOf.set(id, u);
+    return u;
+  };
+  for (const id of sequence) {
+    const p = parentIn(id);
+    const isLeaf = p && !inOrder.has(id) && !(layout.byId.get(id)?.childrenIds.length ?? 0) && rowOf(id) === rowOf(p) + 1;
+    if (isLeaf) leaves.set(p, [...(leaves.get(p) ?? []), id]);
+    else addUnit([id], rowOf(id), p ?? id);
+  }
+  for (const [p, list] of leaves) {
+    list.sort((a, b) => mapX(a) - mapX(b) || (a < b ? -1 : 1));
+    addUnit(list, rowOf(p) + 1, p);
   }
 
+  const drawn = new Map<Unit, Pull[]>();
+  const felt = new Map<Unit, Pull[]>();
+  const pull = (kind: Map<Unit, Pull[]>, a: Unit, b: Unit, w: number, c = w) => {
+    if (a === b) return;
+    kind.set(a, [...(kind.get(a) ?? []), { to: b, w, c }]);
+    kind.set(b, [...(kind.get(b) ?? []), { to: a, w, c }]);
+  };
+  const key = (a: string, b: string) => (rowOf(a) < rowOf(b) || (rowOf(a) === rowOf(b) && a < b) ? `${a}|${b}` : `${b}|${a}`);
+  const nesting: { parentId: string; childId: string }[] = [];
+  const lines = new Map<string, number>();
+  for (const o of ordered) lines.set(key(o.before, o.after), edgeWeight(o.edge.predicate));
+  for (const id of treeOrder) {
+    const p = parentIn(id);
+    if (!p) continue;
+    if (!lines.has(key(p, id))) nesting.push({ parentId: p, childId: id });
+    // The heavier the subtree, the straighter it is led: this is what lets a trunk appear by itself.
+    const w = PARENT_WEIGHT * Math.sqrt(Math.log2(1 + layout.byId.get(id)!.subtreeSize));
+    lines.set(key(p, id), (lines.get(key(p, id)) ?? 0) + w);
+  }
+  const bends = new Map<string, Unit[]>();
+  for (const [k, w] of lines) {
+    const [a, b] = k.split("|");
+    const from = unitOf.get(a)!;
+    const to = unitOf.get(b)!;
+    if (from.row === to.row) {
+      pull(felt, from, to, w);
+      continue;
+    }
+    let last = from;
+    const own: Unit[] = [];
+    for (let r = from.row + 1; r < to.row; r++) {
+      const bend = addUnit([], r, k);
+      // Straight between two bends first, then where a bend meets a task (Gansner et al. 1993)
+      pull(drawn, last, bend, own.length ? w * 8 : w * 2, w);
+      own.push(bend);
+      last = bend;
+    }
+    pull(drawn, last, to, own.length ? w * 2 : w, w);
+    if (own.length) bends.set(k, own);
+  }
+  for (const id of middle) {
+    for (const { otherId, weight } of layout.affinity.get(id) ?? []) {
+      if (id < otherId && unitOf.has(otherId) && !lines.has(key(id, otherId))) {
+        pull(felt, unitOf.get(id)!, unitOf.get(otherId)!, weight);
+      }
+    }
+  }
+
+  // Two starts: the branches in the order of the map, and seated by closeness. Fewer crossings win.
+  const outside = middle.filter((id) => !inTree.has(id));
+  let best: { cross: number; length: number; xs: Map<Unit, number> } | null = null;
+  for (const seats of [treeOrder, seatBranches(layout, treeOrder)]) {
+    const start = new Map(seats.map((id, i) => [id, i]));
+    for (const id of [...seats].reverse()) {
+      const kids = (layout.byId.get(id)?.childrenIds ?? []).map((k) => start.get(k)).filter((x) => x !== undefined);
+      if (kids.length) start.set(id, kids.reduce((a, b) => a + b, 0) / kids.length);
+    }
+    for (const id of outside) {
+      const near = (layout.edgesByNode.get(id) ?? [])
+        .map((e) => start.get(e.source_id === id ? e.target_id : e.source_id))
+        .filter((x) => x !== undefined);
+      start.set(id, near.length ? near.reduce((a, b) => a + b, 0) / near.length : seats.length);
+    }
+    for (const u of new Set(unitOf.values())) u.x = u.ids.reduce((a, id) => a + start.get(id)!, 0) / u.ids.length;
+    for (const [k, own] of bends) {
+      const [from, to] = k.split("|").map((id) => unitOf.get(id)!);
+      for (const u of own) u.x = from.x + ((to.x - from.x) * (u.row - from.row)) / (to.row - from.row);
+    }
+    const got = placeRows(rows, drawn, felt);
+    if (!best || got.cross < best.cross - 1e-9 || (got.cross <= best.cross + 1e-9 && got.length < best.length)) {
+      best = { ...got, xs: new Map(rows.flat().map((u) => [u, u.x])) };
+    }
+  }
+  for (const [u, x] of best!.xs) u.x = x;
+
+  let left0 = Infinity;
+  let right0 = -Infinity;
+  for (const row of rows) {
+    for (const u of row) {
+      left0 = Math.min(left0, u.x - u.width / 2);
+      right0 = Math.max(right0, u.x + u.width / 2);
+    }
+  }
+  const step = Math.max(STEP_MIN, Math.min(STEP_MAX, GROUP_WIDTH / (right0 - left0)));
+  const xOf = new Map<string, number>();
   const targets = new Map<string, { x: number; y: number; pulled: boolean }>();
   const pulledSet = new Set<string>();
-  for (const id of middle) {
-    const pulled = !coreSet.has(id);
-    if (pulled) pulledSet.add(id);
-    // World Y grows downwards, so "above" is a smaller Y whatever way the time axis runs.
-    targets.set(id, { x: xOf.get(id)!, y: -(rowBase.get(rankOf.get(id)!)! + lineOf.get(id)! * LINE_STEP), pulled });
+  const rowY: number[] = [];
+  let up = 0;
+  for (const row of rows) {
+    rowY.push(up);
+    for (const u of row) {
+      u.ids.forEach((id, i) => {
+        const col = Math.floor(i / u.lines);
+        const x = (u.x + col - (Math.ceil(u.ids.length / u.lines) - 1) / 2) * step;
+        const pulled = !coreSet.has(id);
+        if (pulled) pulledSet.add(id);
+        xOf.set(id, x);
+        // World Y grows downwards, so "above" is a smaller Y whatever way the time axis runs.
+        targets.set(id, { x, y: -(up + (i % u.lines) * LINE_STEP), pulled });
+      });
+    }
+    up += (Math.max(...row.map((u) => u.lines)) - 1) * LINE_STEP + ROW_GAP;
   }
+  const routes = new Map<string, { x: number; y: number }[]>();
+  for (const [k, own] of bends) routes.set(k, own.map((u) => ({ x: u.x * step, y: -rowY[u.row] })));
 
-  // Other relations: columns to the left and right, level with their task.
-  const minCoreX = Math.min(...xOf.values());
-  const maxCoreX = Math.max(...xOf.values());
-  const midX = (minCoreX + maxCoreX) / 2;
+  // Other relations of the picked task: beside its row, level with it, outside what stands there.
   const taken: Record<string, number[]> = {};
   let leftN = 0;
   let rightN = 0;
@@ -303,15 +630,18 @@ export function computeFocusOrderTargets(
     const anchor = (layout.edgesByNode.get(id) ?? [])
       .map((e) => (e.source_id === id ? e.target_id : e.source_id))
       .find((o) => targets.has(o) && xOf.has(o));
-    const ax = anchor ? xOf.get(anchor)! : midX;
-    const left = ax === midX ? leftN <= rightN : ax < midX;
+    const ax = xOf.get(anchor ?? first)!;
+    const left = leftN <= rightN; // the title of the picked task takes the right side
     if (left) leftN++;
     else rightN++;
     const y = anchor ? targets.get(anchor)!.y : targets.get(first)!.y;
+    const level = middle.filter((m) => Math.abs(targets.get(m)!.y - y) < ROW_GAP / 2).map((m) => xOf.get(m)!);
+    const minCoreX = Math.min(...level, ax);
+    const maxCoreX = Math.max(...level, ax);
     let col = 0;
     while ((taken[`${left}${col}`] ??= []).some((t) => Math.abs(t - y) < LINE_STEP)) col++;
     taken[`${left}${col}`].push(y);
-    const x = left ? minCoreX - SIDE_MARGIN - col * LABEL_STEP : maxCoreX + SIDE_MARGIN + col * LABEL_STEP;
+    const x = left ? minCoreX - SIDE_MARGIN - col * LABEL_STEP : maxCoreX + SIDE_MARGIN + TITLE_ROOM + col * LABEL_STEP;
     targets.set(id, { x, y, pulled: true });
     pulledSet.add(id);
   }
@@ -323,6 +653,12 @@ export function computeFocusOrderTargets(
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
+  for (const list of routes.values()) {
+    for (const p of list) {
+      p.x += dx;
+      p.y += dy;
+    }
+  }
   for (const p of targets.values()) {
     p.x += dx;
     p.y += dy;
@@ -340,9 +676,55 @@ export function computeFocusOrderTargets(
     bloomBounds: { minX, maxX, minY, maxY },
     orderEdges,
     sideEdges,
+    foldedSides,
+    nesting,
+    routes,
     rankOf,
     cycles,
   };
+}
+
+/** Accepted work only: `done_worktree` and `verified` are finished but not in main yet. */
+const isAccepted = (status: string) => status === "done_main" || status === "done";
+
+export type OrderSteps = {
+  now: Set<string>;
+  next: Set<string>;
+  /** Every unfinished task that takes part in the order. */
+  ahead: Set<string>;
+  /** Unfinished task -> what it still waits for. */
+  waitsFor: Map<string, string[]>;
+};
+
+/**
+ * Where the work is and where it goes, only from the order edges and the statuses of the board.
+ * Next = what waits for the current step; with nothing in work, the lowest tasks that wait for
+ * nothing. A task without an order edge is never called next.
+ */
+export function stepsOf(layout: MaceLayout, order: FocusOrderResult): OrderSteps {
+  const status = (id: string) => layout.byId.get(id)!.node.status;
+  const now = new Set<string>();
+  for (const id of order.rankOf.keys()) if (layout.byId.get(id)!.isActiveAgent) now.add(id);
+  const isOpen = (id: string) => !["done", "closed"].includes(metaOf(status(id)).group);
+  const waitsFor = new Map<string, string[]>();
+  const linked = new Set<string>();
+  const afterNow = new Set<string>();
+  for (const e of order.orderEdges) {
+    if (e.inCycle) continue;
+    linked.add(e.before);
+    linked.add(e.after);
+    if (!isOpen(e.after)) continue;
+    if (metaOf(status(e.before)).group === "closed" || isAccepted(status(e.before))) continue;
+    waitsFor.set(e.after, [...(waitsFor.get(e.after) ?? []), e.before]);
+    if (now.has(e.before) && !now.has(e.after)) afterNow.add(e.after);
+  }
+  const ahead = new Set([...linked].filter(isOpen));
+  if (afterNow.size) return { now, next: afterNow, ahead, waitsFor };
+  const ready = [...ahead].filter(
+    (id) => !now.has(id) && !waitsFor.has(id) && !["hold", "blocked"].includes(status(id)),
+  );
+  const lowest = Math.min(...ready.map((id) => order.rankOf.get(id)!));
+  return { now, next: new Set(ready.filter((id) => order.rankOf.get(id) === lowest)), ahead, waitsFor };
 }
 
 const sameProject = (a: string, b: string) => {

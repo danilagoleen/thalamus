@@ -96,6 +96,31 @@ The UI discipline is still the one the operator named from
 cards are DOM, the spine is drawn. What β refuses is putting two meanings
 (time and hierarchy) on the same Y.
 
+### 4.1a What the axes, weights and lengths mean
+
+The main map (`maceLayout.ts`) and the order view (`focusOrder.ts`, key `O`, a
+prototype that is off by default) share one table of weights. The order view adds
+no measure of its own and changes no data.
+
+| | Main map, as it was | Order view |
+|---|---|---|
+| Y | date of creation, empty gaps folded | row = longest chain of `depends_on` / `next_after` below the task; nesting adds a row only where no order edge objects. No order edge at all: the ruler says that height is nesting |
+| X | projects side by side by weighted affinity; inside a project the Fiedler vector splits trees to two sides; distance from the axis = depth | belonging: least squares over all weighted links of the group at once |
+| Weights | nesting 10; `depends_on`, `next_after`, `regression_of`, `supersedes` 6; `duplicate_of` 5; `related_to` 2; semantic pair `sim * 4.2` (titles when there are no vectors) | the same table, read from `MaceLayout.affinity` |
+| Mass (tasks in a branch) | balances the two sides, puts heavy trees near the axis, thickness of a branch | thickness, and `sqrt(log2(1 + mass))` on the nesting weight: a heavy branch is led straighter, so a trunk shows where there is one |
+| Length | not set, it follows from X and Y | up: number of rows. Sideways: as short as the weights and the distance between neighbours allow |
+| Crossings | not counted | counted with weights: barycentre turns and swaps of neighbours, from two starts (branches in the order of the map, branches seated by closeness); fewer crossings win, then the shorter total length |
+| Stability | same data, same picture | statuses and the picked task move nobody; the picked task keeps its place on the map |
+
+No main parent and no trunk is chosen: a task with several sources is placed by
+all of them. A link longer than one row gets a free place in every row between.
+Leaves of one parent without an order of their own stand as one group; the lines
+of such a group are not an order.
+
+Not in the data, so not shown: a separate state "waits for the operator" (no task
+of the board has it on 26.12.2026) and whether an order edge is written the right
+way round.
+
 ### 4.2 Screens
 
 1. **Board** (default): tree + details panel + search + filters + status legend.

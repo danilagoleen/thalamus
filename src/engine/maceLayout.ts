@@ -131,6 +131,8 @@ export type MaceLayout = {
   byId: Map<string, LayoutNode>;
   edges: Edge[];
   edgesByNode: Map<string, Edge[]>;
+  /** Every weighted link the X layout uses: nesting, task_edges by predicate, semantic pairs. */
+  affinity: Map<string, { otherId: string; weight: number }[]>;
   countries: CountryRegion[];
   countryByProject: Map<string, CountryRegion>;
   branches: BranchSummary[];
@@ -193,7 +195,7 @@ export function edgeWeight(predicate: string): number {
   }
 }
 
-const PARENT_WEIGHT = 10;
+export const PARENT_WEIGHT = 10;
 const ACTIVE_STATUSES = new Set(["claimed", "in_progress", "running"]);
 const ALERT_STATUSES = new Set(["needs_fix", "blocked", "failed"]);
 const DONE_STATUSES = new Set(["done_main", "done", "verified", "done_worktree"]);
@@ -1708,6 +1710,7 @@ export function buildMaceLayout(
     byId,
     edges,
     edgesByNode,
+    affinity: weightedNeighbors,
     countries: countryRegions,
     countryByProject,
     branches,

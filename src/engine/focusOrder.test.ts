@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import demo from "../dev/mock-board.json";
-import { colorOf, metaOf, STATUS_META } from "../status";
+import { colorOf, haloOf, metaOf, shapeOf, STATUS_META } from "../status";
 import type { Edge, TaskNode, TreeAnswer } from "../types";
-import { computeFocusOrderTargets, orderOf, titleInView, viewProjectOf } from "./focusOrder";
+import { computeFocusOrderTargets, orderOf, stepsOf, titleInView, viewProjectOf } from "./focusOrder";
 import { buildMaceLayout, computeFocusBloomTargets } from "./maceLayout";
 
 /** Short fingerprint of a long text (FNV-1a). */
@@ -145,15 +145,14 @@ describe("order view: what comes first stands below", () => {
     expect(isBelow(o, "a", "d")).toBe(true);
   });
 
-  it("puts the other relations at the side, level with their task", () => {
+  it("puts the relations of the picked task beside its row, level with it", () => {
     const nodes = [node("r"), node("a", { parent_id: "r" }), node("s1"), node("s2"), node("p")];
     const o = computeFocusOrderTargets(lay(nodes, [rel("a", "s1"), rel("s2", "a", "supersedes"), dep("a", "p")]), ["a"])!;
     expect(o.sideEdges).toHaveLength(2);
-    const core = ["r", "a", "p"].map((id) => o.targets.get(id)!.x);
     for (const s of ["s1", "s2"]) {
       const p = o.targets.get(s)!;
       expect(p.y).toBe(o.targets.get("a")!.y);
-      expect(p.x < Math.min(...core) || p.x > Math.max(...core)).toBe(true);
+      expect(Math.abs(p.x - o.targets.get("a")!.x)).toBeGreaterThan(200);
     }
   });
 
@@ -164,6 +163,213 @@ describe("order view: what comes first stands below", () => {
       expect(p.x).toBeCloseTo(layout.byId.get(id)!.x, 6);
       expect(p.y).toBeCloseTo(layout.byId.get(id)!.y, 6);
     }
+  });
+});
+
+describe("order view: X is belonging, solved from the weights of the map", () => {
+  const pos = (o: Order, id: string) => o.targets.get(id)!;
+  /** Do the straight links of two pairs cross? */
+  const cross = (o: Order, [a, b]: string[], [c, d]: string[]) =>
+    (pos(o, a).x - pos(o, c).x) * (pos(o, b).x - pos(o, d).x) < 0;
+
+  it("a tree comes out where the links are a tree: branches side by side, no crossing", () => {
+    const nodes = [node("r")];
+    for (const b of ["a", "b", "c"]) {
+      nodes.push(node(b, { parent_id: "r" }));
+      for (let i = 0; i < 4; i++) {
+        nodes.push(node(`${b}${i}`, { parent_id: b }), node(`${b}${i}x`, { parent_id: `${b}${i}` }));
+      }
+    }
+    const o = computeFocusOrderTargets(lay(nodes, []), ["r"])!;
+    const span = (b: string) => {
+      const xs = [0, 1, 2, 3].flatMap((i) => [pos(o, `${b}${i}`).x, pos(o, `${b}${i}x`).x]);
+      return [Math.min(...xs), Math.max(...xs)];
+    };
+    const spans = ["a", "b", "c"].map(span).sort((p, q) => p[0] - q[0]);
+    expect(spans[0][1]).toBeLessThan(spans[1][0]);
+    expect(spans[1][1]).toBeLessThan(spans[2][0]);
+    for (const b of ["a", "b", "c"]) {
+      expect(pos(o, b).x).toBeGreaterThan(span(b)[0]);
+      expect(pos(o, b).x).toBeLessThan(span(b)[1]);
+    }
+  });
+
+  it("keeps several sources and a meeting: nobody is made the main parent", () => {
+    const nodes = [
+      node("r"),
+      ...["s1", "s2", "s3"].map((id) => node(id, { project_id: "CUT" })),
+      node("join", { parent_id: "r" }),
+    ];
+    const edges = [dep("join", "s1"), dep("join", "s2"), dep("join", "s3")];
+    const o = computeFocusOrderTargets(lay(nodes, edges), ["r"])!;
+    expectOrdered(o);
+    expect(o.orderEdges).toHaveLength(3);
+    const xs = ["s1", "s2", "s3", "r"].map((id) => pos(o, id).x);
+    expect(new Set(xs.map(Math.round)).size).toBe(4);
+    expect(pos(o, "join").x).toBeGreaterThan(Math.min(...xs));
+    expect(pos(o, "join").x).toBeLessThan(Math.max(...xs));
+  });
+
+  it("untangles order edges between two branches", () => {
+    const nodes = [node("r")];
+    for (let i = 0; i < 5; i++) nodes.push(node(`a${i}`, { parent_id: "r" }), node(`b${i}`));
+    const pairs = [0, 1, 2, 3, 4].map((i) => [`a${i}`, `b${(i * 2) % 5}`]);
+    const o = computeFocusOrderTargets(lay(nodes, pairs.map(([a, b]) => dep(b, a))), ["r"])!;
+    for (const p of pairs) for (const q of pairs) if (p !== q) expect(cross(o, p, q)).toBe(false);
+  });
+
+  it("keeps tangled graphs readable: links drawn along their bends cross no more than now", () => {
+    let seed = 7;
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    let crossings = 0;
+    for (let g = 0; g < 20; g++) {
+      const nodes = [node("n0")];
+      for (let i = 1; i < 32; i++) nodes.push(node(`n${i}`, { parent_id: `n${rnd(Math.min(i, 12))}` }));
+      const edges = Array.from({ length: 12 }, () => [rnd(32), rnd(32)].sort((x, y) => x - y))
+        .filter(([x, y]) => x !== y)
+        .map(([x, y]) => dep(`n${y}`, `n${x}`));
+      const o = computeFocusOrderTargets(lay(nodes, edges), ["n0"])!;
+      expectOrdered(o);
+      const lines = [
+        ...o.orderEdges.map((e) => [e.before, e.after]),
+        ...o.nesting.map((n) => [n.parentId, n.childId]),
+      ].map(([p, q]) => {
+        const [lo, hi] = pos(o, p).y > pos(o, q).y ? [p, q] : [q, p];
+        return { ends: [p, q], pts: [pos(o, lo), ...(o.routes.get(`${lo}|${hi}`) ?? []), pos(o, hi)] };
+      });
+      type P = { x: number; y: number };
+      const turn = (p: P, q: P, r: P) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+      const meet = (p: P, q: P, r: P, t: P) => turn(p, q, r) * turn(p, q, t) < 0 && turn(r, t, p) * turn(r, t, q) < 0;
+      lines.forEach((k, i) => {
+        for (const m of lines.slice(i + 1)) {
+          if (k.ends.some((e) => m.ends.includes(e))) continue;
+          for (let u = 1; u < k.pts.length; u++) {
+            for (let v = 1; v < m.pts.length; v++) if (meet(k.pts[u - 1], k.pts[u], m.pts[v - 1], m.pts[v])) crossings++;
+          }
+        }
+      });
+    }
+    expect(crossings).toBeLessThanOrEqual(176); // 197 and more without the two starts or the swaps
+  });
+
+  it("a semantic pair stands closer than the same tasks without it", () => {
+    const nodes = [node("r"), ...["a", "b", "c", "d", "e"].map((id) => node(id, { parent_id: "r" }))];
+    for (const id of ["a", "b", "c", "d", "e"]) nodes.push(node(`${id}1`, { parent_id: id }));
+    const far = (pairs: { a: string; b: string; sim: number }[]) => {
+      const l = buildMaceLayout(nodes, [], { direction: "up", foldGaps: true, nowMs: NOW, semanticPairs: pairs });
+      const o = computeFocusOrderTargets(l, ["r"])!;
+      return Math.abs(pos(o, "a").x - pos(o, "e").x);
+    };
+    const other = { a: "b", b: "c", sim: 0.5 };
+    expect(far([{ a: "a", b: "e", sim: 0.95 }, other])).toBeLessThan(far([other]));
+  });
+
+  it("picking another task of the group does not reshuffle it", () => {
+    const nodes = [
+      node("r"),
+      ...["a", "b", "c"].map((id) => node(id, { parent_id: "r" })),
+      node("a1", { parent_id: "a" }),
+      node("s"),
+    ];
+    const layout = lay(nodes, [dep("c", "a"), rel("b", "s"), rel("a1", "s")]);
+    const shape = (id: string) => {
+      const o = computeFocusOrderTargets(layout, [id])!;
+      return ["r", "a", "b", "c", "a1"].map((n) => [
+        Math.round(pos(o, n).x - pos(o, "r").x),
+        Math.round(pos(o, n).y - pos(o, "r").y),
+      ]);
+    };
+    for (const id of ["a", "b", "c", "a1"]) expect(shape(id)).toEqual(shape("r"));
+  });
+
+  it("statuses do not move anybody", () => {
+    const build = (status: string) => {
+      const kids = Array.from({ length: 9 }, (_, i) => node(`k${i}`, { parent_id: "r", status }));
+      return [...computeFocusOrderTargets(lay([node("r"), ...kids], [dep("k3", "k1")]), ["r"])!.targets];
+    };
+    expect(build("done_main")).toEqual(build("claimed"));
+  });
+
+  it("a link over several rows bends through the free place between its ends", () => {
+    const nodes = [node("r"), ...["a", "b", "c", "d"].map((id) => node(id, { parent_id: "r" }))];
+    const o = computeFocusOrderTargets(lay(nodes, [dep("b", "a"), dep("c", "b"), dep("d", "c")]), ["r"])!;
+    const bends = o.routes.get("r|d")!;
+    expect(bends).toHaveLength(3);
+    for (const b of bends) {
+      expect(b.y).toBeLessThan(pos(o, "r").y);
+      expect(b.y).toBeGreaterThan(pos(o, "d").y);
+      for (const id of ["a", "b", "c"]) expect(Math.hypot(b.x - pos(o, id).x, b.y - pos(o, id).y)).toBeGreaterThan(24);
+    }
+  });
+});
+
+describe("order view: other relations are folded until a task is picked", () => {
+  const nodes = [node("r"), node("a", { parent_id: "r" }), node("b", { parent_id: "r" }), node("s"), node("must")];
+  const layout = lay(nodes, [rel("a", "s"), rel("a", "b", "regression_of"), dep("b", "must")]);
+
+  it("counts them and does not summon their tasks", () => {
+    const o = computeFocusOrderTargets(layout, ["r"])!;
+    expect(o.sideEdges).toHaveLength(0);
+    expect(o.targets.has("s")).toBe(false);
+    expect([...o.foldedSides]).toEqual([["a", 2], ["b", 1]]);
+  });
+
+  it("opens the ones of the picked task", () => {
+    const o = computeFocusOrderTargets(layout, ["a"])!;
+    expect(o.sideEdges).toHaveLength(2);
+    expect(o.targets.has("s")).toBe(true);
+    expect(o.foldedSides.size).toBe(0);
+  });
+
+  it("never folds a blocker, whoever is picked", () => {
+    for (const id of ["r", "a", "b"]) {
+      const o = computeFocusOrderTargets(layout, [id])!;
+      expect(o.orderEdges).toHaveLength(1);
+      expect(isBelow(o, "must", "b")).toBe(true);
+    }
+  });
+
+  it("nesting is given apart from the order, and is silent where an order edge speaks", () => {
+    const o = computeFocusOrderTargets(lay([node("r"), node("a", { parent_id: "r" }), node("b", { parent_id: "r" })], [dep("r", "a")]), ["r"])!;
+    expect(o.nesting).toEqual([{ parentId: "r", childId: "b" }]);
+  });
+});
+
+describe("order view: now and next", () => {
+  const steps = (status: Record<string, string>, edges: Edge[]) => {
+    const nodes = [node("r"), ...["a", "b", "c", "d"].map((id) => node(id, { parent_id: "r", status: status[id] ?? "pending" }))];
+    const layout = lay(nodes, edges);
+    return stepsOf(layout, computeFocusOrderTargets(layout, ["r"])!);
+  };
+  const chain = [dep("b", "a"), dep("c", "b")];
+
+  it("next is what waits for the current step", () => {
+    const s = steps({ a: "done_main", b: "claimed" }, chain);
+    expect([...s.now]).toEqual(["b"]);
+    expect([...s.next]).toEqual(["c"]);
+    expect(s.waitsFor.get("c")).toEqual(["b"]);
+  });
+
+  it("with nothing in work it is the lowest task that waits for nothing", () => {
+    expect([...steps({ a: "done_main" }, chain).next]).toEqual(["b"]);
+    expect([...steps({}, chain).next]).toEqual(["a"]);
+  });
+
+  it("work that is finished but not in main does not open the next step", () => {
+    const s = steps({ a: "done_worktree" }, chain);
+    expect(s.waitsFor.get("b")).toEqual(["a"]);
+    expect(s.next.size).toBe(0);
+  });
+
+  it("without an order nothing is called next", () => {
+    const s = steps({ a: "claimed" }, [rel("a", "b")]);
+    expect([...s.now]).toEqual(["a"]);
+    expect(s.next.size + s.ahead.size + s.waitsFor.size).toBe(0);
+  });
+
+  it("a blocked or deferred task is not offered as next", () => {
+    expect(steps({ a: "blocked" }, [dep("b", "a")]).next.size).toBe(0);
+    expect(steps({ a: "hold" }, [dep("b", "a")]).next.size).toBe(0);
   });
 });
 
@@ -186,6 +392,21 @@ describe("order view: brightness is status", () => {
     for (const s of [...group("done"), ...group("closed")]) {
       expect((lum(colorOf(s, true)) + 0.05) / (lum("#16171c") + 0.05)).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it("a finished task is quiet as a whole, and the switch off keeps every ring", () => {
+    const halo = (g: string) => group(g).map((s) => haloOf(s, true));
+    expect(Math.max(...halo("done"), ...halo("closed"))).toBeLessThan(Math.min(...halo("pending")));
+    expect(Math.max(...halo("pending"))).toBeLessThan(Math.min(...halo("active")));
+    for (const s of Object.keys(STATUS_META)) expect(haloOf(s)).toBe(1);
+  });
+
+  it("finished outside main differs in shape from accepted, only in the order view", () => {
+    for (const s of ["done_worktree", "verified"]) {
+      expect(shapeOf(s, true)).toBe("half");
+      expect(shapeOf(s)).toBe("solid");
+    }
+    for (const s of ["done_main", "done"]) expect(shapeOf(s, true)).toBe("solid");
   });
 
   it("the alert keeps its diamond and color, and the switch off keeps every color", () => {
