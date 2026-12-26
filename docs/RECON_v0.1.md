@@ -142,9 +142,17 @@ open his own board instead.
 
 ## 5. Versions
 
-`v0.1` today. Minor versions advance in tenths (0.1 → 0.2 → … → 0.9), major
-versions are whole numbers (1.0). A version is a product statement, not a
-commit count. Hotfixes may add a patch digit, but the tenths are the rhythm.
+From 1.0.0 on (the operator's word, 26.12.2026; it replaces the tenths of 0.x):
+plain SemVer `X.Y.Z`, numbers only.
+
+- compatible new function: minor, `1.1.0`;
+- fix: patch, `1.0.1`;
+- incompatible change: major, `2.0.0`.
+
+Every new build handed over for a look gets its own number, a prototype too. A
+working name of a feature may stand in a description, never in place of the
+number. About shows the version of `src-tauri/tauri.conf.json`;
+`src/version.test.ts` holds the other three files to it.
 
 ## 6. Packaging and CI
 

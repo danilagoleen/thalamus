@@ -50,6 +50,10 @@ bun run tauri dev      # the window with live reload
 bun run tauri build    # .app and .dmg in src-tauri/target/release/bundle
 ```
 
+Every build handed over gets its own `X.Y.Z` (rule: `docs/RECON_v0.1.md`, section 5).
+The number stands in `package.json` and in `src-tauri/`: `Cargo.toml`, `Cargo.lock`,
+`tauri.conf.json`.
+
 Tests:
 
 ```bash
