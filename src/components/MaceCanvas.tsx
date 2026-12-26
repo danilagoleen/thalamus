@@ -41,7 +41,7 @@ import {
 } from "../engine/time";
 import { anchorOf, carryOver, settleBloom } from "../engine/liveMap";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
-import { drawArrow, drawContour, drawMark, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
+import { drawArrow, drawContour, drawMark, kindAndWhy, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
 import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
@@ -3928,6 +3928,7 @@ export default function MaceCanvas({
 
   const railClickTimerRef = useRef<number | null>(null);
   const hoveredNode = hoverId ? layout.byId.get(hoverId) ?? null : null;
+  const hoveredKind = hoveredNode ? kindAndWhy(hoveredNode.node) : null;
 
   return (
     <div className="mace-wrap" ref={wrapRef}>
@@ -4098,7 +4099,7 @@ export default function MaceCanvas({
             <span style={{ color: colorOf(hoveredNode.node.status) }}>
               <StatusMark status={hoveredNode.node.status} node={hoveredNode.node} /> {hoveredNode.node.status}
             </span>
-            {kindOf(hoveredNode.node) !== "code" && <span>· {kindOf(hoveredNode.node)}</span>}
+            {hoveredKind?.why && <span>· {hoveredKind.kind}, {hoveredKind.why}</span>}
             <span>· {hoveredNode.project}</span>
             {hoveredNode.node.assigned_to && <span>· {hoveredNode.node.assigned_to}</span>}
             <span>· {formatDateTime(hoveredNode.createdMs)}</span>

@@ -153,9 +153,12 @@ One table for every view (`src/status.ts`), one drawing for the map and the list
 (`src/engine/nodeMark.ts`), by the operator's sketch 04 "Three forms, one grammar":
 
 - Form is the kind: media a circle, life a diagonal almond, everything else a square. The kind is read
-  from the board and never guessed: tag `life`, then domain `media` whose result is not a commit. A
-  commit there is a media tool, so code (356 of 720 on 26.12.2026). A commit is a guide and not the
-  truth: media work closed with a commit is a square too. So is what nobody marked.
+  from the board and never guessed (`kindAndWhy`), first match wins: tag `life`; `task_origin`
+  `media_profile` is media; domain `media` with program source among its files is a tool, so code; other
+  domain `media` is media; the rest is code. The files are `commit_manifest.touched`, and only when it is
+  empty `closure_files` and `allowed_paths`; program source is judged by extension in `db.rs`
+  (`source_evidence`). `result_class` is not asked: a commit is a way to keep a result, not a kind of
+  work. The preview and the task window name the sign.
 - Inside is the way to main: outline, second ring, third ring, then filled dark grey. A needed fix goes
   back to the second ring, in orange: the only colour of a mark. `hold` and `blocked` wait for something
   and are a dashed outline, not an alarm. Closed without work is a cross.

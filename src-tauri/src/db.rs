@@ -119,6 +119,45 @@ pub fn revision(board: &Board) -> String {
     format!("{}|{}", stat_of(p), stat_of(&wal))
 }
 
+/// Extensions of program source. A folder, a text, a picture or data proves nothing about the kind of work.
+const SOURCE_EXTENSIONS: [&str; 24] = [
+    "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "rs", "sh", "bash", "zsh", "c", "h", "cc", "cpp",
+    "hpp", "m", "mm", "swift", "go", "java", "kt", "rb", "lua",
+];
+
+fn is_program_source(path: &str) -> bool {
+    // git quotes names with letters outside ASCII
+    let name = path.trim().trim_matches('"').rsplit('/').next().unwrap_or("");
+    match name.rsplit_once('.') {
+        Some((stem, ext)) => {
+            !stem.is_empty() && SOURCE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+        }
+        None => false,
+    }
+}
+
+/// Does the work touch program source: "changed" by the files of its commit, "named" by the files it
+/// was given. What it was given counts only while nothing is known about what it changed.
+fn source_evidence(extra: Option<&Value>) -> Value {
+    let paths = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(|l| l.as_array())
+            .map(|l| l.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    let field = |name: &str| extra.and_then(|v| v.get(name));
+    let changed = paths(field("commit_manifest").and_then(|m| m.get("touched")));
+    let (files, word) = if changed.is_empty() {
+        ([paths(field("closure_files")), paths(field("allowed_paths"))].concat(), "named")
+    } else {
+        (changed, "changed")
+    };
+    if files.iter().any(|p| is_program_source(p)) {
+        Value::String(word.to_string())
+    } else {
+        Value::Null
+    }
+}
+
 fn extract_capsule(extra: Option<&Value>) -> Value {
     let raw = match extra.and_then(|v| v.get("capsule")) {
         Some(v) if !v.is_null() => v,
@@ -334,6 +373,9 @@ pub fn tree(board: &Board) -> Result<Value, String> {
                 "result_class".to_string(),
                 result_class.map(Value::String).unwrap_or(Value::Null),
             );
+            let task_origin = parsed_extra.as_ref().and_then(|v| v.get("task_origin")).cloned();
+            row.insert("task_origin".to_string(), task_origin.unwrap_or(Value::Null));
+            row.insert("source_files".to_string(), source_evidence(parsed_extra.as_ref()));
             let capsule = extract_capsule(parsed_extra.as_ref());
             row.insert("tags".to_string(), Value::Array(tags));
             row.insert("has_pin".to_string(), Value::Bool(has_pin));
@@ -878,6 +920,38 @@ mod tests {
         };
         assert_eq!(domain("a"), "media");
         assert_eq!(domain("b"), "harness");
+    }
+
+    #[test]
+    fn program_source_is_judged_by_the_files_changed_and_only_then_by_the_files_named() {
+        let say = |raw: &str| source_evidence(Some(&serde_json::from_str(raw).unwrap()));
+        assert_eq!(say(r#"{"commit_manifest": {"touched": ["docs/a.md", "tools/cut.PY"]}}"#), "changed");
+        assert_eq!(say(r#"{"commit_manifest": {"touched": []}, "allowed_paths": ["src/", "a/b.rs"]}"#), "named");
+        assert_eq!(say(r#"{"commit_manifest": null, "closure_files": ["x.ts"]}"#), "named");
+        assert_eq!(say(r#"{"closure_files": ["\"tools/cut.py\""]}"#), "named");
+        // An edit under version control stays without evidence, also when a script was named beside it
+        let edit = r#"{"commit_manifest": {"touched": ["cut07.xml", "\"a.webp\""]}, "allowed_paths": ["render.py"]}"#;
+        assert_eq!(say(edit), Value::Null);
+        assert_eq!(say(r#"{"allowed_paths": ["src/", "scripts.py/", "notes.json", ".py", "sh"]}"#), Value::Null);
+        assert_eq!(source_evidence(None), Value::Null);
+    }
+
+    #[test]
+    fn tree_sends_what_the_kind_of_work_is_read_from() {
+        let path = fixture();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE tasks SET extra = '{\"task_origin\": \"media_profile\", \"allowed_paths\": [\"a.py\"]}' WHERE id = 'a';",
+            )
+            .unwrap();
+        let answer = tree(&open(path.to_str().unwrap()).unwrap()).unwrap();
+        let nodes = answer["nodes"].as_array().unwrap();
+        let root = nodes.iter().find(|n| n["id"] == "a").unwrap();
+        assert_eq!(root["task_origin"], "media_profile");
+        assert_eq!(root["source_files"], "named");
+        let child = nodes.iter().find(|n| n["id"] == "b").unwrap();
+        assert_eq!(child["source_files"], Value::Null);
     }
 
     #[test]

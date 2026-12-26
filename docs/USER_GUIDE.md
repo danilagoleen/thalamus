@@ -36,9 +36,9 @@ The form says what the task is about, the inside says how far it is.
 
 | Form | Task |
 |---|---|
-| circle | media: domain `media`, and the result is not a commit |
+| circle | media: made with the media profile, or domain `media` and no program source among its files |
 | diagonal almond | life: the task carries the tag `life` |
-| square | code, also a media tool closed with a commit, and everything the board does not mark |
+| square | code, also a tool for media (its files are program source), and everything the board does not mark |
 
 | Inside | State |
 |---|---|
@@ -50,7 +50,7 @@ The form says what the task is about, the inside says how far it is.
 | empty, dashed outline | waits for a time, a condition or a word (`hold`, `blocked`) |
 | cross | closed without work, the same for all forms |
 
-A commit is a guide, not the truth: some real media work was closed with a commit (Topaz renders in `artemiev-reels`, a few rounds of `[EDIT]`) and is drawn as a square.
+Whether the work was closed with a commit does not matter: edits and renders are kept in Git too. The files are those the work changed; when none are recorded, those it was given. The preview and the task window say what the kind was read from: "media, by the board's subject" is the weakest sign, there no file was found that says more.
 
 A form drawn out into a point below, like a mark on a map, means that the task is pinned; from far away it is a long triangle pointing down. The lines around a pinned task run down into a point too, and the line of its children is stronger. Open arrowheads belong to the lines of order. Four corners stand around the task you picked.
 From far away and in tight places the marks are small: there the second ring is one thick ring and the third one leaves only a dot of ground in the middle. The lists, cards and windows use the same marks; a status without a task is drawn as a square.

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import mapSource from "../components/MaceCanvas.tsx?raw";
 import { ALERT, STATUS_META } from "../status";
-import { drawArrow, drawContour, formPath, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pinPath, pointBefore, RINGS_FROM, roomAround, searchIsOpen, wearsPin, type Kind, type LightInput } from "./nodeMark";
+import type { TaskNode } from "../types";
+import { drawArrow, drawContour, formPath, kindAndWhy, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pinPath, pointBefore, RINGS_FROM, roomAround, searchIsOpen, wearsPin, type Kind, type LightInput } from "./nodeMark";
 
 const base: LightInput = {
   isPicked: false, isHovered: false, hasFocus: false, inGroup: false,
@@ -47,17 +48,23 @@ describe("mark of a task", () => {
   const lit = (status: string, r = 12, kind: Kind = "code") =>
     markLayers(kind, status, false, r).filter((l) => l.fill && l.fill !== GROUND);
 
-  it("takes the kind only from the board: tag life, then domain media, then the common form", () => {
+  it("takes the kind only from the board: tag life, the media profile, domain media with its files, then the common form", () => {
     expect(kindOf({ domain: "media", tags: ["Life"] })).toBe("life");
     expect(kindOf({ domain: " Media ", tags: ["lifetime"] })).toBe("media");
     expect(kindOf({ domain: "harness", tags: [] })).toBe("code");
     expect(kindOf({ domain: null })).toBe("code");
-    // In the domain media the result decides: a commit is a tool, a delivery is media
-    expect(kindOf({ domain: "media", result_class: "commit" })).toBe("code");
-    for (const rc of ["out_of_tree", "report", "none", null])
-      expect(kindOf({ domain: "media", result_class: rc })).toBe("media");
-    expect(kindOf({ domain: "harness", result_class: "report" })).toBe("code");
-    expect(kindOf({ domain: "media", tags: ["life"], result_class: "commit" })).toBe("life");
+    // In the domain media the files decide: program source is a tool
+    expect(kindAndWhy({ domain: "media", source_files: "changed" })).toEqual({ kind: "code", why: "by the files changed" });
+    expect(kindAndWhy({ domain: "media", source_files: "named" })).toEqual({ kind: "code", why: "by the files named" });
+    expect(kindAndWhy({ domain: "media", source_files: null })).toEqual({ kind: "media", why: "by the board's subject" });
+    // The profile of a delivery outranks the files, a tag outranks both
+    expect(kindOf({ domain: "media", task_origin: "media_profile", source_files: "changed" })).toBe("media");
+    expect(kindOf({ domain: "", task_origin: "media_profile" })).toBe("media");
+    expect(kindOf({ domain: "media", tags: ["life"], task_origin: "media_profile", source_files: "changed" })).toBe("life");
+    // An edit kept in a commit is still media
+    const edit: TaskNode = { id: "e", title: "", status: "done_main", priority: 2, project_id: "p", created_at: "", updated_at: "", completed_at: "", parent_id: null, domain: "media", result_class: "commit" };
+    expect(kindOf(edit)).toBe("media");
+    expect(kindAndWhy({ domain: "harness", source_files: "changed" })).toEqual({ kind: "code", why: null });
     expect(new Set(kinds.map((k) => formPath(k, 6))).size).toBe(3);
   });
 

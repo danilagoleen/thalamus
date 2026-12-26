@@ -23,6 +23,9 @@ export type TaskNode = {
   commit_hash?: string | null;
   parent_id: string | null;
   result_class?: string | null;
+  task_origin?: string | null;
+  /** program source among the files the work changed, or, when none are recorded, among those it was given */
+  source_files?: "changed" | "named" | null;
   tags?: string[];
   has_pin?: boolean;
   preview?: string | null;

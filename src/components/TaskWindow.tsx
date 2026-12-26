@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { kindAndWhy } from "../engine/nodeMark";
 import type { MaceLayout } from "../engine/maceLayout";
 import { formatDateTime, formatDuration, parseTaskTime } from "../engine/time";
 import { colorOf } from "../status";
@@ -71,6 +72,7 @@ export default function TaskWindow({
   const project = String(t.project_id ?? ln?.project ?? "");
   const agent = String(t.assigned_to ?? ln?.node.assigned_to ?? "");
   const priority = t.priority ?? ln?.node.priority;
+  const kind = ln ? kindAndWhy(ln.node) : null;
   const resultClass = String(extra.result_class ?? ln?.node.result_class ?? "");
 
   const createdMs = parseTaskTime(String(t.created_at ?? ""), win.id) ?? ln?.createdMs ?? null;
@@ -177,6 +179,7 @@ export default function TaskWindow({
               )}
               {project && <span className="pill">{project}</span>}
               {agent && <span className="pill">{agent}</span>}
+              {kind?.why && <span className="pill muted">{kind.kind}, {kind.why}</span>}
               {resultClass && <span className="pill muted">{resultClass}</span>}
             </div>
 

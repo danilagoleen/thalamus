@@ -41,17 +41,23 @@ export function searchIsOpen(hits: ReadonlySet<string> | null | undefined, focus
 }
 
 /**
- * What a task is about, by what the board says. Media is a delivery outside the repository; in the
- * domain media a commit is code (a media tool). A commit is a guide and not the truth: media work
- * that was closed with a commit is drawn as code.
+ * What a task is about, by what the board says, and what says so. A commit is not asked: it is a way to
+ * keep a result, an edit is kept in one too. Making a tool for media is code, and the files show it.
  */
 export type Kind = "media" | "code" | "life";
 
-export function kindOf(node: Pick<TaskNode, "domain" | "tags" | "result_class">): Kind {
-  if ((node.tags ?? []).some((t) => String(t).trim().toLowerCase() === "life")) return "life";
-  const media = (node.domain ?? "").trim().toLowerCase() === "media";
-  return media && node.result_class !== "commit" ? "media" : "code";
+type KindInput = Pick<TaskNode, "domain" | "tags" | "task_origin" | "source_files">;
+
+/** `why` is null where the board says nothing and the common form stands. */
+export function kindAndWhy(node: KindInput): { kind: Kind; why: string | null } {
+  if ((node.tags ?? []).some((t) => String(t).trim().toLowerCase() === "life")) return { kind: "life", why: "by its tag" };
+  if (node.task_origin === "media_profile") return { kind: "media", why: "by the task's profile" };
+  if ((node.domain ?? "").trim().toLowerCase() !== "media") return { kind: "code", why: null };
+  if (node.source_files) return { kind: "code", why: `by the files ${node.source_files}` };
+  return { kind: "media", why: "by the board's subject" };
 }
+
+export const kindOf = (node: KindInput): Kind => kindAndWhy(node).kind;
 
 const WHITE = "#eef0f5";
 const DARK = "#555b66";
