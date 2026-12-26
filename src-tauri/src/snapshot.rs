@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 const PREFIX: &str = "thalamus-snap-";
-const ATTEMPTS: u32 = 60;
-const PAUSE: Duration = Duration::from_millis(20);
+const MAX_ATTEMPTS: u32 = 200;
+const MAX_WAIT: Duration = Duration::from_secs(2);
+const MAX_PAUSE: Duration = Duration::from_millis(20);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The copy; its folder is removed when the board is closed or read again.
@@ -56,29 +57,41 @@ fn mark(db: &Path) -> Result<Mark, String> {
     Ok(Mark { len: meta.len(), modified: meta.modified().ok(), wal_header, journal })
 }
 
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_fresh(from: &Path, to: &Path) -> Result<(), String> {
     fs::copy(from, to).map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+    Ok(())
+}
+
+fn make_writable(path: &Path) -> Result<(), String> {
     // The copy inherits the mode: a read-only board must still give a usable copy.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(to, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
 /// One attempt: Ok(false) when the writer moved the files in between.
 fn copy_once(db: &Path, target: &Path) -> Result<bool, String> {
+    let wal_copy = beside(target, "-wal");
+    // Remove previous failed copies BEFORE taking the mark so std::fs::copy hits
+    // macOS fclonefileat (instant APFS clone) on every retry instead of falling back
+    // to a full byte-by-byte overwrite when the destination already exists.
+    let _ = fs::remove_file(target);
+    let _ = fs::remove_file(&wal_copy);
+
     let before = mark(db)?;
     if before.journal {
         return Ok(false); // a rollback-journal commit is under way
     }
-    copy(db, target)?;
-    let wal_copy = beside(target, "-wal");
-    if before.wal_header.is_empty() {
-        let _ = fs::remove_file(&wal_copy);
-    } else if let Err(e) = copy(&beside(db, "-wal"), &wal_copy) {
-        return if beside(db, "-wal").exists() { Err(e) } else { Ok(false) };
+    copy_fresh(db, target)?;
+    if !before.wal_header.is_empty() {
+        if let Err(e) = copy_fresh(&beside(db, "-wal"), &wal_copy) {
+            return if beside(db, "-wal").exists() { Err(e) } else { Ok(false) };
+        }
     }
     Ok(mark(db)? == before)
 }
@@ -91,11 +104,25 @@ pub fn take(db: &Path) -> Result<Snapshot, String> {
     ));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let snap = Snapshot { db: dir.join("board.db"), dir };
-    for _ in 0..ATTEMPTS {
+    let started = std::time::Instant::now();
+    for attempt in 0..MAX_ATTEMPTS {
         if copy_once(db, &snap.db)? {
+            make_writable(&snap.db)?;
+            let wal_copy = beside(&snap.db, "-wal");
+            if wal_copy.exists() {
+                make_writable(&wal_copy)?;
+            }
             return Ok(snap);
         }
-        std::thread::sleep(PAUSE);
+        if started.elapsed() >= MAX_WAIT {
+            break;
+        }
+        if attempt < 8 {
+            std::thread::yield_now();
+        } else {
+            let pause_ms = (1u64 << (attempt - 8).min(5)).min(MAX_PAUSE.as_millis() as u64);
+            std::thread::sleep(Duration::from_millis(pause_ms));
+        }
     }
     Err(format!("{} is being written all the time, try again", db.display()))
 }
@@ -113,5 +140,48 @@ pub fn sweep() {
         if old && entry.file_name().to_string_lossy().starts_with(PREFIX) {
             let _ = fs::remove_dir_all(entry.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_unlinks_stale_target_for_fresh_clone_and_respects_rollback_journal() {
+        let dir = std::env::temp_dir().join(format!(
+            "thalamus-snap-unit-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.db");
+        let dst = dir.join("dst.db");
+        fs::write(&src, b"fresh-board-bytes").unwrap();
+        fs::write(&dst, b"stale-previous-attempt").unwrap();
+
+        #[cfg(unix)]
+        let old_ino = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(&dst).unwrap().ino()
+        };
+
+        assert!(copy_once(&src, &dst).unwrap());
+        assert_eq!(fs::read(&dst).unwrap(), b"fresh-board-bytes");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // Unlinking before fs::copy creates a fresh inode (allowing APFS fclonefileat)
+            // rather than overwriting the existing inode byte-by-byte.
+            assert_ne!(fs::metadata(&dst).unwrap().ino(), old_ino);
+        }
+
+        // Active non-empty rollback journal must be rejected without touching the source.
+        fs::write(beside(&src, "-journal"), b"in-progress-rollback-journal").unwrap();
+        assert!(!copy_once(&src, &dst).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
