@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { colorOf, glyphOf } from "../status";
+import { colorOf } from "../status";
+import StatusMark from "./StatusMark";
 import type { BoardInfo, NotificationRecord, PinRecord } from "../types";
 
 type Props = {
@@ -173,7 +174,7 @@ export default function PulseWindow({
                 onClick={() => onSelectStatus(activeStatus === st ? "" : st)}
               >
                 <span style={{ color: colorOf(st) }}>
-                  {glyphOf(st)} {st}
+                  <StatusMark status={st} /> {st}
                 </span>
                 <span className="mono-sm muted">
                   {cnt} ({Math.round((cnt / total) * 100)}%)

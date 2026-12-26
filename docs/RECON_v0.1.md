@@ -149,12 +149,22 @@ way round.
 
 ### 4.1b State is form and tone
 
-One table for every view (`src/status.ts`): finished is a hollow dark ring, quiet with its rings and
-title; finished outside main a half circle; waiting a light filled circle; work under way a target.
+One table for every view (`src/status.ts`), one drawing for the map and the lists
+(`src/engine/nodeMark.ts`), by the operator's sketch 04 "Three forms, one grammar":
+
+- Form is the kind: media a circle, life a diagonal almond, everything else a square. The kind is read
+  from the board and never guessed: tag `life`, then domain `media`. "Code" is not stored on the board,
+  so the square also holds what nobody marked (26.12.2026: 3 life, 718 media of about 6700 tasks).
+- Inside is the way to main: outline, second ring, third ring, then filled dark grey. A needed fix goes
+  back to the second ring, in orange: the only colour of a mark. `hold` and `blocked` wait for something
+  and are a dashed outline, not an alarm. Closed without work is a cross.
+- A pin is a wedge attached under the form. The form is laid over the wedge, so the joint is clean.
+- Rings need a radius of 5 px. The marks of an open group are 13 px wide, less where a neighbour is
+  near, so that nobody is covered and no task moves; below 5 px the rings merge into one.
+
 Only work that goes on breathes: a task in work whose row was written to in the last 12 hours. The
 board does not know whether an agent is alive, so this is a sign and not a proof. Priority does not
-change brightness and draws no ring of its own: a waiting task in a ring looked like one in work.
-Open work is drawn over the finished.
+change brightness. Open work is drawn over the finished. A search does not dim an open group.
 
 ### 4.2 Screens
 

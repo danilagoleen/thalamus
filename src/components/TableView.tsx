@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import type { MaceLayout } from "../engine/maceLayout";
 import { formatShortDate } from "../engine/time";
-import { colorOf, glyphOf, priorityMeta } from "../status";
+import { colorOf, priorityMeta } from "../status";
+import StatusMark from "./StatusMark";
 
 type Props = {
   layout: MaceLayout;
@@ -95,7 +96,7 @@ export default function TableView({
             return (
               <tr key={ln.id} onDoubleClick={() => onOpenWindow(ln.id)}>
                 <td className="mono-sm" style={{ color: colorOf(ln.node.status) }}>
-                  {glyphOf(ln.node.status)} {ln.node.status}
+                  <StatusMark status={ln.node.status} node={ln.node} /> {ln.node.status}
                 </td>
                 <td className="mono-sm" style={{ color: pm.text }}>
                   {pm.mark ? `${pm.mark}` : ""}P{ln.node.priority}

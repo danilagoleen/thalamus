@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import demo from "../dev/mock-board.json";
-import { colorOf, coreOf, haloOf, isGoingOn, metaOf, shapeOf, STATUS_META, WORK_SILENCE_MS } from "../status";
+import { ALERT, colorOf, haloOf, isGoingOn, metaOf, STATUS_META, WORK_SILENCE_MS } from "../status";
 import type { Edge, TaskNode, TreeAnswer } from "../types";
 import { computeFocusOrderTargets, orderOf, settleOrder, stepsOf, titleInView, viewProjectOf } from "./focusOrder";
 import { buildMaceLayout, computeFocusBloomTargets } from "./maceLayout";
@@ -424,22 +424,22 @@ describe("status is form and tone, the same in every view", () => {
     }
   });
 
-  it("a finished task is quiet as a whole: core, rings and title", () => {
+  it("a finished task is quiet as a whole: rings and title", () => {
     const halo = (g: string) => group(g).map((s) => haloOf(s));
     expect(Math.max(...halo("done"), ...halo("closed"))).toBeLessThan(Math.min(...halo("pending")));
     expect(Math.max(...halo("pending"))).toBeLessThan(Math.min(...halo("active")));
-    for (const s of ["done_main", "done", "cancelled"]) expect(lum(coreOf(s))).toBeLessThan(lum(colorOf(s)));
-    for (const s of [...group("pending"), ...group("active"), ...group("alert")]) expect(coreOf(s)).toBe(colorOf(s));
   });
 
-  it("every state has its own form: finished hollow, not in main half, waiting filled, in work a target", () => {
-    const forms = (names: string[]) => [...new Set(names.map((s) => shapeOf(s)))];
-    expect(forms(["done_main", "done"])).toEqual(["hollow"]);
-    expect(forms(["done_worktree", "verified"])).toEqual(["half"]);
-    expect(forms(["pending", "queued", "recon_done", "scout_recon", "a status of tomorrow"])).toEqual(["solid"]);
-    expect(forms(group("active"))).toEqual(["target"]);
-    expect(forms(group("alert"))).toEqual(["diamond"]);
-    for (const s of group("alert")) expect(colorOf(s)).toBe("#c87478");
+  it("every state has its own mark, and colour is only for work that needs a hand", () => {
+    const of = (m: string) => Object.keys(STATUS_META).filter((s) => metaOf(s).mark === m).sort();
+    expect(of("open")).toEqual(["pending", "queued", "recon_done", "scout_recon"]);
+    expect(metaOf("a status of tomorrow").mark).toBe("open");
+    expect(of("second")).toEqual(["claimed", "failed", "in_progress", "needs_fix", "running"]);
+    expect(of("third")).toEqual(["done_worktree", "verified"]);
+    expect(of("main")).toEqual(["done", "done_main"]);
+    expect(of("waits")).toEqual(["blocked", "hold"]);
+    expect(of("cross")).toEqual(["cancelled", "superseded"]);
+    expect(Object.keys(STATUS_META).filter((s) => colorOf(s) === ALERT).sort()).toEqual(["failed", "needs_fix"]);
   });
 
   it("only work that goes on breathes: not waiting work, and not a claim the board has not heard of for long", () => {

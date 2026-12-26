@@ -32,18 +32,29 @@ one. The writers of the board never wait for it.
 
 ### What a task looks like
 
-| Mark | State |
-|---|---|
-| hollow dark ring, quiet title | finished and accepted into main |
-| half-filled circle | finished, not in main yet |
-| light filled circle | waiting |
-| dashed ring | put off |
-| bright target that breathes | in work. After 12 hours without a word on the board it stops breathing |
-| terracotta diamond | blocked, failed or needs a fix |
-| cross | closed without work |
-| four corners around | the task you picked |
+The form says what the task is about, the inside says how far it is.
 
-A thin ring around a task means that it has children. Priority is `▲` in the title, not brightness.
+| Form | Task |
+|---|---|
+| circle | media: the board has it in the domain `media` |
+| diagonal almond | life: the task carries the tag `life` |
+| square | code, and everything the board does not mark as media or life |
+
+| Inside | State |
+|---|---|
+| empty, thin white outline | waiting |
+| second ring | in work. It breathes; after 12 hours without a word on the board it stops |
+| third ring | finished, not in main yet |
+| filled dark grey, quiet title | finished and accepted into main |
+| second ring in orange | needs a fix or failed: thrown back a step. The only colour of a mark |
+| empty, dashed outline | waits for a time, a condition or a word (`hold`, `blocked`) |
+| cross | closed without work, the same for all forms |
+
+A wedge under the form means that the task is pinned. Four corners stand around the task you picked.
+From far away and in tight places the marks are small: there the second ring is one thick ring and the third one leaves only a dot of ground in the middle. The lists, cards and windows use the same marks; a status without a task is drawn as a square.
+
+A thin grey ring at a distance around a task means that it has children. Priority is `▲` in the title, not brightness.
+While a tree is open, a search does not dim it.
 
 ### Order view (prototype, off by default)
 

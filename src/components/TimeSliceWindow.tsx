@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LayoutNode, MaceLayout } from "../engine/maceLayout";
 import { formatDateTime, formatShortDate, HOUR_MS } from "../engine/time";
-import { colorOf, glyphOf, priorityMeta } from "../status";
+import { colorOf, priorityMeta } from "../status";
+import StatusMark from "./StatusMark";
 
 type Props = {
   layout: MaceLayout;
@@ -254,7 +255,7 @@ export default function TimeSliceWindow({
                       P{ln.node.priority}
                     </span>
                     <span className="mono-sm" style={{ color: colorOf(ln.node.status) }}>
-                      {glyphOf(ln.node.status)}
+                      <StatusMark status={ln.node.status} node={ln.node} />
                     </span>
                     <span className="slice-row-title">{ln.node.title}</span>
                   </div>

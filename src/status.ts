@@ -1,69 +1,56 @@
 // Johannes Itten x Fibonacci pure monochrome obsidian grammar.
-// Status is form and tone, the same in every view: what needs attention is brighter than what is
-// finished. Open work is a filled circle, finished work a hollow dark ring, finished outside main a
-// half circle, work under way a target that breathes. The sole color accent of the UI is the alert:
-//   - Muted terracotta (#c87478): alert (needs_fix / blocked / failed)
-export type StatusShape = "solid" | "half" | "hollow" | "target" | "diamond" | "dashed" | "cross";
+// Status is form and tone, the same in every view (drawn by engine/nodeMark.ts): waiting is an empty
+// outline, every step adds a ring, main is filled dark. Colour is only for work that needs a hand.
+export const ALERT = "#d6905a";
+
+/** open: outline; second, third: rings inside it; main: filled; waits: dashed outline; cross: closed without work */
+export type StatusMark = "open" | "second" | "third" | "main" | "waits" | "cross";
 
 export type StatusMeta = {
   color: string;
-  glyph: string;
-  shape: StatusShape;
+  mark: StatusMark;
   group: "active" | "done" | "pending" | "alert" | "closed";
-  label: string;
 };
+
+const waiting: StatusMeta = { color: "#cdd1da", mark: "open", group: "pending" };
+const inWork: StatusMeta = { color: "#f6f8fc", mark: "second", group: "active" };
+const outsideMain: StatusMeta = { color: "#a0a4ae", mark: "third", group: "done" };
+const inMain: StatusMeta = { color: "#858993", mark: "main", group: "done" };
+// Thrown back to the second ring
+const needsHand: StatusMeta = { color: ALERT, mark: "second", group: "alert" };
+// Waits for a time, a condition or a word: no alarm
+const putOff: StatusMeta = { color: "#b9bdc7", mark: "waits", group: "pending" };
+const dropped: StatusMeta = { color: "#7f838d", mark: "cross", group: "closed" };
 
 export const STATUS_META: Record<string, StatusMeta> = {
-  // Active agent (pure breathing luminous white — motion > color!)
-  claimed: { color: "#f6f8fc", glyph: "◉", shape: "target", group: "active", label: "claimed" },
-  in_progress: { color: "#f6f8fc", glyph: "◉", shape: "target", group: "active", label: "in_progress" },
-  running: { color: "#f6f8fc", glyph: "◉", shape: "target", group: "active", label: "running" },
-  // Alert (sole terracotta accent — red actually commands attention)
-  needs_fix: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "needs_fix" },
-  blocked: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "blocked" },
-  failed: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "failed" },
-  // Finished: a hollow ring, quiet as a whole (see haloOf)
-  verified: { color: "#a0a4ae", glyph: "◐", shape: "half", group: "done", label: "verified" },
-  done_worktree: { color: "#a0a4ae", glyph: "◐", shape: "half", group: "done", label: "done_worktree" },
-  done_main: { color: "#858993", glyph: "○", shape: "hollow", group: "done", label: "done_main" },
-  done: { color: "#858993", glyph: "○", shape: "hollow", group: "done", label: "done" },
-  // Waiting: a filled circle, lighter than anything finished and still
-  recon_done: { color: "#cdd1da", glyph: "●", shape: "solid", group: "pending", label: "recon_done" },
-  scout_recon: { color: "#cdd1da", glyph: "●", shape: "solid", group: "pending", label: "scout_recon" },
-  pending: { color: "#cdd1da", glyph: "●", shape: "solid", group: "pending", label: "pending" },
-  queued: { color: "#cdd1da", glyph: "●", shape: "solid", group: "pending", label: "queued" },
-  // Deferred / Capsule (dashed ring)
-  hold: { color: "#b9bdc7", glyph: "◌", shape: "dashed", group: "pending", label: "hold" },
-  // Closed without work (quiet ash cross)
-  cancelled: { color: "#7f838d", glyph: "×", shape: "cross", group: "closed", label: "cancelled" },
-  superseded: { color: "#7f838d", glyph: "×", shape: "cross", group: "closed", label: "superseded" },
+  pending: waiting,
+  queued: waiting,
+  recon_done: waiting,
+  scout_recon: waiting,
+  claimed: inWork,
+  in_progress: inWork,
+  running: inWork,
+  verified: outsideMain,
+  done_worktree: outsideMain,
+  done_main: inMain,
+  done: inMain,
+  needs_fix: needsHand,
+  failed: needsHand,
+  blocked: putOff,
+  hold: putOff,
+  cancelled: dropped,
+  superseded: dropped,
 };
 
-const FALLBACK: StatusMeta = {
-  color: "#cdd1da",
-  glyph: "●",
-  shape: "solid",
-  group: "pending",
-  label: "unknown",
-};
-
-export const metaOf = (status: string): StatusMeta => STATUS_META[status] ?? FALLBACK;
+export const metaOf = (status: string): StatusMeta => STATUS_META[status] ?? waiting;
 
 /** Tone of the status as text: at least 4.5:1 on the dark panels, so finished work stays readable. */
 export const colorOf = (status: string): string => metaOf(status).color;
-export const glyphOf = (status: string): string => metaOf(status).glyph;
-export const shapeOf = (status: string): StatusShape => metaOf(status).shape;
-
-/** Tone of the core on the map: accepted and closed work goes darker there than its text may. */
-export const coreOf = (status: string): string => {
-  const { group, shape, color } = metaOf(status);
-  return group === "closed" || (group === "done" && shape === "hollow") ? "#5f636d" : color;
-};
 
 /** Strength of everything drawn around the core (child ring, priority, pin, title). */
 export const haloOf = (status: string): number => {
-  const { group, shape } = metaOf(status);
-  if (shape === "half") return 0.6;
+  const { group, mark } = metaOf(status);
+  if (mark === "third") return 0.6;
   return { active: 1, alert: 1, pending: 0.9, done: 0.36, closed: 0.3 }[group];
 };
 

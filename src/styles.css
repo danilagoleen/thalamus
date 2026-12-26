@@ -582,6 +582,11 @@ body,
   background: rgba(210, 226, 238, 0.09);
 }
 
+.status-mark {
+  flex: none;
+  vertical-align: -2px;
+}
+
 .drop-glyph {
   flex: none;
   font-family: var(--mono);

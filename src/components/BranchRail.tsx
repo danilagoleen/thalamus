@@ -5,7 +5,8 @@ import {
   type LayoutNode,
   type MaceLayout,
 } from "../engine/maceLayout";
-import { colorOf, glyphOf } from "../status";
+import { colorOf } from "../status";
+import StatusMark from "./StatusMark";
 
 type Props = {
   layout: MaceLayout;
@@ -86,7 +87,7 @@ export default function BranchRail({
                 title={item.node.title}
               >
                 <span style={{ color: colorOf(item.node.status) }}>
-                  {glyphOf(item.node.status)}
+                  <StatusMark status={item.node.status} node={item.node} size={11} />
                 </span>{" "}
                 {clip(item.node.title, item.id === ln.id ? 26 : 18)}
                 {item.subtreeSize > 1 && (
@@ -144,7 +145,7 @@ export default function BranchRail({
                     }}
                   >
                     <span style={{ color: colorOf(ch.node.status) }}>
-                      {glyphOf(ch.node.status)}
+                      <StatusMark status={ch.node.status} node={ch.node} size={11} />
                     </span>
                     <span className="rail-kid-title">{ch.node.title}</span>
                     {ch.subtreeSize > 1 && (

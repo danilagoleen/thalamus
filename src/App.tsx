@@ -41,7 +41,8 @@ import {
   type SelectedEdge,
 } from "./engine/maceLayout";
 import type { TimeDirection } from "./engine/time";
-import { colorOf, glyphOf, priorityMeta } from "./status";
+import { colorOf, priorityMeta } from "./status";
+import StatusMark from "./components/StatusMark";
 import type {
   BoardInfo,
   Edge,
@@ -881,7 +882,7 @@ export default function App() {
                     onDoubleClick={() => openTaskWindow(ln.id)}
                   >
                     <span className="drop-glyph" style={{ color: colorOf(ln.node.status) }}>
-                      {glyphOf(ln.node.status)}
+                      <StatusMark status={ln.node.status} node={ln.node} />
                     </span>
                     <span className="drop-prio" style={{ color: priorityMeta(ln.node.priority).text }}>
                       P{ln.node.priority}
@@ -1103,7 +1104,7 @@ export default function App() {
         <div className="active-filters-strip">
           {statusFilter && (
             <button className="chip on" onClick={() => setStatusFilter("")}>
-              {glyphOf(statusFilter)} {statusFilter} ×
+              <StatusMark status={statusFilter} size={11} /> {statusFilter} ×
             </button>
           )}
           {domainFilter && (

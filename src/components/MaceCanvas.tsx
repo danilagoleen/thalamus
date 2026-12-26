@@ -40,7 +40,9 @@ import {
   HOUR_MS,
 } from "../engine/time";
 import { anchorOf, carryOver, settleBloom } from "../engine/liveMap";
-import { colorOf, coreOf, glyphOf, haloOf, isGoingOn, metaOf, priorityMeta, shapeOf, type StatusShape } from "../status";
+import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
+import { drawMark, kindOf, markLayers, markRadius, nodeLight, pointBefore, roomAround } from "../engine/nodeMark";
+import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
 
@@ -232,86 +234,6 @@ function sampleProjectSpineX(
 
 /** Ring of a task with children: one quiet tone, so that a waiting parent is not taken for work under way. */
 const HUB_RING = "rgba(176, 180, 190, 0.42)";
-
-/**
- * Form-over-Color node core glyph: communicates status via shape & fill rather than rainbow color.
- */
-function drawNodeShape(
-  ctx: CanvasRenderingContext2D,
-  sx: number,
-  sy: number,
-  r: number,
-  shape: StatusShape,
-  fill: string,
-) {
-  if (shape === "solid") {
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.arc(sx, sy, r, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (shape === "half") {
-    ctx.fillStyle = "#08090c";
-    ctx.beginPath();
-    ctx.arc(sx, sy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = fill;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.arc(sx, sy, r, 0, Math.PI);
-    ctx.fill();
-  } else if (shape === "hollow") {
-    ctx.fillStyle = "#08090c";
-    ctx.beginPath();
-    ctx.arc(sx, sy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = fill;
-    ctx.lineWidth = Math.max(1.25, r * 0.36);
-    ctx.stroke();
-  } else if (shape === "dashed") {
-    ctx.fillStyle = "#08090c";
-    ctx.beginPath();
-    ctx.arc(sx, sy, r + 0.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = fill;
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([2.2, 2]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  } else if (shape === "target") {
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.arc(sx, sy, Math.max(2.2, r * 0.65), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = fill;
-    ctx.lineWidth = 1.15;
-    ctx.beginPath();
-    ctx.arc(sx, sy, r + 2.2, 0, Math.PI * 2);
-    ctx.stroke();
-  } else if (shape === "diamond") {
-    const dr = r * 1.28;
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.moveTo(sx, sy - dr);
-    ctx.lineTo(sx + dr, sy);
-    ctx.lineTo(sx, sy + dr);
-    ctx.lineTo(sx - dr, sy);
-    ctx.closePath();
-    ctx.fill();
-  } else {
-    // cross (cancelled / superseded)
-    const cr = Math.max(2.2, r * 0.85);
-    ctx.strokeStyle = fill;
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(sx - cr, sy - cr);
-    ctx.lineTo(sx + cr, sy + cr);
-    ctx.moveTo(sx + cr, sy - cr);
-    ctx.lineTo(sx - cr, sy + cr);
-    ctx.stroke();
-  }
-}
 
 function clipLabel(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -1916,7 +1838,7 @@ export default function MaceCanvas({
       const hubHovered = hoverAlpha > 0.02 && hGlow.ids.has(hubId);
       const baseFan = 0.24;
       const fanAlpha =
-        hasSearch && !searchMatches?.has(hubId)
+        hasSearch && !hasFocus && !searchMatches?.has(hubId)
           ? 0.04
           : hubHighlighted
             ? baseFan * (1 - focusDim) + 0.48 * focusDim
@@ -2002,7 +1924,7 @@ export default function MaceCanvas({
         : Math.min(0.46, (tier === "countries" ? 0.22 : 0.26) + massLumBoost);
       const alpha = isSelectedBranch
         ? 0.94
-        : hasSearch
+        : hasSearch && !hasFocus
           ? 0.10
           : inLin
             ? restAlpha * (1 - focusDim) + 0.78 * focusDim
@@ -2213,8 +2135,8 @@ export default function MaceCanvas({
       // Directional arrowhead near target endpoint
       const ang = Math.atan2(by - c2y, bx - c2x);
       const aLen = isExactSelected ? 7 : 6;
-      const tipX = bx - Math.cos(ang) * 7;
-      const tipY = by - Math.sin(ang) * 7;
+      const tipX = bx - Math.cos(ang) * 9;
+      const tipY = by - Math.sin(ang) * 9;
       ctx.fillStyle = isExactSelected ? "#ffffff" : `rgba(${st.rgb}, ${Math.min(0.96, alpha * 1.25)})`;
       ctx.beginPath();
       ctx.moveTo(tipX, tipY);
@@ -2289,9 +2211,16 @@ export default function MaceCanvas({
         pts = traceRoute(route);
       }
       ctx.stroke();
-      const ang = Math.atan2(by - c2y, bx - c2x);
-      const tipX = bx - Math.cos(ang) * 9;
-      const tipY = by - Math.sin(ang) * 9;
+      // The arrow stops before the wedge of a pin, on the line itself
+      const pinned = b.node.has_pin && metaOf(b.node.status).group !== "closed";
+      let ang = Math.atan2(by - c2y, bx - c2x);
+      let tipX = bx - Math.cos(ang) * 9;
+      let tipY = by - Math.sin(ang) * 9;
+      if (pinned) {
+        const tip = pointBefore(pts, 17);
+        [tipX, tipY] = tip.at;
+        ang = tip.angle;
+      }
       ctx.fillStyle = exact ? "#ffffff" : `rgba(${rgb}, ${alpha})`;
       ctx.beginPath();
       ctx.moveTo(tipX, tipY);
@@ -2395,6 +2324,16 @@ export default function MaceCanvas({
       renderNodes.push(ln);
     }
 
+    // Marks grow only as far as their neighbours let them; the background does not press on an open group
+    const roomOf = roomAround(
+      (focusBloom || cam.zoom >= 0.55 ? renderNodes : [])
+        .filter((ln) => !focusBloom || focusBloom.targets.has(ln.id))
+        .map((ln) => {
+          const p = worldPosOf(ln);
+          return { id: ln.id, x: toScreenX(p.x, cam, w), y: toScreenY(p.y, cam, h) };
+        }),
+    );
+
     // Open work lies on top of the finished
     if (!isStreets) renderNodes.sort((a, b) => haloOf(a.node.status) - haloOf(b.node.status));
     if (isStreets) {
@@ -2427,13 +2366,17 @@ export default function MaceCanvas({
       const isHoverNeighbor = hoverAlpha > 0.02 && hGlow.ids.has(ln.id);
       const inScope = !hasScopeLens || matchesScopeLens(ln);
       // CRITICAL: dim NEVER triggers from hover! Only explicit click focus, search, or scope lens.
-      const dim =
-        (hasFocus && !inLin) ||
-        (hasSearch && !isHit && !isFocus && !isSelected) ||
-        (hasScopeLens && !inScope && !isFocus && !isSelected);
-      const pMeta = priorityOf(ln);
-      const stColor = coreOf(ln.node.status);
-      const stShape = shapeOf(ln.node.status);
+      const { dim, alpha: light } = nodeLight({
+        isPicked: isFocus || isSelected,
+        isHovered,
+        hasFocus,
+        inGroup: inLin,
+        hasSearch,
+        isHit,
+        outOfScope: hasScopeLens && !inScope,
+        focusDim,
+        rest: orderBloom ? 0.07 : 0.16,
+      });
       const halo = haloOf(ln.node.status);
       const goesOn = ln.isActiveAgent && isGoingOn(ln.node.status, ln.node.updated_at, nowMs);
 
@@ -2482,28 +2425,19 @@ export default function MaceCanvas({
       }
 
       const scaleFactor = Math.max(0.55, Math.min(1.3, Math.sqrt(cam.zoom)));
-      const ringR = ln.directChildrenCount > 0 ? ln.ringRadius * scaleFactor : 0;
-      const coreR =
-        ln.directChildrenCount > 0
-          ? Math.max(3.3, Math.min(7.5, 3.0 + Math.sqrt(ln.directChildrenCount) * 1.05))
-          : ln.node.has_pin || ln.node.priority <= 1
-            ? 4.0
-            : ln.node.priority >= 4
-              ? 2.4
-              : 3.0;
+      const coreR = markRadius({
+        children: ln.directChildrenCount,
+        priority: ln.node.priority,
+        over: ["done", "closed"].includes(metaOf(ln.node.status).group),
+        opened: inBloom || isFocus || isSelected,
+        zoom: cam.zoom,
+        room: roomOf.get(ln.id) ?? 0,
+      });
+      // The ring of children keeps off the mark, or it would read as one more step of the work
+      const ringR = ln.directChildrenCount > 0 ? Math.max(coreR + 4, ln.ringRadius * scaleFactor) : 0;
 
       ctx.save();
-      const smoothDimAlpha = pMeta.alpha * (1 - focusDim) + (orderBloom ? 0.07 : 0.16) * focusDim;
-      ctx.globalAlpha =
-        isFocus || isSelected || isHovered
-          ? 1
-          : hasSearch && !isHit
-            ? 0.16
-            : hasScopeLens && !inScope
-              ? 0.16
-              : hasFocus && !inLin
-                ? smoothDimAlpha
-                : pMeta.alpha;
+      ctx.globalAlpha = light;
 
       const coreAlpha = ctx.globalAlpha;
       // Calm Hover smooth luminous halo (zero strobe — illuminates hovered node + direct neighbors softly!)
@@ -2578,23 +2512,9 @@ export default function MaceCanvas({
         ctx.setLineDash([]);
       }
 
-      // Pinned task diamond halo
-      if (ln.node.has_pin && !dim) {
-        const dr = Math.max(coreR + 4.8, ringR + 4);
-        ctx.strokeStyle = "rgba(232, 234, 240, 0.68)";
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy - dr);
-        ctx.lineTo(sx + dr, sy);
-        ctx.lineTo(sx, sy + dr);
-        ctx.lineTo(sx - dr, sy);
-        ctx.closePath();
-        ctx.stroke();
-      }
-
-      // Form-over-Color status core glyph (solid ● / hollow ○ / target ◉ / diamond ◆ / dashed ◌ / cross ×)
+      // The task itself: kind, state and pin in one mark
       ctx.globalAlpha = coreAlpha;
-      drawNodeShape(ctx, sx, sy, coreR, stShape, stColor);
+      drawMark(ctx, sx, sy, markLayers(kindOf(ln.node), ln.node.status, Boolean(ln.node.has_pin), coreR));
       // The picked task gets its own static mark (corners), never the light of live work
       if (isFocus || isSelected) {
         const m = Math.max(coreR, ringR) + 7;
@@ -2710,7 +2630,8 @@ export default function MaceCanvas({
             : isFocus || isSelected || isPulled || (hasFocus && inLin && ln.directChildrenCount >= 1),
           isHovered,
         });
-        nodeByChampId.set(ln.id, { ln, sx, sy, r: rMax });
+        // A title keeps clear of everything drawn around the task, the light of live work included
+        nodeByChampId.set(ln.id, { ln, sx, sy, r: Math.max(rMax, goesOn || isPulled ? coreR + 6.5 : 0) });
       }
     }
 
@@ -2756,7 +2677,7 @@ export default function MaceCanvas({
       const pTagW = ctx.measureText(pTag).width + 5;
 
       ctx.fillStyle = stColor;
-      ctx.fillText(glyphOf(ln.node.status), padL + pTagW, cy0 + 12.5);
+      drawMark(ctx, padL + pTagW + 4, cy0 + 12, markLayers(kindOf(ln.node), ln.node.status, false, 5));
 
       ctx.font = `${isFocus || ln.node.priority <= 1 ? 600 : 500} 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
       ctx.fillStyle = isFocus ? "#ffffff" : colorOf(ln.node.status);
@@ -2969,7 +2890,7 @@ export default function MaceCanvas({
       const ly = sy;
       const bx0 = lx - 4;
       const by0 = ly - fontSize * 0.85;
-      const bx1 = lx + tw + 8;
+      const bx1 = lx + tw + (preferLeft ? 3 : 8);
       const by1 = ly + fontSize * 0.85 + (isFocus ? 14 : 2);
 
       if (bx0 < RULER_W + 4 || bx1 > w - 10 || by0 < 54 || by1 > h - 46) continue;
@@ -3007,7 +2928,7 @@ export default function MaceCanvas({
         const waits = orderSteps?.waitsFor.get(ln.id)?.map((id) => layout.byId.get(id)!);
         const sub = waits
           ? `waits for: ${clipLabel(titleOf(waits[0]), 34)}${waits.length > 1 ? ` +${waits.length - 1}` : ""}`
-          : `P${ln.node.priority} · ${glyphOf(ln.node.status)} ${ln.node.assigned_to || ln.node.status} · ${formatShortDate(ln.createdMs)}`;
+          : `P${ln.node.priority} · ${ln.node.assigned_to || ln.node.status} · ${formatShortDate(ln.createdMs)}`;
         ctx.font = '9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = "rgba(176, 180, 188, 0.86)";
         ctx.fillText(sub, lx, ly + fontSize + 1.5);
@@ -4182,8 +4103,9 @@ export default function MaceCanvas({
               P{hoveredNode.node.priority}
             </span>
             <span style={{ color: colorOf(hoveredNode.node.status) }}>
-              {glyphOf(hoveredNode.node.status)} {hoveredNode.node.status}
+              <StatusMark status={hoveredNode.node.status} node={hoveredNode.node} /> {hoveredNode.node.status}
             </span>
+            {kindOf(hoveredNode.node) !== "code" && <span>· {kindOf(hoveredNode.node)}</span>}
             <span>· {hoveredNode.project}</span>
             {hoveredNode.node.assigned_to && <span>· {hoveredNode.node.assigned_to}</span>}
             <span>· {formatDateTime(hoveredNode.createdMs)}</span>

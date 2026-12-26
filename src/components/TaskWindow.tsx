@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import type { MaceLayout } from "../engine/maceLayout";
 import { formatDateTime, formatDuration, parseTaskTime } from "../engine/time";
-import { colorOf, glyphOf } from "../status";
+import { colorOf } from "../status";
+import StatusMark from "./StatusMark";
 import type { TaskDetail } from "../types";
 
 export type OpenWindowState = {
@@ -169,7 +170,7 @@ export default function TaskWindow({
 
             <div className="pill-row">
               <span className="pill" style={{ borderColor: colorOf(status), color: colorOf(status) }}>
-                {glyphOf(status)} {status}
+                <StatusMark status={status} node={ln?.node} /> {status}
               </span>
               {priority !== undefined && priority !== null && (
                 <span className="pill muted">P{String(priority)}</span>
@@ -237,7 +238,7 @@ export default function TaskWindow({
                           onDoubleClick={() => onOpenWindow(c.id)}
                         >
                           <span style={{ color: colorOf(c.node.status) }}>
-                            {glyphOf(c.node.status)}
+                            <StatusMark status={c.node.status} node={c.node} size={11} />
                           </span>{" "}
                           {c.node.title}
                         </button>
