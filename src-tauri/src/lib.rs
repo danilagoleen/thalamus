@@ -3,28 +3,26 @@ mod snapshot;
 
 use db::BoardState;
 use serde_json::Value;
-use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, MenuItemKind};
 use tauri::{Emitter, State};
 
-fn with_board<T>(
+fn install(
     state: &State<'_, BoardState>,
-    f: impl FnOnce(&db::Board) -> Result<T, String>,
-) -> Result<T, String> {
-    let guard = state.0.lock().map_err(|e| e.to_string())?;
-    let board = guard.as_ref().ok_or("no board open")?;
-    f(board)
-}
-
-fn install(board: db::Board, state: &State<'_, BoardState>) -> Result<Value, String> {
+    ticket: db::Ticket,
+    board: db::Board,
+) -> Result<Value, String> {
     let info = db::info(&board)?;
-    *state.0.lock().map_err(|e| e.to_string())? = Some(board);
+    state.install(board, ticket)?;
     Ok(info)
 }
 
-#[tauri::command]
+// Every command that touches the board runs beside the main thread: a big board takes most of a
+// second to read, and the window must not stand still meanwhile.
+
+#[tauri::command(async)]
 fn open_board(path: String, state: State<'_, BoardState>) -> Result<Value, String> {
-    install(db::open(&path)?, &state)
+    let ticket = state.opening();
+    install(&state, ticket, db::open(&path)?)
 }
 
 /// A board named on the command line: `THALAMUS /path/to/task_board.db`.
@@ -33,54 +31,56 @@ fn startup_board() -> Option<String> {
     std::env::args().nth(1).filter(|a| std::path::Path::new(a).is_file())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_demo_board(state: State<'_, BoardState>) -> Result<Value, String> {
-    install(db::open_demo()?, &state)
+    let ticket = state.opening();
+    install(&state, ticket, db::open_demo()?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_tree(state: State<'_, BoardState>) -> Result<Value, String> {
-    with_board(&state, db::tree)
+    state.with(db::tree)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_task(id: String, state: State<'_, BoardState>) -> Result<Value, String> {
-    with_board(&state, |board| db::task(board, &id))
+    state.with(|board| db::task(board, &id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_pins(state: State<'_, BoardState>) -> Result<Value, String> {
-    with_board(&state, db::pins)
+    state.with(db::pins)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_notifications(limit: Option<i64>, state: State<'_, BoardState>) -> Result<Value, String> {
-    with_board(&state, |board| db::notifications(board, limit.unwrap_or(60)))
+    state.with(|board| db::notifications(board, limit.unwrap_or(60)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search(query: String, state: State<'_, BoardState>) -> Result<Value, String> {
-    with_board(&state, |board| db::search(board, &query))
+    state.with(|board| db::search(board, &query))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_board_revision(state: State<'_, BoardState>) -> Result<String, String> {
-    with_board(&state, |board| Ok(db::revision(board)))
+    state.with(|board| Ok(db::revision(board)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reload_board(state: State<'_, BoardState>) -> Result<Value, String> {
-    let path = with_board(&state, |board| Ok(board.path.clone()))?;
-    install(db::open(&path)?, &state)
+    let ticket = state.rereading();
+    let path = state.with(|board| Ok(board.path.clone()))?;
+    install(&state, ticket, db::open(&path)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_semantic_pairs(
     min_cos: Option<f32>,
     top_k: Option<usize>,
     state: State<'_, BoardState>,
 ) -> Result<Value, String> {
-    with_board(&state, |board| {
+    state.with(|board| {
         db::semantic_pairs(board, min_cos.unwrap_or(0.44), top_k.unwrap_or(4))
     })
 }
@@ -109,7 +109,7 @@ pub fn run() {
         .on_menu_event(|app, event| {
             let _ = app.emit("menu", event.id().as_ref());
         })
-        .manage(BoardState(Mutex::new(None)))
+        .manage(BoardState::default())
         .invoke_handler(tauri::generate_handler![
             open_board,
             startup_board,
