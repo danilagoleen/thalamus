@@ -3133,7 +3133,7 @@ export default function MaceCanvas({
       ctx.fillText(hasOrder ? "height = order, not date  →" : "no order set: height = nesting", 0, -7);
       ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = "rgba(188, 192, 202, 0.80)";
-      ctx.fillText(hasOrder ? "arrow: comes next · plain line: nesting · in a row: older is lower" : "plain line: nesting, not order · in a row: older is lower", 0, 10);
+      ctx.fillText(hasOrder ? "arrow: comes next · plain line: nesting · children of one parent: older is lower" : "plain line: nesting, not order · children of one parent: older is lower", 0, 10);
       ctx.restore();
     }
     for (const tk of orderBloom ? [] : ticks) {

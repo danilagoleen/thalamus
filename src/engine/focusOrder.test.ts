@@ -39,6 +39,30 @@ const expectOrdered = (o: Order) => {
   }
 };
 
+/** Crossings between the links of a group, drawn along their bends; links with a common end do not count. */
+const crossingsOf = (o: Order) => {
+  let crossings = 0;
+  const lines = [
+    ...o.orderEdges.map((e) => [e.before, e.after]),
+    ...o.nesting.map((n) => [n.parentId, n.childId]),
+  ].map(([p, q]) => {
+    const [lo, hi] = o.targets.get(p)!.y > o.targets.get(q)!.y ? [p, q] : [q, p];
+    return { ends: [p, q], pts: [o.targets.get(lo)!, ...(o.routes.get(`${lo}|${hi}`) ?? []), o.targets.get(hi)!] };
+  });
+  type P = { x: number; y: number };
+  const turn = (p: P, q: P, r: P) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const meet = (p: P, q: P, r: P, t: P) => turn(p, q, r) * turn(p, q, t) < 0 && turn(r, t, p) * turn(r, t, q) < 0;
+  lines.forEach((k, i) => {
+    for (const m of lines.slice(i + 1)) {
+      if (k.ends.some((e) => m.ends.includes(e))) continue;
+      for (let u = 1; u < k.pts.length; u++) {
+        for (let v = 1; v < m.pts.length; v++) if (meet(k.pts[u - 1], k.pts[u], m.pts[v - 1], m.pts[v])) crossings++;
+      }
+    }
+  });
+  return crossings;
+};
+
 describe("switch off: the map is the same as before the order view", () => {
   const tree = (demo as unknown as { tree: TreeAnswer }).tree;
   const round = (n: number) => n.toFixed(3);
@@ -230,24 +254,7 @@ describe("order view: X is belonging, solved from the weights of the map", () =>
         .map(([x, y]) => dep(`n${y}`, `n${x}`));
       const o = computeFocusOrderTargets(lay(nodes, edges), ["n0"])!;
       expectOrdered(o);
-      const lines = [
-        ...o.orderEdges.map((e) => [e.before, e.after]),
-        ...o.nesting.map((n) => [n.parentId, n.childId]),
-      ].map(([p, q]) => {
-        const [lo, hi] = pos(o, p).y > pos(o, q).y ? [p, q] : [q, p];
-        return { ends: [p, q], pts: [pos(o, lo), ...(o.routes.get(`${lo}|${hi}`) ?? []), pos(o, hi)] };
-      });
-      type P = { x: number; y: number };
-      const turn = (p: P, q: P, r: P) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
-      const meet = (p: P, q: P, r: P, t: P) => turn(p, q, r) * turn(p, q, t) < 0 && turn(r, t, p) * turn(r, t, q) < 0;
-      lines.forEach((k, i) => {
-        for (const m of lines.slice(i + 1)) {
-          if (k.ends.some((e) => m.ends.includes(e))) continue;
-          for (let u = 1; u < k.pts.length; u++) {
-            for (let v = 1; v < m.pts.length; v++) if (meet(k.pts[u - 1], k.pts[u], m.pts[v - 1], m.pts[v])) crossings++;
-          }
-        }
-      });
+      crossings += crossingsOf(o);
     }
     expect(crossings).toBeLessThanOrEqual(177); // 197 and more without the two starts or the swaps
   });
@@ -502,9 +509,10 @@ const expectNoTouch = (o: Order) => {
 };
 const expectElderLower = (o: Order, layout: ReturnType<typeof lay>) => {
   const born = (id: string) => layout.byId.get(id)!.createdMs;
+  const mates = (a: string, b: string) => layout.byId.get(a)!.parentId !== null && layout.byId.get(a)!.parentId === layout.byId.get(b)!.parentId;
   for (const row of rowsOf(o)) {
     for (const a of row) for (const b of row) {
-      if (born(a) < born(b)) expect(o.targets.get(a)!.y, `${a} not above ${b}`).toBeGreaterThanOrEqual(o.targets.get(b)!.y);
+      if (mates(a, b) && born(a) < born(b)) expect(o.targets.get(a)!.y, `${a} not above ${b}`).toBeGreaterThanOrEqual(o.targets.get(b)!.y);
     }
   }
 };
@@ -513,7 +521,7 @@ const expectRowsApart = (o: Order) => {
   for (let i = 1; i < ys.length; i++) expect(Math.min(...ys[i - 1]) - Math.max(...ys[i])).toBeGreaterThanOrEqual(39);
 };
 
-describe("order view: inside one row the earlier task stands a little lower", () => {
+describe("order view: inside one cluster the earlier task stands a little lower", () => {
   it("in both cases, with an order and with nesting only; rows never meet and nobody is covered", () => {
     for (let seed = 1; seed <= 25; seed++) {
       const { nodes, edges } = grove(seed);
@@ -535,6 +543,89 @@ describe("order view: inside one row the earlier task stands a little lower", ()
     expect(y("a")).toBeGreaterThan(y("b"));
     expect(y("b")).toBeGreaterThan(y("c"));
     expect(y("a") - y("c")).toBeLessThanOrEqual((y("r") - y("a")) / 2);
+  });
+
+  it("heights of different clusters say nothing about time: each has its own full shift, a single task the middle", () => {
+    const day = (d: number) => new Date(Date.parse("2026-10-01T00:00:00Z") + d * 86_400_000).toISOString();
+    const kid = (id: string, parent_id: string, d: number) => node(id, { parent_id, created_at: day(d) });
+    const nodes = [node("r"), kid("p", "r", 1), kid("q", "r", 2), kid("s", "r", 3)];
+    // the whole cluster of p is older than the whole cluster of q
+    nodes.push(kid("p1", "p", 4), kid("p2", "p", 5), kid("q1", "q", 40), kid("q2", "q", 41), kid("s1", "s", 60));
+    const o = computeFocusOrderTargets(lay(nodes, []), ["r"])!;
+    const y = (id: string) => o.targets.get(id)!.y;
+    expect(y("p1")).toBeGreaterThan(y("p2"));
+    expect(y("q1")).toBeCloseTo(y("p1"), 6);
+    expect(y("q2")).toBeCloseTo(y("p2"), 6);
+    expect(y("s1")).toBeCloseTo((y("p1") + y("p2")) / 2, 6);
+  });
+
+  it("a small cluster stands in the middle of a row that a big one makes high", () => {
+    const born = (i: number) => `2026-10-${String(i + 10)}T00:00:00Z`;
+    const nodes = [node("r"), node("p", { parent_id: "r" }), node("q", { parent_id: "r" })];
+    for (let i = 0; i < 12; i++) nodes.push(node(`p${i}`, { parent_id: "p", created_at: born(i) }));
+    nodes.push(node("q0", { parent_id: "q", created_at: born(0) }), node("q1", { parent_id: "q", created_at: born(1) }));
+    const o = computeFocusOrderTargets(lay(nodes, []), ["r"])!;
+    const middle = (a: string, b: string) => (o.targets.get(a)!.y + o.targets.get(b)!.y) / 2;
+    expect(middle("q0", "q1")).toBeCloseTo(middle("p0", "p11"), 6);
+  });
+});
+
+describe("order view: a link goes around a foreign cluster", () => {
+  const tangled = (size: number, seed: number) => {
+    let s = seed * 7919 + size;
+    const rnd = (n: number) => (s = (s * 48271) % 2147483647) % n;
+    const born = () => new Date(Date.parse("2026-10-01T00:00:00Z") + rnd(60) * 86_400_000).toISOString();
+    const nodes = [node("n0", { created_at: "2026-10-01T00:00:00Z" })];
+    for (let i = 1; i < size; i++) {
+      const parent_id = `n${rnd(Math.min(i, 5))}`;
+      nodes.push(node(`n${i}`, { parent_id, created_at: born() }));
+    }
+    const edges = Array.from({ length: Math.ceil(size / 7) }, () => [rnd(size), rnd(size)].sort((a, b) => a - b))
+      .filter(([a, b]) => a !== b)
+      .map(([a, b]) => dep(`n${b}`, `n${a}`));
+    const layout = lay(nodes, edges);
+    return { layout, o: computeFocusOrderTargets(layout, ["n0"])! };
+  };
+  /** Links that go up between three or more children of a parent they do not belong to. */
+  const passesOf = ({ layout, o }: ReturnType<typeof tangled>) => {
+    const found: string[] = [];
+    const rows = rowsOf(o);
+    rows.forEach((row, r) => {
+      for (const parent of new Set(row.map((id) => layout.byId.get(id)!.parentId))) {
+        const xs = row.filter((id) => parent && layout.byId.get(id)!.parentId === parent).map((id) => o.targets.get(id)!.x);
+        if (xs.length < 3) continue;
+        for (const [key, bends] of o.routes) {
+          const [from, to] = key.split("|");
+          const bend = bends[r - rows.findIndex((ids) => ids.includes(from)) - 1];
+          if (!bend || from === parent || to === parent) continue;
+          if (bend.x > Math.min(...xs) && bend.x < Math.max(...xs)) found.push(`${key} through ${parent}`);
+        }
+      }
+    });
+    return found;
+  };
+
+  it("in a small tree like the live one, where it went straight through before", () => {
+    const small = tangled(14, 22);
+    expect(small.o.routes.has("n2|n7")).toBe(true); // the long link itself is still there
+    expect(passesOf(small)).toEqual([]); // 1.1.2: "n2|n7 through n1"
+    expectOrdered(small.o);
+  });
+
+  it("but goes freely between the children of its own parent: keeping out would only tangle it", () => {
+    let crossings = 0;
+    for (let seed = 1; seed <= 200; seed++) crossings += crossingsOf(tangled(20, seed).o);
+    expect(crossings).toBeLessThanOrEqual(50); // 95 when they count as foreign too
+  });
+
+  it("in many tangled trees passes are rare, and the order stays right", () => {
+    let passes = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const t = tangled(40, seed);
+      passes += passesOf(t).length;
+      expectOrdered(t.o);
+    }
+    expect(passes).toBeLessThanOrEqual(8); // 1.1.2: 16
   });
 });
 

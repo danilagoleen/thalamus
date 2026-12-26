@@ -7,7 +7,8 @@
  *   and gives way where one does (an open parent that waits for its child stands above it).
  * - Every other relation is counted on its task and stands at the side only for the picked one.
  * - Tasks in a cycle have no order between them: they share a row and their edges are reported.
- * Inside one row, and only there, the earlier created task stands a little lower (see rowLift).
+ * Inside one cluster (children of one parent in one row), and only there, the earlier created task
+ * stands a little lower (see clusterLift). Heights of different clusters say nothing about time.
  * X is belonging, solved from the weights the map already uses (see placeRows). No trunk and no
  * main parent is chosen: where the links branch the picture is a tree, where they meet it is not.
  * The main map is not touched: this only returns target positions, like the plain bloom.
@@ -55,6 +56,10 @@ const SIDES_ALL = 4;
 const SIDES_OPEN = 6;
 const SIDE_MARGIN = 280;
 const TITLE_ROOM = 240;
+/** So many children of one parent in one row are a cluster that a foreign link should go around. */
+const DENSE = 3;
+/** What a pass through such a cluster costs: as much as crossing two and a half plain nestings. */
+const PASS_COST = 25;
 
 /**
  * Which end of the edge comes first, or null when the predicate says nothing about order.
@@ -119,6 +124,7 @@ type Unit = {
   cols: string[][]; // tasks of one column stand above each other
   width: number; // in steps
   branch: string; // what it grows from: units of one branch stand closer
+  own: string[]; // clusters it may stand in: its brothers, and for a bend what its link begins or ends at
   x: number;
   at: number; // place in its row while neighbours are compared
 };
@@ -142,12 +148,94 @@ function spread(wanted: number[], weight: number[], offset: number[]): number[] 
 }
 
 /**
+ * What swaps of neighbours can not do: on the way round a wide cluster every single step may cost
+ * more than the last one. Here a long link takes the cheapest way through all its rows at once, and
+ * a task the cheapest place of its row, while everything else stands. Only a real gain moves anybody.
+ */
+function reroute(rows: Unit[][], drawn: Map<Unit, Pull[]>, chains: Unit[][], passes: (row: Unit[]) => number) {
+  type Seg = { a: number; b: number; c: number };
+  const number = (row: Unit[]) => row.forEach((u, i) => (u.at = i));
+  rows.forEach(number);
+  /** Links between row r and the next one, without those of the units that move. */
+  const segsOf = (r: number, moving: Set<Unit>) => {
+    const segs: Seg[] = [];
+    for (const u of rows[r] ?? []) {
+      if (moving.has(u)) continue;
+      for (const p of drawn.get(u) ?? []) {
+        if (p.to.row === r + 1 && !moving.has(p.to)) segs.push({ a: u.at, b: p.to.at, c: p.c });
+      }
+    }
+    return segs;
+  };
+  const meets = (segs: Seg[], a: number, b: number, c: number) => {
+    let sum = 0;
+    for (const s of segs) if ((s.a - a) * (s.b - b) < 0) sum += Math.sqrt(s.c * c);
+    return sum;
+  };
+  const without = (row: Unit[], u: Unit) => row.filter((v) => v !== u);
+  const into = (rest: Unit[], u: Unit, i: number) => [...rest.slice(0, i), u, ...rest.slice(i)];
+  /** Place i of a row that `u` has left stands between its members i-1 and i, in their old numbers. */
+  const slotAt = (rest: Unit[], i: number) =>
+    !rest.length ? 0 : i === 0 ? rest[0].at - 0.5 : i === rest.length ? rest[i - 1].at + 0.5 : (rest[i - 1].at + rest[i].at) / 2;
+  const slotX = (rest: Unit[], i: number) =>
+    !rest.length ? 0 : i === 0 ? rest[0].x - 1 : i === rest.length ? rest[i - 1].x + 1 : (rest[i - 1].x + rest[i].x) / 2;
+  const NEAR = 1e-4; // among equal ways the shorter one
+
+  const moveChain = (chain: Unit[]) => {
+    const moving = new Set(chain);
+    const low = drawn.get(chain[0])!.find((p) => p.to.row === chain[0].row - 1)!;
+    const high = drawn.get(chain[chain.length - 1])!.find((p) => p.to.row === chain[chain.length - 1].row + 1)!;
+    const c = low.c;
+    type Way = { cost: number; at: number; x: number; slot: number; from: Way | null };
+    let ways: Way[] = [{ cost: 0, at: low.to.at, x: low.to.x, slot: -1, from: null }];
+    const step = (segs: Seg[], at: number, x: number, slot: number, own: number): Way => {
+      let best: Way | null = null;
+      for (const w of ways) {
+        const cost = w.cost + own + meets(segs, w.at, at, c) + NEAR * Math.abs(x - w.x);
+        if (!best || cost < best.cost) best = { cost, at, x, slot, from: w };
+      }
+      return best!;
+    };
+    let now = 0;
+    let [at, x] = [low.to.at, low.to.x];
+    for (const u of chain) {
+      const segs = segsOf(u.row - 1, moving);
+      const rest = without(rows[u.row], u);
+      now += meets(segs, at, u.at, c) + passes(rows[u.row]) + NEAR * Math.abs(u.x - x);
+      [at, x] = [u.at, u.x];
+      const next: Way[] = [];
+      for (let i = 0; i <= rest.length; i++) next.push(step(segs, slotAt(rest, i), slotX(rest, i), i, passes(into(rest, u, i))));
+      ways = next;
+    }
+    const top = segsOf(chain[chain.length - 1].row, moving);
+    now += meets(top, at, high.to.at, c) + NEAR * Math.abs(high.to.x - x);
+    const end = step(top, high.to.at, high.to.x, -1, 0);
+    if (end.cost > now - 0.5) return false;
+    let way = end.from;
+    for (const u of [...chain].reverse()) {
+      u.x = way!.x;
+      rows[u.row] = into(without(rows[u.row], u), u, way!.slot);
+      way = way!.from;
+    }
+    for (const u of chain) number(rows[u.row]);
+    return true;
+  };
+
+  for (let turn = 0; turn < 4; turn++) {
+    let moved = false;
+    for (const chain of chains) moved = moveChain(chain) || moved;
+    if (!moved) break;
+  }
+}
+
+/**
  * X of every unit, in steps: a layered drawing (Sugiyama) over all the links at once.
  * `drawn` are links between neighbouring rows, they pull and must not cross;
  * `felt` are relations that are not drawn (semantic, related), they only pull.
- * Order of a row: fewer weighted crossings first, then a shorter weighted length.
+ * Order of a row: fewer weighted crossings and passes through foreign clusters first, then a
+ * shorter weighted length. `chains` are the bends of every long link, from its lower end up.
  */
-function placeRows(rows: Unit[][], drawn: Map<Unit, Pull[]>, felt: Map<Unit, Pull[]>) {
+function placeRows(rows: Unit[][], drawn: Map<Unit, Pull[]>, felt: Map<Unit, Pull[]>, chains: Unit[][]) {
   const settle = (row: Unit[], from: (u: Unit) => Pull[]) => {
     const wanted = row.map((u) => {
       let sum = 0;
@@ -200,10 +288,27 @@ function placeRows(rows: Unit[][], drawn: Map<Unit, Pull[]>, felt: Map<Unit, Pul
     return sum;
   };
   const number = (row: Unit[]) => row.forEach((u, i) => (u.at = i));
+  /** Price of the places in a row where something foreign stands between the children of one parent. */
+  const passes = (row: Unit[]) => {
+    const span = new Map<string, { from: number; to: number; n: number }>();
+    row.forEach((u, i) => {
+      if (!u.ids.length) return;
+      const s = span.get(u.branch);
+      if (s) [s.to, s.n] = [i, s.n + u.ids.length];
+      else span.set(u.branch, { from: i, to: i, n: u.ids.length });
+    });
+    let sum = 0;
+    for (const [branch, { from, to, n }] of span) {
+      if (n < DENSE) continue;
+      for (let i = from + 1; i < to; i++) if (!row[i].own.includes(branch)) sum += PASS_COST;
+    }
+    return sum;
+  };
   const lengthOf = (u: Unit) => all(u).reduce((sum, p) => sum + p.w * Math.abs(p.to.x - u.x), 0);
   const cost = () => {
     let cross = 0;
     for (let r = 1; r < rows.length; r++) cross += crossings(rows[r - 1], rows[r]);
+    for (const row of rows) cross += passes(row);
     let length = 0;
     for (const row of rows) for (const u of row) length += lengthOf(u);
     return { cross, length };
@@ -252,8 +357,12 @@ function placeRows(rows: Unit[][], drawn: Map<Unit, Pull[]>, felt: Map<Unit, Pul
       kept = rows.map((row) => [...row]);
     }
   }
-  // The order is final: pull every link as short as the distances allow.
   kept.forEach((row, r) => (rows[r] = row));
+  if (best.cross > 1e-9) {
+    reroute(rows, drawn, chains, passes);
+    best = cost();
+  }
+  // The order is final: pull every link as short as the distances allow.
   for (const row of rows) put(settle(row, all));
   for (let turn = 0; turn < 40; turn++) {
     for (let k = 0; k < rows.length; k++) {
@@ -349,14 +458,16 @@ function drawnSides(layout: MaceLayout, id: string): Edge[] {
 }
 
 /**
- * Height inside one row: the earlier created task stands lower, by its place in the row and not by
- * the length of time. Creation is the one time mark every task has and that never changes later.
- * The lift ends well below the next row, so it can not turn an order edge round.
+ * Height inside one cluster: the earlier created child stands lower, by its place among its brothers
+ * and not by the length of time. Creation is the one time mark every task has and that never changes
+ * later. The cluster is centred in its row, a task without brothers stands in the middle, and the
+ * lift ends well below the next row, so it can not turn an order edge round.
  */
-function rowLift(layout: MaceLayout, row: string[], height: number): Map<string, number> {
+function clusterLift(layout: MaceLayout, cluster: string[], height: number, room: number): Map<string, number> {
   const born = (id: string) => layout.byId.get(id)!.createdMs;
-  const sorted = [...row].sort((a, b) => born(a) - born(b) || (a < b ? -1 : 1));
-  return new Map(sorted.map((id, i) => [id, sorted.length > 1 ? (height * i) / (sorted.length - 1) : 0]));
+  const sorted = [...cluster].sort((a, b) => born(a) - born(b) || (a < b ? -1 : 1));
+  const low = (room - height) / 2;
+  return new Map(sorted.map((id, i) => [id, sorted.length > 1 ? low + (height * i) / (sorted.length - 1) : room / 2]));
 }
 
 export function computeFocusOrderTargets(
@@ -528,16 +639,22 @@ export function computeFocusOrderTargets(
     if (isLeaf) leaves.set(p, [...(leaves.get(p) ?? []), id]);
     else alone.push(id);
   }
+  const heightFor = (n: number) => (n <= 3 ? ROW_LIFT : n <= 8 ? 1.5 * LINE_STEP : 2.5 * LINE_STEP);
   const rowHeight = ranks.map(() => ROW_LIFT);
-  for (const [p, { length: n }] of leaves) {
-    const r = rowOf(p) + 1;
-    rowHeight[r] = Math.max(rowHeight[r], n <= 3 ? ROW_LIFT : n <= 8 ? 1.5 * LINE_STEP : 2.5 * LINE_STEP);
+  for (const [p, { length: n }] of leaves) rowHeight[rowOf(p) + 1] = Math.max(rowHeight[rowOf(p) + 1], heightFor(n));
+  const clusters = new Map<string, string[]>();
+  for (const id of middle) {
+    const k = `${rowOf(id)}|${parentIn(id) ?? id}`;
+    clusters.set(k, [...(clusters.get(k) ?? []), id]);
   }
   const lift = new Map<string, number>();
-  ranks.forEach((_, r) => {
-    for (const [id, y] of rowLift(layout, middle.filter((id) => rowOf(id) === r), rowHeight[r])) lift.set(id, y);
-  });
-  const addUnit = (list: string[], row: number, branch: string): Unit => {
+  for (const cluster of clusters.values()) {
+    const p = parentIn(cluster[0]);
+    const r = rowOf(cluster[0]);
+    const height = p && rowOf(p) + 1 === r ? heightFor(leaves.get(p)?.length ?? 0) : ROW_LIFT;
+    for (const [id, y] of clusterLift(layout, cluster, height, rowHeight[r])) lift.set(id, y);
+  }
+  const addUnit = (list: string[], row: number, branch: string, own = [branch]): Unit => {
     // Oldest first, each into the first column where it does not touch the one below
     const cols: string[][] = [];
     for (const id of [...list].sort((a, b) => lift.get(a)! - lift.get(b)!)) {
@@ -545,7 +662,7 @@ export function computeFocusOrderTargets(
       if (col) col.push(id);
       else cols.push([id]);
     }
-    const u: Unit = { ids: list, row, cols, width: cols.length || 0.4, branch, x: 0, at: 0 };
+    const u: Unit = { ids: list, row, cols, width: cols.length || 0.4, branch, own, x: 0, at: 0 };
     rows[row].push(u);
     for (const id of list) unitOf.set(id, u);
     return u;
@@ -584,7 +701,7 @@ export function computeFocusOrderTargets(
     let last = from;
     const own: Unit[] = [];
     for (let r = from.row + 1; r < to.row; r++) {
-      const bend = addUnit([], r, k);
+      const bend = addUnit([], r, k, [a, b]);
       // Straight between two bends first, then where a bend meets a task (Gansner et al. 1993)
       pull(drawn, last, bend, own.length ? w * 8 : w * 2, w);
       own.push(bend);
@@ -621,7 +738,7 @@ export function computeFocusOrderTargets(
       const [from, to] = k.split("|").map((id) => unitOf.get(id)!);
       for (const u of own) u.x = from.x + ((to.x - from.x) * (u.row - from.row)) / (to.row - from.row);
     }
-    const got = placeRows(rows, drawn, felt);
+    const got = placeRows(rows, drawn, felt, [...bends.values()]);
     if (!best || got.cross < best.cross - 1e-9 || (got.cross <= best.cross + 1e-9 && got.length < best.length)) {
       best = { ...got, xs: new Map(rows.flat().map((u) => [u, u.x])) };
     }
@@ -726,7 +843,7 @@ export function computeFocusOrderTargets(
 
 /**
  * The open group on a live re-read: who stood in it keeps the place, a newcomer takes a free one in
- * its row, between its elders and its juniors. When the order itself changed (a row split, or two
+ * its row, between its elder and its younger brothers. When the order itself changed (a row split, or two
  * joined), there is nothing to keep and the group is laid out anew.
  */
 export function settleOrder(
@@ -795,12 +912,15 @@ export function settleOrder(
     }
     let y: number;
     if (rows.has(row)) {
-      const mates = rows.get(row)!;
+      const parent = parentOf(layout, id);
+      const mates = parent ? rows.get(row)!.filter((m) => parentOf(layout, m) === parent) : [];
       const elders = mates.filter((m) => isElder(m, id)).map((m) => targets.get(m)!.y);
       const juniors = mates.filter((m) => !isElder(m, id)).map((m) => targets.get(m)!.y);
-      const above = juniors.length ? Math.max(...juniors) : Math.min(...elders);
-      const below = elders.length ? Math.min(...elders) : above;
-      y = (above + below) / 2;
+      if (mates.length) {
+        const above = juniors.length ? Math.max(...juniors) : Math.min(...elders);
+        const below = elders.length ? Math.min(...elders) : above;
+        y = (above + below) / 2;
+      } else y = (Math.min(...ys(row)) + Math.max(...ys(row))) / 2;
     } else if (row > high) {
       const beneath = Math.max(...[...rows.keys()].filter((r) => r < row));
       y = Math.min(...ys(beneath)) - ROW_GAP;

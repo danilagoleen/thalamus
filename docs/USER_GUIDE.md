@@ -55,7 +55,8 @@ Press `O`, or the last button of the arrows group. It changes only the picture; 
 - Left and right is belonging: tasks stand near what they are linked to, by the same weights as on the main map. No trunk is drawn on purpose: where the links branch you see a tree, where several branches meet you see them meet.
 - `next →` names the nearest step that the order confirms: what waits for the task in work, or, with nothing in work, the lowest task that waits for nothing. A picked task that waits says for what.
 - Other relations are folded into a number, `⇄3`; pick the task and they open beside it with a dashed line. What blocks a task is an order arrow and is never folded. A cycle shares one row and its arrows are terracotta.
-- Inside one row the task created earlier stands a little lower. The shift is small and never reaches the next row.
+- Among the children of one parent in one row the task created earlier stands a little lower. The shift is small and never reaches the next row. Heights of tasks with different parents say nothing about time.
+- A long link goes around a group of three or more tasks it does not belong to, where there is a way around.
 - A picked task with more than four side relations shows only the ones to open work, six at most. `⇄45` in its title counts the rest; all of them are in the task window. What a task waits for is never folded.
 - A tag that only repeats the project of the tree, such as `[HARNESS]` in HARNESS, is hidden. The task window keeps the full title and the ID. The date is in the preview.
 

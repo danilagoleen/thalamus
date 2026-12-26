@@ -109,7 +109,7 @@ no measure of its own and changes no data.
 | Weights | nesting 10; `depends_on`, `next_after`, `regression_of`, `supersedes` 6; `duplicate_of` 5; `related_to` 2; semantic pair `sim * 4.2` (titles when there are no vectors) | the same table, read from `MaceLayout.affinity` |
 | Mass (tasks in a branch) | balances the two sides, puts heavy trees near the axis, thickness of a branch | thickness, and `sqrt(log2(1 + mass))` on the nesting weight: a heavy branch is led straighter, so a trunk shows where there is one |
 | Length | not set, it follows from X and Y | up: number of rows. Sideways: as short as the weights and the distance between neighbours allow |
-| Crossings | not counted | counted with weights: barycentre turns and swaps of neighbours, from two starts (branches in the order of the map, branches seated by closeness); fewer crossings win, then the shorter total length |
+| Crossings | not counted | counted with weights: barycentre turns and swaps of neighbours, from two starts (branches in the order of the map, branches seated by closeness); a pass through a foreign cluster is counted with them; fewer crossings win, then the shorter total length |
 | Stability | same data, same picture | statuses and the picked task move nobody; the picked task keeps its place on the map |
 
 No main parent and no trunk is chosen: a task with several sources is placed by
@@ -117,12 +117,23 @@ all of them. A link longer than one row gets a free place in every row between.
 Leaves of one parent without an order of their own stand as one group; the lines
 of such a group are not an order.
 
-**Inside one row** the task created earlier stands lower, by its place among the tasks of the row
-and not by the length of time. Creation is the time mark because every task has it, it never changes
-later (`updated_at` would move a task on every write) and the main map uses the same one. The lift of
-a row is 34 units (up to 75 where leaves stand in several lines), the gap to the next row 80, so an
-order edge can not be turned round. It works the same without any order edge: 363 of 418 trees of the
-live board (26.12.2026) have none, there a row is a level of nesting. This is a hypothesis on trial.
+**Inside one cluster** (children of one parent in one row), and only there, the task created earlier
+stands lower, by its place among its brothers and not by the length of time. Creation is the time mark
+because every task has it, it never changes later (`updated_at` would move a task on every write) and
+the main map uses the same one. The lift of a cluster is 34 units, up to 75 where many leaves stand in
+several lines; the cluster is centred in its row, a task without brothers stands in the middle. The gap
+to the next row is 80, so an order edge can not be turned round. Heights of different clusters are not
+to be compared: up to 1.1.2 the whole row was one scale, and a cluster lay flat only because all of its
+tasks were older than the neighbours'. It works the same without any order edge: 363 of 418 trees of
+the live board (26.12.2026) have none, there a row is a level of nesting.
+
+**A long link and a foreign cluster.** A place in a row between the children of one parent costs a
+foreign link or task as much as crossing two and a half nestings, when the children are three or more.
+After the turns every long link takes the cheapest way through all of its rows at once (dynamic
+programming). Measured along the drawn curves on the 592 live trees of more than one task, 1.1.2 and
+1.1.3: crossings 38 and 25, passes 6 and 2, total length of the lines 506 and 491 thousand, order edges
+turned round 0 and 0. Three trees got one or two crossings more: a younger brother stands higher, and
+the line to him passes over the older one.
 
 **Side relations of a picked task:** all when there are four or fewer, else only the ones to open work,
 six at most, newest first; the rest is a number in the title. On the live board one task has 48 of
