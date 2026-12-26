@@ -11,6 +11,7 @@ import {
   computeLineage,
   tierOf,
   type BranchSummary,
+  type FocusBloomResult,
   type LayoutNode,
   type MaceLayout,
   type SelectedEdge,
@@ -23,6 +24,7 @@ import {
 } from "../engine/spectral";
 import {
   computeFocusOrderTargets,
+  settleOrder,
   stepsOf,
   titleInView,
   viewProjectOf,
@@ -37,7 +39,8 @@ import {
   formatShortDate,
   HOUR_MS,
 } from "../engine/time";
-import { colorOf, glyphOf, haloOf, metaOf, priorityMeta, shapeOf, type StatusShape } from "../status";
+import { anchorOf, carryOver, settleBloom } from "../engine/liveMap";
+import { colorOf, coreOf, glyphOf, haloOf, isGoingOn, metaOf, priorityMeta, shapeOf, type StatusShape } from "../status";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
 
@@ -50,6 +53,8 @@ export type Camera = {
 
 type Props = {
   layout: MaceLayout;
+  /** Changes when the user changes the view; a live re-read of the board leaves it as it is. */
+  viewKey: string;
   selectedId: string | null;
   selectedEdge: SelectedEdge | null;
   searchMatches: Set<string> | null;
@@ -225,6 +230,9 @@ function sampleProjectSpineX(
   return profile[i0].cx + (profile[i0 + 1].cx - profile[i0].cx) * frac;
 }
 
+/** Ring of a task with children: one quiet tone, so that a waiting parent is not taken for work under way. */
+const HUB_RING = "rgba(176, 180, 190, 0.42)";
+
 /**
  * Form-over-Color node core glyph: communicates status via shape & fill rather than rainbow color.
  */
@@ -234,10 +242,8 @@ function drawNodeShape(
   sy: number,
   r: number,
   shape: StatusShape,
-  color: string,
-  highlight: boolean,
+  fill: string,
 ) {
-  const fill = highlight ? "#ffffff" : color;
   if (shape === "solid") {
     ctx.fillStyle = fill;
     ctx.beginPath();
@@ -420,6 +426,7 @@ function fitCameraToLayout(layout: MaceLayout, w: number, h: number): Camera {
 
 export default function MaceCanvas({
   layout,
+  viewKey,
   selectedId,
   selectedEdge,
   searchMatches,
@@ -513,11 +520,13 @@ export default function MaceCanvas({
     }
   }, [layout, size.w, size.h]);
 
-  // Smooth fly-to a specific node
+  // Smooth fly-to a specific node, once per request: a new layout does not repeat the flight
+  const flownSeqRef = useRef(0);
   useEffect(() => {
-    if (!focusRequest) return;
+    if (!focusRequest || focusRequest.seq === flownSeqRef.current) return;
     const ln = layout.byId.get(focusRequest.id);
     if (!ln) return;
+    flownSeqRef.current = focusRequest.seq;
     const cur = camRef.current;
     targetCamRef.current = {
       x: ln.x,
@@ -544,26 +553,42 @@ export default function MaceCanvas({
     return null;
   }, [layout, selectedEdge, selectedId]);
 
-  // 1-Click Spring Focus Bloom: widens focused tree & pulls distant task_edges relatives to its flanks
-  // (order view: height inside the focused group becomes order, see engine/focusOrder.ts)
+  /** Where the group of a picked task unfolds; the camera asks for it on a click. */
   const bloomFor = useCallback(
     (ids: string[], edge: SelectedEdge | null) =>
       orderView ? computeFocusOrderTargets(layout, ids, edge) : computeFocusBloomTargets(layout, ids, edge),
     [layout, orderView],
   );
+
+  // 1-Click Spring Focus Bloom: widens focused tree & pulls distant task_edges relatives to its flanks
+  // (order view: height inside the focused group becomes order, see engine/focusOrder.ts).
+  // On a live re-read the branch that is already open keeps its places (settleBloom, settleOrder).
+  const bloomRef = useRef<{ key: string; layout: MaceLayout; bloom: FocusBloomResult } | null>(null);
   const focusBloom = useMemo(() => {
-    if (selectedEdge) {
-      const ids =
-        selectedEdge.kind === "parent"
-          ? [selectedEdge.parentId, selectedEdge.childId]
-          : [selectedEdge.edge.source_id, selectedEdge.edge.target_id];
-      return bloomFor(ids, selectedEdge);
+    const ids = selectedEdge
+      ? selectedEdge.kind === "parent"
+        ? [selectedEdge.parentId, selectedEdge.childId]
+        : [selectedEdge.edge.source_id, selectedEdge.edge.target_id]
+      : selectedId
+        ? [selectedId]
+        : [];
+    const key = JSON.stringify([viewKey, orderView, ids]);
+    const last = bloomRef.current;
+    const isOpen = last?.key === key && last.layout.byId.has(ids[0]) && layout.byId.has(ids[0]);
+    let bloom: FocusBloomResult | null = null;
+    if (ids.length && orderView) {
+      const fresh = computeFocusOrderTargets(layout, ids, selectedEdge);
+      bloom =
+        fresh && isOpen
+          ? settleOrder({ layout: last.layout, order: last.bloom as FocusOrderResult }, layout, fresh, ids[0])
+          : fresh;
+    } else if (ids.length) {
+      const fresh = computeFocusBloomTargets(layout, ids, selectedEdge);
+      bloom = fresh && isOpen ? settleBloom(last, layout, fresh, ids[0]) : fresh;
     }
-    if (selectedId) {
-      return bloomFor([selectedId], null);
-    }
-    return null;
-  }, [bloomFor, selectedId, selectedEdge]);
+    bloomRef.current = bloom ? { key, layout, bloom } : null;
+    return bloom;
+  }, [layout, viewKey, orderView, selectedId, selectedEdge]);
   const orderBloom = orderView ? (focusBloom as FocusOrderResult | null) : null;
   const orderSteps = useMemo(() => (orderBloom ? stepsOf(layout, orderBloom) : null), [layout, orderBloom]);
 
@@ -650,18 +675,45 @@ export default function MaceCanvas({
   const railEdgeMapRef = useRef<Map<string, "left" | "in" | "right">>(new Map());
   const hoverRailProjectRef = useRef<string | null>(null);
 
-  // Reset displaced positions if layout topology itself changes (e.g. groupBy/direction switch)
+  // Another view starts from its own places. A live re-read of the same view continues from what
+  // is shown: the picked task (or the one in the middle) stays under the eye, changed ones glide.
+  const settledRef = useRef<{ layout: MaceLayout; viewKey: string } | null>(null);
   useEffect(() => {
+    const last = settledRef.current;
+    settledRef.current = { layout, viewKey };
+    if (last?.layout === layout) return;
+    if (last && last.viewKey === viewKey) {
+      const cam = camRef.current;
+      const picked = selectedEdge
+        ? selectedEdge.kind === "parent"
+          ? selectedEdge.parentId
+          : selectedEdge.edge.source_id
+        : selectedId;
+      const shift = carryOver(
+        last.layout,
+        layout,
+        displayPosRef.current,
+        anchorOf(last.layout, layout, picked, cam),
+      );
+      if (shift.x || shift.y) {
+        camRef.current = { ...cam, x: cam.x + shift.x, y: cam.y + shift.y };
+        const target = targetCamRef.current;
+        if (target) targetCamRef.current = { ...target, x: target.x + shift.x, y: target.y + shift.y };
+      }
+      return;
+    }
     displayPosRef.current.clear();
     hysteresisRef.current = createLabelHysteresisState();
-  }, [layout]);
+  }, [layout, viewKey, selectedId, selectedEdge]);
 
-  // Record lead-in start timestamp whenever a new Focus Bloom activates (2-stage choreography: camera glides first, then petals unfurl)
+  // Record lead-in start timestamp whenever a new Focus Bloom activates (2-stage choreography: camera
+  // glides first, then petals unfurl). The same focus on a re-read layout is not a new bloom.
+  const bloomKeyRef = useRef("");
   useEffect(() => {
-    if (focusBloom) {
-      bloomStartMsRef.current = performance.now();
-    }
-  }, [focusBloom]);
+    const key = focusBloom ? JSON.stringify([viewKey, selectedId, selectedEdge]) : "";
+    if (key && key !== bloomKeyRef.current) bloomStartMsRef.current = performance.now();
+    bloomKeyRef.current = key;
+  }, [focusBloom, viewKey, selectedId, selectedEdge]);
 
   // Update retained hover glow targets whenever hover changes (retains last target during smooth fade-out)
   useEffect(() => {
@@ -2329,11 +2381,9 @@ export default function MaceCanvas({
       isPulled: boolean;
     }[] = [];
 
-    // In the order view brightness means status only, so priority keeps its marks but not its fading
-    const priorityOf = (ln: LayoutNode) => {
-      const m = priorityMeta(ln.node.priority);
-      return orderView ? { ...m, alpha: 1 } : m;
-    };
+    // Brightness means status only: priority keeps its marks but does not fade a task
+    const priorityOf = (ln: LayoutNode) => ({ ...priorityMeta(ln.node.priority), alpha: 1 });
+    const nowMs = Date.now();
 
     const renderNodes: LayoutNode[] = [];
     for (const ln of layout.nodes) {
@@ -2345,6 +2395,8 @@ export default function MaceCanvas({
       renderNodes.push(ln);
     }
 
+    // Open work lies on top of the finished
+    if (!isStreets) renderNodes.sort((a, b) => haloOf(a.node.status) - haloOf(b.node.status));
     if (isStreets) {
       renderNodes.sort((a, b) => {
         const score = (n: LayoutNode) => {
@@ -2368,7 +2420,8 @@ export default function MaceCanvas({
       const isSelected = ln.id === selectedId;
       const inBloom = focusBloom?.targets.has(ln.id) ?? false;
       const isPulled = focusBloom?.pulledSet.has(ln.id) ?? false;
-      const inLin = (lineage?.allHighlighted.has(ln.id) ?? false) || inBloom;
+      // Order view: the ends of folded relations stay in the background with everybody else
+      const inLin = inBloom || (!orderBloom && (lineage?.allHighlighted.has(ln.id) ?? false));
       const isHit = searchMatches?.has(ln.id) ?? false;
       const isHovered = ln.id === hoverId;
       const isHoverNeighbor = hoverAlpha > 0.02 && hGlow.ids.has(ln.id);
@@ -2379,11 +2432,10 @@ export default function MaceCanvas({
         (hasSearch && !isHit && !isFocus && !isSelected) ||
         (hasScopeLens && !inScope && !isFocus && !isSelected);
       const pMeta = priorityOf(ln);
-      const stColor = colorOf(ln.node.status, orderView);
-      const stShape = shapeOf(ln.node.status, orderView);
-      const halo = haloOf(ln.node.status, orderView);
-      // Order view: the picked task gets its own static mark (corners), never the light of live work
-      const isLit = (isFocus || isSelected) && !orderView;
+      const stColor = coreOf(ln.node.status);
+      const stShape = shapeOf(ln.node.status);
+      const halo = haloOf(ln.node.status);
+      const goesOn = ln.isActiveAgent && isGoingOn(ln.node.status, ln.node.updated_at, nowMs);
 
       // Subtle vertical lifespan fiber
       if (ln.endY !== null && !(orderBloom && inBloom) && (isFocus || isSelected || (isStreets && !dim))) {
@@ -2467,11 +2519,12 @@ export default function MaceCanvas({
         ctx.fill();
       }
 
-      ctx.globalAlpha = coreAlpha * (isHovered ? 1 : halo);
+      // From far away the rings of hundreds of finished tasks would add up to white
+      ctx.globalAlpha = coreAlpha * (isHovered ? 1 : tier === "countries" ? halo * halo : halo);
 
       // Hub ring strictly scaled by directChildrenCount
       if (ringR > 0) {
-        if (isLit || isHit) {
+        if (isHit) {
           const glow = ctx.createRadialGradient(sx, sy, coreR, sx, sy, ringR * 1.55);
           glow.addColorStop(0, "rgba(238, 240, 246, 0.26)");
           glow.addColorStop(1, "rgba(238, 240, 246, 0)");
@@ -2482,16 +2535,14 @@ export default function MaceCanvas({
         }
 
         ctx.strokeStyle =
-          isLit
-            ? "rgba(250, 251, 254, 0.95)"
-            : isHovered
+          isHovered
               ? `rgba(244, 245, 250, ${0.55 + hoverAlpha * 0.4})`
               : isHit
                 ? "rgba(236, 238, 244, 0.85)"
                 : unfoldedIds.has(ln.id) || inBloom
                   ? "rgba(222, 224, 232, 0.66)"
-                  : pMeta.stroke;
-        ctx.lineWidth = isLit ? 1.6 : Math.max(0.95, pMeta.borderWidth);
+                  : HUB_RING;
+        ctx.lineWidth = 0.95;
         ctx.beginPath();
         ctx.arc(sx, sy, ringR, 0, Math.PI * 2);
         ctx.stroke();
@@ -2514,15 +2565,6 @@ export default function MaceCanvas({
           ctx.textBaseline = "middle";
           ctx.fillText(`+${ln.directChildrenCount}`, sx, sy - ringR - 6.5);
         }
-      }
-
-      // Priority P0/P1 crisp monochrome outer tick ring on leaves
-      if (ringR === 0 && ln.node.priority <= 1 && !dim) {
-        ctx.strokeStyle = pMeta.stroke;
-        ctx.lineWidth = pMeta.borderWidth;
-        ctx.beginPath();
-        ctx.arc(sx, sy, coreR + 2.8, 0, Math.PI * 2);
-        ctx.stroke();
       }
 
       // Summoned flank relative ring cue during Focus Bloom
@@ -2552,8 +2594,9 @@ export default function MaceCanvas({
 
       // Form-over-Color status core glyph (solid ● / hollow ○ / target ◉ / diamond ◆ / dashed ◌ / cross ×)
       ctx.globalAlpha = coreAlpha;
-      drawNodeShape(ctx, sx, sy, isLit ? coreR + 1.3 : coreR, stShape, stColor, isLit);
-      if (orderView && (isFocus || isSelected)) {
+      drawNodeShape(ctx, sx, sy, coreR, stShape, stColor);
+      // The picked task gets its own static mark (corners), never the light of live work
+      if (isFocus || isSelected) {
         const m = Math.max(coreR, ringR) + 7;
         ctx.strokeStyle = "rgba(248, 249, 252, 0.95)";
         ctx.lineWidth = 1.6;
@@ -2568,7 +2611,7 @@ export default function MaceCanvas({
       ctx.restore();
 
       // Slow Breathing Luminous White Pulse for active agents (motion > color; zero yellow!)
-      if (ln.isActiveAgent && !dim) {
+      if (goesOn && !dim) {
         ctx.save();
         const breath = 0.5 + 0.5 * Math.sin(performance.now() * 0.0022);
         const beaconR = Math.max(coreR + 6.5, ringR + 4.5);
@@ -2675,14 +2718,14 @@ export default function MaceCanvas({
     for (const c of deferredStreetsCards) {
       const { ln, sx, sy, isFocus, isSelected, isHit, isPulled } = c;
       const pMeta = priorityOf(ln);
-      const stColor = colorOf(ln.node.status, orderView);
+      const stColor = colorOf(ln.node.status);
       const cardW = showPreviewLine ? 222 : 178;
       const cardH = showPreviewLine ? 58 : 40;
       const cx0 = sx - cardW / 2;
       const cy0 = sy - cardH / 2;
 
       ctx.save();
-      ctx.globalAlpha = isFocus ? 1 : pMeta.alpha * (0.5 + 0.5 * haloOf(ln.node.status, orderView));
+      ctx.globalAlpha = isFocus ? 1 : pMeta.alpha * (0.5 + 0.5 * haloOf(ln.node.status));
       drawRoundedRect(ctx, cx0, cy0, cardW, cardH, 6);
       ctx.fillStyle = isFocus || isSelected ? "rgba(18, 19, 24, 0.97)" : "rgba(12, 12, 16, 0.94)";
       ctx.fill();
@@ -2716,7 +2759,7 @@ export default function MaceCanvas({
       ctx.fillText(glyphOf(ln.node.status), padL + pTagW, cy0 + 12.5);
 
       ctx.font = `${isFocus || ln.node.priority <= 1 ? 600 : 500} 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
-      ctx.fillStyle = isFocus ? "#ffffff" : orderView ? colorOf(ln.node.status, true) : "#e8eaef";
+      ctx.fillStyle = isFocus ? "#ffffff" : colorOf(ln.node.status);
       const titleMax = showPreviewLine ? 27 : 21;
       ctx.fillText(clipLabel(titleOf(ln), titleMax), padL + pTagW + 12, cy0 + 12.5);
 
@@ -2945,7 +2988,7 @@ export default function MaceCanvas({
       textBoxes.push([bx0 - 2, by0 - 2, bx1 + 2, by1 + 2]);
       drawnLabels++;
 
-      if (!isFocus && !isHovered) ctx.globalAlpha = 0.5 + 0.5 * haloOf(ln.node.status, orderView);
+      if (!isFocus && !isHovered) ctx.globalAlpha = 0.5 + 0.5 * haloOf(ln.node.status);
       if (isFocus || isHovered || isHub || orderBloom || focusBloom?.pulledSet.has(ln.id)) {
         ctx.fillStyle = isFocus || isHovered ? "rgba(10, 10, 13, 0.94)" : "rgba(10, 10, 13, 0.84)";
         ctx.fillRect(bx0, by0, bx1 - bx0, by1 - by0);
@@ -2956,11 +2999,7 @@ export default function MaceCanvas({
       ctx.fillStyle =
         isFocus || isHovered
           ? "#f8f9fc"
-          : orderView
-            ? colorOf(ln.node.status, true)
-            : isHub
-            ? "rgba(228, 230, 236, 0.88)"
-            : "rgba(196, 198, 206, 0.80)";
+          : colorOf(ln.node.status);
       ctx.fillText(text, lx, ly);
       ctx.globalAlpha = 1;
 
@@ -3094,7 +3133,7 @@ export default function MaceCanvas({
       ctx.fillText(hasOrder ? "height = order, not date  →" : "no order set: height = nesting", 0, -7);
       ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = "rgba(188, 192, 202, 0.80)";
-      ctx.fillText(hasOrder ? "arrow: comes next · plain line: nesting" : "plain line: nesting, not order", 0, 10);
+      ctx.fillText(hasOrder ? "arrow: comes next · plain line: nesting · in a row: older is lower" : "plain line: nesting, not order · in a row: older is lower", 0, 10);
       ctx.restore();
     }
     for (const tk of orderBloom ? [] : ticks) {
@@ -4142,7 +4181,7 @@ export default function MaceCanvas({
             <span style={{ color: priorityMeta(hoveredNode.node.priority).text }}>
               P{hoveredNode.node.priority}
             </span>
-            <span style={{ color: colorOf(hoveredNode.node.status, orderView) }}>
+            <span style={{ color: colorOf(hoveredNode.node.status) }}>
               {glyphOf(hoveredNode.node.status)} {hoveredNode.node.status}
             </span>
             <span>· {hoveredNode.project}</span>

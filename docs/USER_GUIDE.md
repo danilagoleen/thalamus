@@ -10,7 +10,7 @@ A read-only window into a `task_board.db`. It never changes the board it opens.
 
 ## Open a board
 
-The first launch shows the **demo board** (invented tasks). To open your own:
+The first launch shows the **demo board** (invented tasks) and says so at the bottom of the window, with a button that opens a board. To open your own:
 **File → Open Board…** (`⌘O`), the folder button, or drop the file on the window.
 The path is remembered. If that file is gone at the next launch, the demo opens
 and the reason stays at the bottom of the window.
@@ -26,7 +26,24 @@ one. The writers of the board never wait for it.
 - **Click the time ruler**: everything that happened around that moment.
 - **Click a zigzag**: a gap without tasks unfolds or folds.
 - The project names above filter (click) and focus (double click).
+- While agents write to the board, the map stands still: a new task appears at its
+  parent, the others keep their places.
 - `?` lists the keys.
+
+### What a task looks like
+
+| Mark | State |
+|---|---|
+| hollow dark ring, quiet title | finished and accepted into main |
+| half-filled circle | finished, not in main yet |
+| light filled circle | waiting |
+| dashed ring | put off |
+| bright target that breathes | in work. After 12 hours without a word on the board it stops breathing |
+| terracotta diamond | blocked, failed or needs a fix |
+| cross | closed without work |
+| four corners around | the task you picked |
+
+A thin ring around a task means that it has children. Priority is `▲` in the title, not brightness.
 
 ### Order view (prototype, off by default)
 
@@ -38,7 +55,8 @@ Press `O`, or the last button of the arrows group. It changes only the picture; 
 - Left and right is belonging: tasks stand near what they are linked to, by the same weights as on the main map. No trunk is drawn on purpose: where the links branch you see a tree, where several branches meet you see them meet.
 - `next →` names the nearest step that the order confirms: what waits for the task in work, or, with nothing in work, the lowest task that waits for nothing. A picked task that waits says for what.
 - Other relations are folded into a number, `⇄3`; pick the task and they open beside it with a dashed line. What blocks a task is an order arrow and is never folded. A cycle shares one row and its arrows are terracotta.
-- Brightness is status: active, then waiting, then finished; the rings and the title of a finished task are quiet too. A half-filled circle is finished but not accepted into main. The picked task has four corners around it, only a task in work breathes. Blocked, failed and needs_fix keep the terracotta diamond.
+- Inside one row the task created earlier stands a little lower. The shift is small and never reaches the next row.
+- A picked task with more than four side relations shows only the ones to open work, six at most. `⇄45` in its title counts the rest; all of them are in the task window. What a task waits for is never folded.
 - A tag that only repeats the project of the tree, such as `[HARNESS]` in HARNESS, is hidden. The task window keeps the full title and the ID. The date is in the preview.
 
 ## What it is not

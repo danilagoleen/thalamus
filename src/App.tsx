@@ -30,12 +30,14 @@ import PulseWindow from "./components/PulseWindow";
 import TableView from "./components/TableView";
 import TaskWindow, { type OpenWindowState } from "./components/TaskWindow";
 import TimeSliceWindow from "./components/TimeSliceWindow";
+import { BoardReads, edgeKey, mergeRows, needsPairs, nodeKey, pairKey } from "./engine/liveMap";
 import {
   buildMaceLayout,
   collectBranchTimestamps,
   collectLineageTimestamps,
   getNodeSiblings,
   type GroupMode,
+  type MaceLayout,
   type SelectedEdge,
 } from "./engine/maceLayout";
 import type { TimeDirection } from "./engine/time";
@@ -72,8 +74,17 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [isDemo, setIsDemo] = useState(false);
   const [liveSyncPulse, setLiveSyncPulse] = useState(false);
   const lastRevRef = useRef<string>("");
+  // The rows on the screen, the number of the opened board, and whether a re-read is under way
+  const shownRef = useRef<{ nodes: TaskNode[]; edges: Edge[]; pairs: SemanticPair[] }>({
+    nodes: [],
+    edges: [],
+    pairs: [],
+  });
+  const [boardSeq, setBoardSeq] = useState(0);
+  const readsRef = useRef(new BoardReads());
 
   // Map view, grouping & temporal controls
   const [viewMode, setViewMode] = useState<"map" | "table">("map");
@@ -127,28 +138,37 @@ export default function App() {
   const [branchesOpen, setBranchesOpen] = useState(false);
   const [branchesPos, setBranchesPos] = useState({ x: 820, y: 74, z: 20 });
 
-  const hydrateBoard = useCallback(async (board: BoardInfo, silent = false) => {
-    setInfo(board);
+  // Everything of one read goes to the screen in one step; equal rows keep their objects, so a
+  // write that changed nothing on the map does not lay it out again.
+  const hydrateBoard = useCallback(async (board: BoardInfo, ticket: number, revision?: string) => {
+    const silent = revision !== undefined; // a live re-read, not a newly opened board
     const [tree, pinRows, notifRows, rev] = await Promise.all([
       api.getTree(),
       api.getPins().catch(() => [] as PinRecord[]),
       api.getNotifications(80).catch(() => [] as NotificationRecord[]),
-      api.getBoardRevision().catch(() => ""),
+      revision ?? api.getBoardRevision().catch(() => ""),
     ]);
-    lastRevRef.current = rev;
-    setNodes(tree.nodes);
-    setEdges(tree.edges ?? []);
+    const was = silent ? shownRef.current : { nodes: [], edges: [], pairs: [] };
+    const nextNodes = mergeRows(was.nodes, tree.nodes, nodeKey);
+    const nextEdges = mergeRows(was.edges, tree.edges ?? [], edgeKey);
+    let nextPairs = was.pairs;
     if (tree.semantic_pairs && tree.semantic_pairs.length > 0) {
-      setSemanticPairs(tree.semantic_pairs);
-    } else {
-      api
-        .getSemanticPairs(0.44, 4)
-        .then((pairs) => setSemanticPairs(pairs ?? []))
-        .catch(() => setSemanticPairs([]));
+      nextPairs = mergeRows(was.pairs, tree.semantic_pairs, pairKey);
+    } else if (needsPairs(was.nodes, nextNodes)) {
+      const pairs = await api.getSemanticPairs(0.44, 4).catch(() => null);
+      if (pairs) nextPairs = mergeRows(was.pairs, pairs, pairKey);
     }
+    if (!readsRef.current.isCurrent(ticket)) return; // another board was opened meanwhile
+    shownRef.current = { nodes: nextNodes, edges: nextEdges, pairs: nextPairs };
+    lastRevRef.current = rev;
+    setInfo(board);
+    setNodes(nextNodes);
+    setEdges(nextEdges);
+    setSemanticPairs(nextPairs);
     setPins(pinRows);
     setNotifications(notifRows);
     if (!silent) {
+      setBoardSeq(ticket);
       setSelectedId(null);
       setSelectedEdge(null);
       setIsolatedBranchRootId(null);
@@ -175,12 +195,15 @@ export default function App() {
     async (path: string) => {
       setLoading(true);
       setError("");
+      const ticket = readsRef.current.open();
       try {
         const board = await api.openBoard(path);
-        await hydrateBoard(board, false);
+        await hydrateBoard(board, ticket);
+        setIsDemo(false);
         localStorage.setItem(LAST_BOARD, path);
         return true;
       } catch (e) {
+        if (!readsRef.current.isCurrent(ticket)) return true; // the user has opened another one
         setError(String(e));
         return false;
       } finally {
@@ -193,8 +216,10 @@ export default function App() {
   const loadDemo = useCallback(async () => {
     setLoading(true);
     try {
+      const ticket = readsRef.current.open();
       const board = await api.openDemoBoard();
-      await hydrateBoard(board, false);
+      await hydrateBoard(board, ticket);
+      setIsDemo(api.isDesktopRuntime());
     } catch (e) {
       setError(String(e));
     } finally {
@@ -212,25 +237,29 @@ export default function App() {
   }, [loadBoard, loadDemo]);
 
   // Live Read-Only SQLite Watcher (Tauri desktop): polls db + wal mtime/size every 3s without locking
+  // One re-read at a time. The revision is taken before the read: a write during it is seen on the next tick.
+  const boardOpen = info !== null;
   useEffect(() => {
-    if (!api.isDesktopRuntime() || !info) return;
+    if (!api.isLiveRuntime() || !boardOpen) return;
     let cancelled = false;
-    const timer = window.setInterval(async () => {
-      try {
-        const rev = await api.getBoardRevision();
-        if (!cancelled && rev && lastRevRef.current && rev !== lastRevRef.current) {
+    const timer = window.setInterval(() => {
+      const reads = readsRef.current;
+      void reads
+        .reread(async (ticket) => {
+          const rev = await api.getBoardRevision();
+          if (cancelled || !rev || !lastRevRef.current || rev === lastRevRef.current) return;
           const fresh = await api.reloadBoard();
-          if (!cancelled) await hydrateBoard(fresh, true);
-        }
-      } catch {
-        // Silent retry on next tick if writer is mid-rename
-      }
+          if (!cancelled && reads.isCurrent(ticket)) await hydrateBoard(fresh, ticket, rev);
+        })
+        .catch(() => {
+          // Silent retry on next tick if writer is mid-rename
+        });
     }, 3000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [info, hydrateBoard]);
+  }, [boardOpen, hydrateBoard]);
 
   const pickBoard = async () => {
     if (!api.isDesktopRuntime()) return;
@@ -284,18 +313,32 @@ export default function App() {
   }, [isolatedBranchRootId, focusFold, activeFocusIds, nodes, edges]);
 
   // Build 2-Pass Weighted MACE x Y=Time layout (with Gemma Semantic X-Clustering, Capsules/Future Horizon + Role/Pin grouping)
-  const layout = useMemo(
-    () =>
-      buildMaceLayout(nodes, edges, {
-        direction,
-        foldGaps,
-        unfoldedGapKeys,
-        focusFoldTimestampsMs,
-        groupBy,
-        semanticPairs,
-      }),
-    [nodes, edges, direction, foldGaps, unfoldedGapKeys, focusFoldTimestampsMs, groupBy, semanticPairs],
-  );
+  // While the user has not changed the view, a re-read continues the layout on the screen.
+  const viewKey = JSON.stringify([
+    boardSeq,
+    groupBy,
+    direction,
+    foldGaps,
+    [...unfoldedGapKeys],
+    isolatedBranchRootId,
+    focusFold ? activeFocusIds : null,
+  ]);
+  const settledRef = useRef<{ boardSeq: number; viewKey: string; layout: MaceLayout } | null>(null);
+  const layout = useMemo(() => {
+    const last = settledRef.current;
+    const next = buildMaceLayout(nodes, edges, {
+      direction,
+      foldGaps,
+      unfoldedGapKeys,
+      focusFoldTimestampsMs,
+      groupBy,
+      semanticPairs,
+      previous: last?.boardSeq === boardSeq ? last.layout : undefined,
+      sameView: last?.viewKey === viewKey,
+    });
+    settledRef.current = { boardSeq, viewKey, layout: next };
+    return next;
+  }, [nodes, edges, direction, foldGaps, unfoldedGapKeys, focusFoldTimestampsMs, groupBy, semanticPairs, boardSeq, viewKey]);
 
   // Per-gap toggle on canvas zigzag seam click (v0.10 Direct Manipulation)
   const handleToggleGap = useCallback(
@@ -695,6 +738,7 @@ export default function App() {
       {viewMode === "map" ? (
         <MaceCanvas
           layout={layout}
+          viewKey={viewKey}
           selectedId={selectedId}
           selectedEdge={selectedEdge}
           searchMatches={searchMatches}
@@ -1187,6 +1231,17 @@ export default function App() {
               );
             })}
           </div>
+        </div>
+      )}
+
+      {isDemo && !loading && (
+        <div className="demo-note" role="status">
+          <span>
+            <b>Demo board.</b> These tasks are invented.
+          </span>
+          <button className="demo-open" onClick={() => void pickBoard()}>
+            Open your board…
+          </button>
         </div>
       )}
 

@@ -53,6 +53,13 @@ async function getData(): Promise<MockDataset> {
 export const mockApi = {
   openBoard: async (_path: string): Promise<BoardInfo> => (await getData()).info,
   openDemoBoard: async (): Promise<BoardInfo> => (await getData()).info,
+  // With `?live` a page script plays the writer: it changes the snapshot and this revision.
+  getBoardRevision: async (): Promise<string> =>
+    String((window as unknown as Record<string, unknown>).__BOARD_REVISION__ ?? "dev-static"),
+  reloadBoard: async (): Promise<BoardInfo> => {
+    cached = null;
+    return (await getData()).info;
+  },
   getTree: async (): Promise<TreeAnswer> => (await getData()).tree,
   getPins: async (): Promise<PinRecord[]> => (await getData()).pins ?? [],
   getSemanticPairs: async (): Promise<SemanticPair[]> => {

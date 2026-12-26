@@ -20,6 +20,10 @@ async function mock() {
 
 export const isDesktopRuntime = () => inTauri;
 
+/** The desktop app, or a dev page opened with `?live`, to watch a re-read in the browser. */
+export const isLiveRuntime = () =>
+  inTauri || (import.meta.env.DEV && new URLSearchParams(window.location.search).has("live"));
+
 export const openBoard = async (path: string): Promise<BoardInfo> =>
   inTauri ? invoke<BoardInfo>("open_board", { path }) : (await mock()).openBoard(path);
 
@@ -47,10 +51,10 @@ export const search = async (query: string): Promise<SearchHit[]> =>
   inTauri ? invoke<SearchHit[]>("search", { query }) : (await mock()).search(query);
 
 export const getBoardRevision = async (): Promise<string> =>
-  inTauri ? invoke<string>("get_board_revision") : "dev-static";
+  inTauri ? invoke<string>("get_board_revision") : (await mock()).getBoardRevision();
 
 export const reloadBoard = async (): Promise<BoardInfo> =>
-  inTauri ? invoke<BoardInfo>("reload_board") : (await mock()).openDemoBoard();
+  inTauri ? invoke<BoardInfo>("reload_board") : (await mock()).reloadBoard();
 
 export const getSemanticPairs = async (
   minCos = 0.44,

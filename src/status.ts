@@ -1,6 +1,7 @@
 // Johannes Itten x Fibonacci pure monochrome obsidian grammar.
-// Status is communicated by GEOMETRIC SHAPE + MOTION (breathing white pulse = alive/active NOW),
-// reserving the SOLE color accent in the entire UI strictly for alerts:
+// Status is form and tone, the same in every view: what needs attention is brighter than what is
+// finished. Open work is a filled circle, finished work a hollow dark ring, finished outside main a
+// half circle, work under way a target that breathes. The sole color accent of the UI is the alert:
 //   - Muted terracotta (#c87478): alert (needs_fix / blocked / failed)
 export type StatusShape = "solid" | "half" | "hollow" | "target" | "diamond" | "dashed" | "cross";
 
@@ -21,63 +22,59 @@ export const STATUS_META: Record<string, StatusMeta> = {
   needs_fix: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "needs_fix" },
   blocked: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "blocked" },
   failed: { color: "#c87478", glyph: "◆", shape: "diamond", group: "alert", label: "failed" },
-  // Completed (solid matte alabaster-silver circle — pure form, zero green/teal noise)
-  verified: { color: "#e4e6ec", glyph: "●", shape: "solid", group: "done", label: "verified" },
-  done_worktree: { color: "#cfd2d9", glyph: "●", shape: "solid", group: "done", label: "done_worktree" },
-  done_main: { color: "#d6d9df", glyph: "●", shape: "solid", group: "done", label: "done_main" },
-  done: { color: "#d6d9df", glyph: "●", shape: "solid", group: "done", label: "done" },
-  // Pending / Queued (hollow open ring — visually distinct by shape, not color)
-  recon_done: { color: "#b6b9c2", glyph: "○", shape: "hollow", group: "pending", label: "recon_done" },
-  scout_recon: { color: "#a4a8b1", glyph: "○", shape: "hollow", group: "pending", label: "scout_recon" },
-  pending: { color: "#9ea2ab", glyph: "○", shape: "hollow", group: "pending", label: "pending" },
-  queued: { color: "#9ea2ab", glyph: "○", shape: "hollow", group: "pending", label: "queued" },
+  // Finished: a hollow ring, quiet as a whole (see haloOf)
+  verified: { color: "#a0a4ae", glyph: "◐", shape: "half", group: "done", label: "verified" },
+  done_worktree: { color: "#a0a4ae", glyph: "◐", shape: "half", group: "done", label: "done_worktree" },
+  done_main: { color: "#858993", glyph: "○", shape: "hollow", group: "done", label: "done_main" },
+  done: { color: "#858993", glyph: "○", shape: "hollow", group: "done", label: "done" },
+  // Waiting: a filled circle, lighter than anything finished and still
+  recon_done: { color: "#cdd1da", glyph: "●", shape: "solid", group: "pending", label: "recon_done" },
+  scout_recon: { color: "#cdd1da", glyph: "●", shape: "solid", group: "pending", label: "scout_recon" },
+  pending: { color: "#cdd1da", glyph: "●", shape: "solid", group: "pending", label: "pending" },
+  queued: { color: "#cdd1da", glyph: "●", shape: "solid", group: "pending", label: "queued" },
   // Deferred / Capsule (dashed ring)
-  hold: { color: "#8c9099", glyph: "◌", shape: "dashed", group: "pending", label: "hold" },
+  hold: { color: "#b9bdc7", glyph: "◌", shape: "dashed", group: "pending", label: "hold" },
   // Closed without work (quiet ash cross)
-  cancelled: { color: "#585b63", glyph: "×", shape: "cross", group: "closed", label: "cancelled" },
-  superseded: { color: "#585b63", glyph: "×", shape: "cross", group: "closed", label: "superseded" },
+  cancelled: { color: "#7f838d", glyph: "×", shape: "cross", group: "closed", label: "cancelled" },
+  superseded: { color: "#7f838d", glyph: "×", shape: "cross", group: "closed", label: "superseded" },
 };
 
 const FALLBACK: StatusMeta = {
-  color: "#969aa3",
-  glyph: "○",
-  shape: "hollow",
+  color: "#cdd1da",
+  glyph: "●",
+  shape: "solid",
   group: "pending",
   label: "unknown",
 };
 
 export const metaOf = (status: string): StatusMeta => STATUS_META[status] ?? FALLBACK;
 
-// Order view (switch, off by default): what still needs attention is brighter than what is finished.
-// Shapes stay as they are and the terracotta alert keeps its color. Every tone keeps a contrast of
-// at least 4.5:1 on the dark panels, so finished text stays readable on hover.
-const ORDER_VIEW_COLOR: Record<StatusMeta["group"], string | null> = {
-  active: "#f6f8fc",
-  pending: "#cdd1da",
-  done: "#858993",
-  closed: "#7f838d",
-  alert: null,
-};
-
-export const colorOf = (status: string, orderView = false): string => {
-  const meta = metaOf(status);
-  return (orderView && ORDER_VIEW_COLOR[meta.group]) || meta.color;
-};
+/** Tone of the status as text: at least 4.5:1 on the dark panels, so finished work stays readable. */
+export const colorOf = (status: string): string => metaOf(status).color;
 export const glyphOf = (status: string): string => metaOf(status).glyph;
+export const shapeOf = (status: string): StatusShape => metaOf(status).shape;
 
-/** Finished but not accepted into main: in the order view such work is a half-filled circle. */
-const NOT_LANDED = new Set(["done_worktree", "verified"]);
-export const shapeOf = (status: string, orderView = false): StatusShape =>
-  orderView && NOT_LANDED.has(status) ? "half" : metaOf(status).shape;
+/** Tone of the core on the map: accepted and closed work goes darker there than its text may. */
+export const coreOf = (status: string): string => {
+  const { group, shape, color } = metaOf(status);
+  return group === "closed" || (group === "done" && shape === "hollow") ? "#5f636d" : color;
+};
 
-/**
- * Strength of everything drawn around the core of a task (child ring, priority, pin, title box).
- * In the order view it follows the status, so a finished task is quiet as a whole.
- */
-export const haloOf = (status: string, orderView = false): number => {
-  if (!orderView) return 1;
-  if (NOT_LANDED.has(status)) return 0.6;
-  return { active: 1, alert: 1, pending: 0.9, done: 0.36, closed: 0.3 }[metaOf(status).group];
+/** Strength of everything drawn around the core (child ring, priority, pin, title). */
+export const haloOf = (status: string): number => {
+  const { group, shape } = metaOf(status);
+  if (shape === "half") return 0.6;
+  return { active: 1, alert: 1, pending: 0.9, done: 0.36, closed: 0.3 }[group];
+};
+
+/** Longer than this without a word on the board, and a claimed task no longer counts as going on. */
+export const WORK_SILENCE_MS = 12 * 3_600_000;
+
+/** Only work that goes on breathes: a task in work whose row was written to lately. */
+export const isGoingOn = (status: string, updatedAt: string | null | undefined, nowMs: number): boolean => {
+  if (metaOf(status).group !== "active") return false;
+  const at = Date.parse(updatedAt ?? "");
+  return !Number.isFinite(at) || nowMs - at < WORK_SILENCE_MS;
 };
 
 // Strict neutral graphite priority encoding (luminance + stroke weight + glyph)

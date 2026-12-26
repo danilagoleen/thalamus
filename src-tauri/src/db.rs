@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub struct Board {
@@ -17,7 +18,56 @@ pub struct Board {
     _copy: Snapshot,
 }
 
-pub struct BoardState(pub Mutex<Option<Board>>);
+/// The open board, and which read may replace it. The commands run beside each other, so a
+/// slow read must not put an older copy over a newer one, nor the old board over a new one.
+#[derive(Default)]
+pub struct BoardState {
+    board: Mutex<Installed>,
+    opens: AtomicU64,
+    reads: AtomicU64,
+}
+
+#[derive(Default)]
+struct Installed {
+    board: Option<Board>,
+    read: u64,
+}
+
+/// Taken before the files are read.
+#[derive(Clone, Copy)]
+pub struct Ticket {
+    open: u64,
+    read: u64,
+}
+
+impl BoardState {
+    /// The user opens a board: every earlier read is void.
+    pub fn opening(&self) -> Ticket {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        self.rereading()
+    }
+
+    pub fn rereading(&self) -> Ticket {
+        Ticket {
+            open: self.opens.load(Ordering::SeqCst),
+            read: self.reads.fetch_add(1, Ordering::SeqCst) + 1,
+        }
+    }
+
+    pub fn install(&self, board: Board, ticket: Ticket) -> Result<(), String> {
+        let mut now = self.board.lock().map_err(|e| e.to_string())?;
+        if ticket.open != self.opens.load(Ordering::SeqCst) || ticket.read < now.read {
+            return Err("a newer read of the board is already open".into());
+        }
+        *now = Installed { board: Some(board), read: ticket.read };
+        Ok(())
+    }
+
+    pub fn with<T>(&self, f: impl FnOnce(&Board) -> Result<T, String>) -> Result<T, String> {
+        let now = self.board.lock().map_err(|e| e.to_string())?;
+        f(now.board.as_ref().ok_or("no board open")?)
+    }
+}
 
 pub fn open(path: &str) -> Result<Board, String> {
     let p = Path::new(path);
@@ -659,6 +709,35 @@ mod tests {
         task(board, "wal1").unwrap();
         search(board, "wal").unwrap();
         revision(board);
+    }
+
+    #[test]
+    fn an_older_read_never_replaces_a_newer_one() {
+        let path = fixture();
+        let read = || open(path.to_str().unwrap()).unwrap();
+        let named = |name: &str| Board { path: name.into(), ..read() };
+        let shown = |s: &BoardState| s.with(|b| Ok(b.path.clone())).unwrap();
+        let state = BoardState::default();
+        assert!(state.with(|_| Ok(())).is_err());
+        state.install(named("a"), state.opening()).unwrap();
+
+        // two re-reads, the first one answers last
+        let (slow, quick) = (state.rereading(), state.rereading());
+        state.install(named("a quick"), quick).unwrap();
+        assert!(state.install(named("a slow"), slow).is_err());
+        assert_eq!(shown(&state), "a quick");
+
+        // a re-read of the old board ends after the user opened another one
+        let old = state.rereading();
+        state.install(named("b"), state.opening()).unwrap();
+        assert!(state.install(named("a again"), old).is_err());
+
+        // of two boards opened at once the last one stays, also when a re-read comes in between
+        let (first, last) = (state.opening(), state.opening());
+        assert!(state.install(named("b again"), old).is_err());
+        state.install(named("d"), last).unwrap();
+        assert!(state.install(named("c"), first).is_err());
+        assert_eq!(shown(&state), "d");
     }
 
     #[test]

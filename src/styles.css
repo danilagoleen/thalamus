@@ -768,6 +768,35 @@ body,
   z-index: 28;
 }
 
+/* The demo says so itself: nobody should take invented tasks for a live board */
+.demo-note {
+  position: fixed;
+  bottom: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px 10px 16px;
+  background: var(--glass-strong);
+  border: 1px solid var(--line-hi);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--ink);
+  z-index: 28;
+}
+
+.demo-open {
+  padding: 6px 12px;
+  background: #e8eaf0;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  font-weight: 600;
+  color: #0b0c10;
+  cursor: pointer;
+}
+
 /* Quiet Bottom-Right Canvas Gestures & Hotkey Cheatsheet Dock (?) */
 .help-dock {
   position: fixed;

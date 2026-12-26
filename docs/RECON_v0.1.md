@@ -117,9 +117,33 @@ all of them. A link longer than one row gets a free place in every row between.
 Leaves of one parent without an order of their own stand as one group; the lines
 of such a group are not an order.
 
+**Inside one row** the task created earlier stands lower, by its place among the tasks of the row
+and not by the length of time. Creation is the time mark because every task has it, it never changes
+later (`updated_at` would move a task on every write) and the main map uses the same one. The lift of
+a row is 34 units (up to 75 where leaves stand in several lines), the gap to the next row 80, so an
+order edge can not be turned round. It works the same without any order edge: 363 of 418 trees of the
+live board (26.12.2026) have none, there a row is a level of nesting. This is a hypothesis on trial.
+
+**Side relations of a picked task:** all when there are four or fewer, else only the ones to open work,
+six at most, newest first; the rest is a number in the title. On the live board one task has 48 of
+them, 45 to finished work; 705 of the 708 tasks with side relations have five or fewer.
+
+**On a live re-read** (`settleOrder`) who stood in the group keeps the place, a newcomer takes a free
+one in its row. Only a change of the order itself, where a row splits or two change places, lays the
+group out anew.
+
 Not in the data, so not shown: a separate state "waits for the operator" (no task
 of the board has it on 26.12.2026) and whether an order edge is written the right
 way round.
+
+### 4.1b State is form and tone
+
+One table for every view (`src/status.ts`): finished is a hollow dark ring, quiet with its rings and
+title; finished outside main a half circle; waiting a light filled circle; work under way a target.
+Only work that goes on breathes: a task in work whose row was written to in the last 12 hours. The
+board does not know whether an agent is alive, so this is a sign and not a proof. Priority does not
+change brightness and draws no ring of its own: a waiting task in a ring looked like one in work.
+Open work is drawn over the finished.
 
 ### 4.2 Screens
 
@@ -156,6 +180,31 @@ Rust commands (Tauri `invoke`):
 
 All SQL is parameterized. FTS input is quoted the way the board's own search
 quotes it (read from `task_board_tools.py`, reimplemented, not imported).
+
+### 4.3a Live re-read: the picture stands still
+
+The app looks at the size and date of the board file and its `-wal` every 3 s. Any write
+changes them, also one the map does not show (a letter, a memory), so on a busy board a re-read
+runs every few seconds. Rules, in `src/engine/liveMap.ts` and `buildMaceLayout(previous, sameView)`:
+
+| What changed on the board | What moves |
+|---|---|
+| nothing the map shows, or the same rows in another order (a saved row gets a new rowid) | nothing, no new layout |
+| status, dates, title, priority, a link | no node; the pulse belongs to tasks in work |
+| a new task, in any project | only the new one: beside its parent or the trunk, on a free place |
+| another parent or project of a task | the task and its own children |
+| a territory grew into its neighbour | the territories to the right, once; the camera goes with the picked task, else with the one nearest to the middle |
+
+Rows are sorted by `created_at`, then `id`. Nodes, links and semantic pairs of one read go to the
+screen in one step. Y is counted from the oldest task, so a new one does not shift the others.
+A new territory joins at the right end.
+
+**A full new layout** is made only when a board is opened or X-grouping changes. Changing the time
+view (direction, folds, focus fold, an isolated branch) keeps the order of the territories and
+seats the tasks anew. So after a day of live work the map can differ from the one a fresh start gives.
+
+Commands that read the board run beside the main thread. An older answer never replaces a newer
+one: `BoardReads` in the UI, `Ticket` in `db.rs`.
 
 ### 4.4 Demo board
 

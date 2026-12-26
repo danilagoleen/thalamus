@@ -7,6 +7,7 @@
  *   and gives way where one does (an open parent that waits for its child stands above it).
  * - Every other relation is counted on its task and stands at the side only for the picked one.
  * - Tasks in a cycle have no order between them: they share a row and their edges are reported.
+ * Inside one row, and only there, the earlier created task stands a little lower (see rowLift).
  * X is belonging, solved from the weights the map already uses (see placeRows). No trunk and no
  * main parent is chosen: where the links branch the picture is a tree, where they meet it is not.
  * The main map is not touched: this only returns target positions, like the plain bloom.
@@ -29,7 +30,9 @@ export type FocusOrderResult = FocusBloomResult & {
   orderEdges: OrderEdge[];
   /** Relations that say nothing about order, of the picked task or edge only. */
   sideEdges: Edge[];
-  /** How many such relations each task of the group has while they are not drawn. */
+  /** Tasks that stand beside the rows: they are here for a side relation only. */
+  sides: Set<string>;
+  /** How many such relations each task of the group has that are not drawn. */
   foldedSides: Map<string, number>;
   /** Parent -> child pairs of the group whose order is not already said by an order edge. */
   nesting: { parentId: string; childId: string }[];
@@ -45,9 +48,13 @@ const STEP_MIN = 46;
 const GROUP_WIDTH = 1700;
 const LABEL_STEP = 270;
 const LINE_STEP = 30;
-const ROW_GAP = 92;
+const ROW_GAP = 80; // from the top of one row to the bottom of the next
+const ROW_LIFT = 34; // height of a row whose tasks stand side by side
+/** A picked task with more side relations than this shows only the ones to open work. */
+const SIDES_ALL = 4;
+const SIDES_OPEN = 6;
 const SIDE_MARGIN = 280;
-const TITLE_ROOM = 140;
+const TITLE_ROOM = 240;
 
 /**
  * Which end of the edge comes first, or null when the predicate says nothing about order.
@@ -109,7 +116,7 @@ function components(ids: string[], out: Map<string, string[]>): Map<string, numb
 type Unit = {
   ids: string[];
   row: number;
-  lines: number;
+  cols: string[][]; // tasks of one column stand above each other
   width: number; // in steps
   branch: string; // what it grows from: units of one branch stand closer
   x: number;
@@ -328,6 +335,30 @@ function seatBranches(layout: MaceLayout, treeOrder: string[]): string[] {
   return seated;
 }
 
+const isOpenTask = (ln: LayoutNode) => !["done", "closed"].includes(metaOf(ln.node.status).group);
+
+/** Side relations of a picked task that are drawn: all when they are few, else the ones to open work. */
+function drawnSides(layout: MaceLayout, id: string): Edge[] {
+  const other = (e: Edge) => layout.byId.get(e.source_id === id ? e.target_id : e.source_id);
+  const all = (layout.edgesByNode.get(id) ?? []).filter((e) => !orderOf(e) && other(e));
+  if (all.length <= SIDES_ALL) return all;
+  return all
+    .filter((e) => isOpenTask(other(e)!))
+    .sort((a, b) => other(b)!.createdMs - other(a)!.createdMs || (other(a)!.id < other(b)!.id ? -1 : 1))
+    .slice(0, SIDES_OPEN);
+}
+
+/**
+ * Height inside one row: the earlier created task stands lower, by its place in the row and not by
+ * the length of time. Creation is the one time mark every task has and that never changes later.
+ * The lift ends well below the next row, so it can not turn an order edge round.
+ */
+function rowLift(layout: MaceLayout, row: string[], height: number): Map<string, number> {
+  const born = (id: string) => layout.byId.get(id)!.createdMs;
+  const sorted = [...row].sort((a, b) => born(a) - born(b) || (a < b ? -1 : 1));
+  return new Map(sorted.map((id, i) => [id, sorted.length > 1 ? (height * i) / (sorted.length - 1) : 0]));
+}
+
 export function computeFocusOrderTargets(
   layout: MaceLayout,
   focusIds: string[],
@@ -344,10 +375,11 @@ export function computeFocusOrderTargets(
   // and the other relations of the picked task only.
   const picked = new Set(selectedEdge ? [] : focusIds);
   const shown = new Set(coreSet);
+  const besides = new Set<Edge>([...picked].flatMap((id) => drawnSides(layout, id)));
   for (const id of coreSet) {
     for (const e of layout.edgesByNode.get(id) ?? []) {
       const other = e.source_id === id ? e.target_id : e.source_id;
-      if (layout.byId.has(other) && (orderOf(e) || picked.has(id))) shown.add(other);
+      if (layout.byId.has(other) && (orderOf(e) || besides.has(e))) shown.add(other);
     }
   }
   if (selectedEdge) {
@@ -369,17 +401,11 @@ export function computeFocusOrderTargets(
       seen.add(e);
       const o = orderOf(e);
       if (o) ordered.push({ ...o, edge: e });
-      else if (
-        picked.has(e.source_id) ||
-        picked.has(e.target_id) ||
-        (selectedEdge?.kind === "edge" && selectedEdge.edge === e)
-      ) {
-        sideEdges.push(e);
-      }
+      else if (besides.has(e) || (selectedEdge?.kind === "edge" && selectedEdge.edge === e)) sideEdges.push(e);
     }
-    if (picked.has(id) || !coreSet.has(id)) continue;
+    if (!coreSet.has(id)) continue;
     const folded = (layout.edgesByNode.get(id) ?? []).filter(
-      (e) => !orderOf(e) && !picked.has(e.source_id) && !picked.has(e.target_id),
+      (e) => !orderOf(e) && !besides.has(e) && (picked.has(id) || (!picked.has(e.source_id) && !picked.has(e.target_id))),
     ).length;
     if (folded) foldedSides.set(id, folded);
   }
@@ -489,31 +515,43 @@ export function computeFocusOrderTargets(
     const p = layout.byId.get(id)?.parentId;
     return p && coreSet.has(id) && coreSet.has(p) ? p : null;
   };
-  const mapX = (id: string) => layout.byId.get(id)!.x;
   const rows: Unit[][] = ranks.map(() => []);
   const unitOf = new Map<string, Unit>();
   const leaves = new Map<string, string[]>();
   const middleSet = new Set(middle);
   const inTree = new Set(treeOrder);
   const sequence = [...treeOrder, ...middle.filter((id) => !inTree.has(id))].filter((id) => middleSet.has(id));
-  const addUnit = (list: string[], row: number, branch: string): Unit => {
-    const n = list.length;
-    const lines = n <= 3 ? 1 : n <= 8 ? 2 : 3;
-    const u: Unit = { ids: list, row, lines, width: n ? Math.ceil(n / lines) : 0.4, branch, x: 0, at: 0 };
-    rows[row].push(u);
-    for (const id of list) unitOf.set(id, u);
-    return u;
-  };
+  const alone: string[] = [];
   for (const id of sequence) {
     const p = parentIn(id);
     const isLeaf = p && !inOrder.has(id) && !(layout.byId.get(id)?.childrenIds.length ?? 0) && rowOf(id) === rowOf(p) + 1;
     if (isLeaf) leaves.set(p, [...(leaves.get(p) ?? []), id]);
-    else addUnit([id], rowOf(id), p ?? id);
+    else alone.push(id);
   }
-  for (const [p, list] of leaves) {
-    list.sort((a, b) => mapX(a) - mapX(b) || (a < b ? -1 : 1));
-    addUnit(list, rowOf(p) + 1, p);
+  const rowHeight = ranks.map(() => ROW_LIFT);
+  for (const [p, { length: n }] of leaves) {
+    const r = rowOf(p) + 1;
+    rowHeight[r] = Math.max(rowHeight[r], n <= 3 ? ROW_LIFT : n <= 8 ? 1.5 * LINE_STEP : 2.5 * LINE_STEP);
   }
+  const lift = new Map<string, number>();
+  ranks.forEach((_, r) => {
+    for (const [id, y] of rowLift(layout, middle.filter((id) => rowOf(id) === r), rowHeight[r])) lift.set(id, y);
+  });
+  const addUnit = (list: string[], row: number, branch: string): Unit => {
+    // Oldest first, each into the first column where it does not touch the one below
+    const cols: string[][] = [];
+    for (const id of [...list].sort((a, b) => lift.get(a)! - lift.get(b)!)) {
+      const col = cols.find((c) => lift.get(id)! - lift.get(c[c.length - 1])! >= LINE_STEP - 6);
+      if (col) col.push(id);
+      else cols.push([id]);
+    }
+    const u: Unit = { ids: list, row, cols, width: cols.length || 0.4, branch, x: 0, at: 0 };
+    rows[row].push(u);
+    for (const id of list) unitOf.set(id, u);
+    return u;
+  };
+  for (const id of alone) addUnit([id], rowOf(id), parentIn(id) ?? id);
+  for (const [p, list] of leaves) addUnit(list, rowOf(p) + 1, p);
 
   const drawn = new Map<Unit, Pull[]>();
   const felt = new Map<Unit, Pull[]>();
@@ -604,21 +642,22 @@ export function computeFocusOrderTargets(
   const pulledSet = new Set<string>();
   const rowY: number[] = [];
   let up = 0;
-  for (const row of rows) {
-    rowY.push(up);
+  rows.forEach((row, r) => {
+    rowY.push(up + rowHeight[r] / 2);
     for (const u of row) {
-      u.ids.forEach((id, i) => {
-        const col = Math.floor(i / u.lines);
-        const x = (u.x + col - (Math.ceil(u.ids.length / u.lines) - 1) / 2) * step;
-        const pulled = !coreSet.has(id);
-        if (pulled) pulledSet.add(id);
-        xOf.set(id, x);
-        // World Y grows downwards, so "above" is a smaller Y whatever way the time axis runs.
-        targets.set(id, { x, y: -(up + (i % u.lines) * LINE_STEP), pulled });
+      u.cols.forEach((col, k) => {
+        const x = (u.x + k - (u.cols.length - 1) / 2) * step;
+        for (const id of col) {
+          const pulled = !coreSet.has(id);
+          if (pulled) pulledSet.add(id);
+          xOf.set(id, x);
+          // World Y grows downwards, so "above" is a smaller Y whatever way the time axis runs.
+          targets.set(id, { x, y: -(up + lift.get(id)!), pulled });
+        }
       });
     }
-    up += (Math.max(...row.map((u) => u.lines)) - 1) * LINE_STEP + ROW_GAP;
-  }
+    up += rowHeight[r] + ROW_GAP;
+  });
   const routes = new Map<string, { x: number; y: number }[]>();
   for (const [k, own] of bends) routes.set(k, own.map((u) => ({ x: u.x * step, y: -rowY[u.row] })));
 
@@ -676,11 +715,132 @@ export function computeFocusOrderTargets(
     bloomBounds: { minX, maxX, minY, maxY },
     orderEdges,
     sideEdges,
+    sides: new Set(sides),
     foldedSides,
     nesting,
     routes,
     rankOf,
     cycles,
+  };
+}
+
+/**
+ * The open group on a live re-read: who stood in it keeps the place, a newcomer takes a free one in
+ * its row, between its elders and its juniors. When the order itself changed (a row split, or two
+ * joined), there is nothing to keep and the group is laid out anew.
+ */
+export function settleOrder(
+  last: { layout: MaceLayout; order: FocusOrderResult },
+  layout: MaceLayout,
+  fresh: FocusOrderResult,
+  focusId: string,
+): FocusOrderResult {
+  const old = last.order;
+  const inRow = (o: FocusOrderResult, id: string) => o.rankOf.has(id) && !o.sides.has(id);
+  const dx = layout.byId.get(focusId)!.x - last.layout.byId.get(focusId)!.x;
+  const dy = layout.byId.get(focusId)!.y - last.layout.byId.get(focusId)!.y;
+  const parentOf = (l: MaceLayout, id: string) => l.byId.get(id)?.parentId ?? null;
+
+  const rows = new Map<number, string[]>(); // new row -> who is already seated in it
+  const pairs = new Map<number, number>(); // old row -> new row
+  const targets: FocusOrderResult["targets"] = new Map();
+  const newcomers: string[] = [];
+  for (const [id, t] of fresh.targets) {
+    const was = old.targets.get(id);
+    const row = fresh.rankOf.get(id)!;
+    const stood = was && inRow(old, id) === inRow(fresh, id);
+    if (stood && inRow(fresh, id)) {
+      const before = old.rankOf.get(id)!;
+      if (pairs.has(before) && pairs.get(before) !== row) return fresh;
+      pairs.set(before, row);
+    }
+    if (stood && parentOf(last.layout, id) === parentOf(layout, id)) {
+      targets.set(id, { x: was.x + dx, y: was.y + dy, pulled: t.pulled });
+      if (inRow(fresh, id)) rows.set(row, [...(rows.get(row) ?? []), id]);
+    } else newcomers.push(id);
+  }
+  const moved = [...pairs].sort((a, b) => a[0] - b[0]).map(([, row]) => row);
+  if (!moved.length || moved.some((row, i) => i > 0 && row <= moved[i - 1])) return fresh;
+  const seated = [...rows.keys()].sort((a, b) => a - b);
+  const low = seated[0];
+  const high = seated[seated.length - 1];
+  const freshRows = [...new Set([...fresh.rankOf].filter(([id]) => inRow(fresh, id)).map(([, r]) => r))];
+  if (freshRows.some((r) => r > low && r < high && !rows.has(r))) return fresh;
+
+  const free = (x: number, y: number) => {
+    for (const t of targets.values()) if (Math.abs(t.y - y) < 24 && Math.abs(t.x - x) < 60) return false;
+    return true;
+  };
+  const born = (id: string) => layout.byId.get(id)!.createdMs;
+  const isElder = (a: string, b: string) => born(a) < born(b) || (born(a) === born(b) && a < b);
+  const ys = (row: number) => rows.get(row)!.map((id) => targets.get(id)!.y);
+  const neighbour = (id: string) =>
+    [parentOf(layout, id), ...(layout.edgesByNode.get(id) ?? []).map((e) => (e.source_id === id ? e.target_id : e.source_id))]
+      .map((o) => (o ? targets.get(o) : undefined))
+      .find((t) => t !== undefined);
+  // From the seated rows outwards, so a new row has a seated one beside it
+  const far = (id: string) => (inRow(fresh, id) ? Math.max(0, fresh.rankOf.get(id)! - high, low - fresh.rankOf.get(id)!) : Infinity);
+  newcomers.sort((a, b) => far(a) - far(b) || (isElder(a, b) ? -1 : 1));
+  const focusX = targets.get(focusId)?.x ?? layout.byId.get(focusId)!.x;
+  for (const id of newcomers) {
+    const near = neighbour(id);
+    const row = fresh.rankOf.get(id)!;
+    if (!inRow(fresh, id)) {
+      const y = near?.y ?? targets.get(focusId)!.y;
+      const level = [...targets.values()].filter((t) => Math.abs(t.y - y) < ROW_GAP / 2).map((t) => t.x);
+      const left = fresh.targets.get(id)!.x < (fresh.targets.get(focusId)?.x ?? focusX);
+      const x = left ? Math.min(focusX, ...level) - SIDE_MARGIN : Math.max(focusX, ...level) + SIDE_MARGIN + TITLE_ROOM;
+      targets.set(id, { x, y, pulled: true });
+      continue;
+    }
+    let y: number;
+    if (rows.has(row)) {
+      const mates = rows.get(row)!;
+      const elders = mates.filter((m) => isElder(m, id)).map((m) => targets.get(m)!.y);
+      const juniors = mates.filter((m) => !isElder(m, id)).map((m) => targets.get(m)!.y);
+      const above = juniors.length ? Math.max(...juniors) : Math.min(...elders);
+      const below = elders.length ? Math.min(...elders) : above;
+      y = (above + below) / 2;
+    } else if (row > high) {
+      const beneath = Math.max(...[...rows.keys()].filter((r) => r < row));
+      y = Math.min(...ys(beneath)) - ROW_GAP;
+    } else {
+      const over = Math.min(...[...rows.keys()].filter((r) => r > row));
+      y = Math.max(...ys(over)) + ROW_GAP;
+    }
+    const from = near?.x ?? focusX;
+    let x = from;
+    for (let k = 1; !free(x, y); k++) x = from + Math.ceil(k / 2) * (k % 2 ? 30 : -30);
+    targets.set(id, { x, y, pulled: fresh.targets.get(id)!.pulled });
+    rows.set(row, [...(rows.get(row) ?? []), id]);
+  }
+
+  const routes: FocusOrderResult["routes"] = new Map();
+  for (const [key, bends] of fresh.routes) {
+    const was = old.routes.get(key);
+    const [a, b] = key.split("|").map((id) => targets.get(id)!);
+    const stood = was?.length === bends.length && key.split("|").every((id) => !newcomers.includes(id));
+    routes.set(
+      key,
+      stood
+        ? was.map((p) => ({ x: p.x + dx, y: p.y + dy }))
+        : bends.map((_, i) => {
+            const k = (i + 1) / (bends.length + 1);
+            return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+          }),
+    );
+  }
+  const all = [...targets.values()];
+  return {
+    ...fresh,
+    targets,
+    routes,
+    bloomBounds: {
+      minX: Math.min(...all.map((t) => t.x)),
+      maxX: Math.max(...all.map((t) => t.x)),
+      minY: Math.min(...all.map((t) => t.y)),
+      maxY: Math.max(...all.map((t) => t.y)),
+    },
   };
 }
 

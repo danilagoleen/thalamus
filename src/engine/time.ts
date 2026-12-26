@@ -233,16 +233,12 @@ export function buildTimeScale(
 
   const timeToY = (ms: number): number => {
     const u = msToU(ms);
-    return opts.direction === "up"
-      ? (totalVisualDays - u) * basePxPerDay
-      : u * basePxPerDay;
+    // Counted from the oldest task: a new one at the other end does not shift the rest.
+    return opts.direction === "up" ? 0 - u * basePxPerDay : u * basePxPerDay;
   };
 
   const yToTime = (y: number): number => {
-    const u =
-      opts.direction === "up"
-        ? totalVisualDays - y / basePxPerDay
-        : y / basePxPerDay;
+    const u = (opts.direction === "up" ? -y : y) / basePxPerDay;
     return uToMs(u);
   };
 

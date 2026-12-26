@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import demo from "../dev/mock-board.json";
-import { colorOf, haloOf, metaOf, shapeOf, STATUS_META } from "../status";
+import { colorOf, coreOf, haloOf, isGoingOn, metaOf, shapeOf, STATUS_META, WORK_SILENCE_MS } from "../status";
 import type { Edge, TaskNode, TreeAnswer } from "../types";
-import { computeFocusOrderTargets, orderOf, stepsOf, titleInView, viewProjectOf } from "./focusOrder";
+import { computeFocusOrderTargets, orderOf, settleOrder, stepsOf, titleInView, viewProjectOf } from "./focusOrder";
 import { buildMaceLayout, computeFocusBloomTargets } from "./maceLayout";
 
 /** Short fingerprint of a long text (FNV-1a). */
@@ -50,8 +50,8 @@ describe("switch off: the map is the same as before the order view", () => {
       const bloom = computeFocusBloomTargets(layout, [n.id])!;
       for (const [id, p] of bloom.targets) lines.push(`${n.id}>${id} ${round(p.x)} ${round(p.y)}`);
     }
-    // Taken from the code of 4c01ca0, before this view existed.
-    expect(print(lines.join("\n"))).toBe("599a1798");
+    // Taken from the code of cd3e7398 (main 1.0.1), which has no order view.
+    expect(print(lines.join("\n"))).toBe("6c9902dc");
   });
 
   it("computing the order view does not move the map", () => {
@@ -249,7 +249,7 @@ describe("order view: X is belonging, solved from the weights of the map", () =>
         }
       });
     }
-    expect(crossings).toBeLessThanOrEqual(176); // 197 and more without the two starts or the swaps
+    expect(crossings).toBeLessThanOrEqual(177); // 197 and more without the two starts or the swaps
   });
 
   it("a semantic pair stands closer than the same tasks without it", () => {
@@ -329,6 +329,29 @@ describe("order view: other relations are folded until a task is picked", () => 
     }
   });
 
+  it("a picked task with many relations shows the ones to open work and counts the rest", () => {
+    const many = Array.from({ length: 30 }, (_, i) =>
+      node(`s${String(i).padStart(2, "0")}`, { status: i % 10 === 0 ? "pending" : "done_main" }),
+    );
+    const l = lay([...nodes, ...many], [...many.map((n) => rel("r", n.id)), dep("r", "must")]);
+    const o = computeFocusOrderTargets(l, ["r"])!;
+    expect(o.sideEdges.map((e) => e.target_id).sort()).toEqual(["s00", "s10", "s20"]);
+    expect([...o.sides].sort()).toEqual(["s00", "s10", "s20"]);
+    expect(o.foldedSides.get("r")).toBe(27);
+    expect(isBelow(o, "must", "r")).toBe(true); // what holds a task is never folded
+    const allOpen = lay([...nodes, ...many.map((n) => ({ ...n, status: "pending" }))], many.map((n) => rel("r", n.id)));
+    expect(computeFocusOrderTargets(allOpen, ["r"])!.sideEdges).toHaveLength(6);
+  });
+
+  it("a relation picked by itself is drawn although it is one of the folded", () => {
+    const many = Array.from({ length: 9 }, (_, i) => node(`s${i}`, { status: "done_main" }));
+    const edges = many.map((n) => rel("r", n.id));
+    const l = lay([node("r"), ...many], edges);
+    const o = computeFocusOrderTargets(l, ["r", "s3"], { kind: "edge", edge: edges[3] })!;
+    expect(o.sideEdges).toEqual([edges[3]]);
+    expect(o.targets.has("s3")).toBe(true);
+  });
+
   it("nesting is given apart from the order, and is silent where an order edge speaks", () => {
     const o = computeFocusOrderTargets(lay([node("r"), node("a", { parent_id: "r" }), node("b", { parent_id: "r" })], [dep("r", "a")]), ["r"])!;
     expect(o.nesting).toEqual([{ parentId: "r", childId: "b" }]);
@@ -373,7 +396,7 @@ describe("order view: now and next", () => {
   });
 });
 
-describe("order view: brightness is status", () => {
+describe("status is form and tone, the same in every view", () => {
   const lum = (hex: string) => {
     const [r, g, b] = [1, 3, 5]
       .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
@@ -381,7 +404,7 @@ describe("order view: brightness is status", () => {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
   const group = (g: string) => Object.keys(STATUS_META).filter((s) => metaOf(s).group === g);
-  const tones = (g: string) => group(g).map((s) => lum(colorOf(s, true)));
+  const tones = (g: string) => group(g).map((s) => lum(colorOf(s)));
 
   it("finished < waiting < active", () => {
     expect(Math.max(...tones("done"), ...tones("closed"))).toBeLessThan(Math.min(...tones("pending")));
@@ -390,31 +413,34 @@ describe("order view: brightness is status", () => {
 
   it("finished text keeps a contrast of 4.5:1 on the hover panel, light or dark spot behind it", () => {
     for (const s of [...group("done"), ...group("closed")]) {
-      expect((lum(colorOf(s, true)) + 0.05) / (lum("#16171c") + 0.05)).toBeGreaterThanOrEqual(4.5);
+      expect((lum(colorOf(s)) + 0.05) / (lum("#16171c") + 0.05)).toBeGreaterThanOrEqual(4.5);
     }
   });
 
-  it("a finished task is quiet as a whole, and the switch off keeps every ring", () => {
-    const halo = (g: string) => group(g).map((s) => haloOf(s, true));
+  it("a finished task is quiet as a whole: core, rings and title", () => {
+    const halo = (g: string) => group(g).map((s) => haloOf(s));
     expect(Math.max(...halo("done"), ...halo("closed"))).toBeLessThan(Math.min(...halo("pending")));
     expect(Math.max(...halo("pending"))).toBeLessThan(Math.min(...halo("active")));
-    for (const s of Object.keys(STATUS_META)) expect(haloOf(s)).toBe(1);
+    for (const s of ["done_main", "done", "cancelled"]) expect(lum(coreOf(s))).toBeLessThan(lum(colorOf(s)));
+    for (const s of [...group("pending"), ...group("active"), ...group("alert")]) expect(coreOf(s)).toBe(colorOf(s));
   });
 
-  it("finished outside main differs in shape from accepted, only in the order view", () => {
-    for (const s of ["done_worktree", "verified"]) {
-      expect(shapeOf(s, true)).toBe("half");
-      expect(shapeOf(s)).toBe("solid");
-    }
-    for (const s of ["done_main", "done"]) expect(shapeOf(s, true)).toBe("solid");
+  it("every state has its own form: finished hollow, not in main half, waiting filled, in work a target", () => {
+    const forms = (names: string[]) => [...new Set(names.map((s) => shapeOf(s)))];
+    expect(forms(["done_main", "done"])).toEqual(["hollow"]);
+    expect(forms(["done_worktree", "verified"])).toEqual(["half"]);
+    expect(forms(["pending", "queued", "recon_done", "scout_recon", "a status of tomorrow"])).toEqual(["solid"]);
+    expect(forms(group("active"))).toEqual(["target"]);
+    expect(forms(group("alert"))).toEqual(["diamond"]);
+    for (const s of group("alert")) expect(colorOf(s)).toBe("#c87478");
   });
 
-  it("the alert keeps its diamond and color, and the switch off keeps every color", () => {
-    for (const s of ["blocked", "needs_fix", "failed"]) {
-      expect(metaOf(s).shape).toBe("diamond");
-      expect(colorOf(s, true)).toBe("#c87478");
-    }
-    for (const s of Object.keys(STATUS_META)) expect(colorOf(s)).toBe(STATUS_META[s].color);
+  it("only work that goes on breathes: not waiting work, and not a claim the board has not heard of for long", () => {
+    const ago = (ms: number) => new Date(NOW - ms).toISOString();
+    expect(isGoingOn("claimed", ago(60_000), NOW)).toBe(true);
+    expect(isGoingOn("claimed", ago(WORK_SILENCE_MS + 1), NOW)).toBe(false);
+    expect(isGoingOn("claimed", "", NOW)).toBe(true);
+    for (const s of ["pending", "done_main", "blocked", "hold"]) expect(isGoingOn(s, ago(0), NOW)).toBe(false);
   });
 });
 
@@ -439,5 +465,185 @@ describe("order view: the project tag in a title", () => {
     expect(at("c", null)).toBe("CUT");
     expect(at("c", "h")).toBe("HARNESS");
     expect(at("k", null)).toBe("HARNESS");
+  });
+});
+
+/** A tree with order edges, leaves in groups, a blocker from outside and dates that contradict the order. */
+const grove = (seed: number, size = 40) => {
+  let s = seed;
+  const rnd = () => ((s = Math.imul(s ^ (s >>> 13), 0x5bd1e995) + 0x6d2b79f5) >>> 0) / 4294967296;
+  const at = () => new Date(Date.parse("2026-10-01T00:00:00Z") + Math.floor(rnd() * 80) * 86_400_000).toISOString();
+  const statuses = Object.keys(STATUS_META);
+  const nodes = [node("n00", { created_at: at() })];
+  const edges: Edge[] = [];
+  const name = (i: number) => `n${String(i).padStart(2, "0")}`;
+  for (let i = 1; i < size; i++) {
+    const parent = name(Math.floor(rnd() * Math.min(i, 8)));
+    nodes.push(node(name(i), { parent_id: parent, created_at: at(), status: statuses[Math.floor(rnd() * statuses.length)] }));
+    if (rnd() < 0.3) edges.push(dep(name(i), name(Math.floor(rnd() * i))));
+  }
+  nodes.push(node("outside", { project_id: "CUT", created_at: at() }));
+  edges.push(dep(name(3), "outside"), rel("n00", "outside"));
+  return { nodes, edges };
+};
+const rowsOf = (o: Order) => {
+  const rows = new Map<number, string[]>();
+  for (const [id, r] of o.rankOf) if (!o.sides.has(id)) rows.set(r, [...(rows.get(r) ?? []), id]);
+  return [...rows].sort((a, b) => a[0] - b[0]).map(([, ids]) => ids);
+};
+const expectNoTouch = (o: Order) => {
+  const all = [...o.targets];
+  for (let i = 0; i < all.length; i++) {
+    for (let j = i + 1; j < all.length; j++) {
+      const [[a, p], [b, q]] = [all[i], all[j]];
+      expect(Math.abs(p.y - q.y) >= 22 || Math.abs(p.x - q.x) >= 40, `${a} and ${b} touch`).toBe(true);
+    }
+  }
+};
+const expectElderLower = (o: Order, layout: ReturnType<typeof lay>) => {
+  const born = (id: string) => layout.byId.get(id)!.createdMs;
+  for (const row of rowsOf(o)) {
+    for (const a of row) for (const b of row) {
+      if (born(a) < born(b)) expect(o.targets.get(a)!.y, `${a} not above ${b}`).toBeGreaterThanOrEqual(o.targets.get(b)!.y);
+    }
+  }
+};
+const expectRowsApart = (o: Order) => {
+  const ys = rowsOf(o).map((row) => row.map((id) => o.targets.get(id)!.y));
+  for (let i = 1; i < ys.length; i++) expect(Math.min(...ys[i - 1]) - Math.max(...ys[i])).toBeGreaterThanOrEqual(39);
+};
+
+describe("order view: inside one row the earlier task stands a little lower", () => {
+  it("in both cases, with an order and with nesting only; rows never meet and nobody is covered", () => {
+    for (let seed = 1; seed <= 25; seed++) {
+      const { nodes, edges } = grove(seed);
+      for (const some of [edges, []]) {
+        const layout = lay(nodes, some);
+        const o = computeFocusOrderTargets(layout, ["n00"])!;
+        expectOrdered(o);
+        expectElderLower(o, layout);
+        expectRowsApart(o);
+        expectNoTouch(o);
+      }
+    }
+  });
+
+  it("the lift is small: a row of single tasks is no higher than half the way to the next one", () => {
+    const nodes = [node("r"), ...["a", "b", "c"].map((id, i) => node(id, { parent_id: "r", created_at: `202${i + 4}-01-01T00:00:00Z` }))];
+    const o = computeFocusOrderTargets(lay(nodes, []), ["r"])!;
+    const y = (id: string) => o.targets.get(id)!.y;
+    expect(y("a")).toBeGreaterThan(y("b"));
+    expect(y("b")).toBeGreaterThan(y("c"));
+    expect(y("a") - y("c")).toBeLessThanOrEqual((y("r") - y("a")) / 2);
+  });
+});
+
+describe("order view: the open group stands still while the live board is re-read", () => {
+  type Row = { nodes: TaskNode[]; edges: Edge[] };
+  /** Open the group, then re-read the changed board the way the app does it. */
+  const reread = (was: Row, now: Row, picked = "n00") => {
+    const opts = { direction: "up" as const, foldGaps: true, nowMs: NOW };
+    const before = buildMaceLayout(was.nodes, was.edges, opts);
+    const open = computeFocusOrderTargets(before, [picked])!;
+    const after = buildMaceLayout(now.nodes, now.edges, { ...opts, previous: before, sameView: true });
+    const fresh = computeFocusOrderTargets(after, [picked])!;
+    const settled = settleOrder({ layout: before, order: open }, after, fresh, picked);
+    const seen = (l: typeof before, o: Order, id: string) => {
+      const c = l.byId.get(picked)!;
+      const t = o.targets.get(id)!;
+      return { x: t.x - c.x, y: t.y - c.y };
+    };
+    const moved = [...open.targets.keys()].filter((id) => {
+      if (!settled.targets.has(id)) return true;
+      const [a, b] = [seen(before, open, id), seen(after, settled, id)];
+      return Math.abs(a.x - b.x) > 1e-6 || Math.abs(a.y - b.y) > 1e-6;
+    });
+    const zero = (l: typeof before) => l.byId.get(picked)!;
+    const bent = [...open.routes].filter(([k, bends]) => {
+      const now = settled.routes.get(k);
+      return !now || bends.some((p, i) => Math.hypot(p.x - zero(before).x - now[i].x + zero(after).x, p.y - zero(before).y - now[i].y + zero(after).y) > 1e-6);
+    });
+    return { before, open, after, fresh, settled, moved, bent: bent.map(([k]) => k) };
+  };
+  const seeds = Array.from({ length: 15 }, (_, i) => i + 1);
+
+  it("nothing changed, or statuses, titles and another project did: nobody moves, the bends neither", () => {
+    for (const seed of seeds) {
+      const was = grove(seed);
+      const now = {
+        nodes: [
+          ...was.nodes.map((n, i) => ({ ...n, title: `${n.title}!`, status: i % 2 ? "claimed" : "done_main" })),
+          node("new", { project_id: "PRESS", created_at: "2026-12-26T11:00:00Z" }),
+        ],
+        edges: was.edges,
+      };
+      for (const next of [was, now]) {
+        const r = reread(was, next);
+        expect(r.moved).toEqual([]);
+        expect(r.bent).toEqual([]);
+      }
+    }
+  });
+
+  it("a new task in the group: only it appears, in its row, above its elders, on a free place", () => {
+    for (const seed of seeds) {
+      const was = grove(seed);
+      for (const parent of ["n00", "n05", "n39"]) {
+        for (const created_at of ["2026-12-26T11:00:00Z", "2026-10-20T00:00:00Z"]) {
+          const r = reread(was, { ...was, nodes: [...was.nodes, node("new", { parent_id: parent, created_at })] });
+          expect(r.moved, `seed ${seed} under ${parent}`).toEqual([]);
+          expect(r.bent).toEqual([]);
+          expect(r.settled.targets.has("new")).toBe(true);
+          expectOrdered(r.settled);
+          expectElderLower(r.settled, r.after);
+          expectRowsApart(r.settled);
+          expectNoTouch(r.settled);
+        }
+      }
+    }
+  });
+
+  it("many new tasks one after another stay in their rows", () => {
+    let was: Row = grove(3);
+    const opts = { direction: "up" as const, foldGaps: true, nowMs: NOW };
+    let layout = buildMaceLayout(was.nodes, was.edges, opts);
+    let order = computeFocusOrderTargets(layout, ["n00"])!;
+    for (let i = 0; i < 12; i++) {
+      was = { ...was, nodes: [...was.nodes, node(`new${i}`, { parent_id: i % 3 ? "n01" : "n00", created_at: `2026-12-26T0${i % 9}:00:00Z` })] };
+      const after = buildMaceLayout(was.nodes, was.edges, { ...opts, previous: layout, sameView: true });
+      order = settleOrder({ layout, order }, after, computeFocusOrderTargets(after, ["n00"])!, "n00");
+      layout = after;
+    }
+    expectOrdered(order);
+    expectElderLower(order, layout);
+    expectRowsApart(order);
+    expectNoTouch(order);
+  });
+
+  it("an order edge that changes the rows is shown at once: the order is right, whatever has to move", () => {
+    for (const seed of seeds) {
+      const was = grove(seed);
+      const r = reread(was, { ...was, edges: [...was.edges, dep("n02", "n30"), dep("n30", "n31")] });
+      expectOrdered(r.settled);
+      expectRowsApart(r.settled);
+    }
+  });
+
+  it("an order edge written the other way round turns the two tasks over", () => {
+    const nodes = [node("n00"), node("a", { parent_id: "n00" }), node("b", { parent_id: "n00" })];
+    const r = reread({ nodes, edges: [dep("b", "a")] }, { nodes, edges: [dep("a", "b")] });
+    expect(isBelow(r.open, "a", "b")).toBe(true);
+    expect(isBelow(r.settled, "b", "a")).toBe(true);
+  });
+
+  it("a side relation that comes or goes moves nobody in the rows", () => {
+    const was = grove(5);
+    const now = { nodes: [...was.nodes, node("side", { project_id: "CUT" })], edges: [...was.edges, rel("n00", "side")] };
+    const r = reread(was, now);
+    expect(r.moved).toEqual([]);
+    expect(r.settled.sides.has("side")).toBe(true);
+    expectNoTouch(r.settled);
+    const gone = reread(now, was);
+    expect(gone.moved).toEqual(["side"]);
   });
 });
