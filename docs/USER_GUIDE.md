@@ -28,6 +28,17 @@ one. The writers of the board never wait for it.
 - The project names above filter (click) and focus (double click).
 - `?` lists the keys.
 
+### Order view (prototype, off by default)
+
+Press `O`, or the last button of the arrows group. It changes only the picture; the board and the main map stay as they are.
+
+- With a task in focus, height means order and not date: what must come first stands below. The solid arrows go up, from the earlier task to the one that waits for it.
+- Order comes only from `depends_on` and `next_after`, never from a status. The board writes them in opposite directions: `A depends_on B` puts B below, `A next_after B` puts A below.
+- Thin lines are nesting (parent and child), not order. An order arrow wins over them.
+- Other relations stand at the side with a dashed line. A cycle shares one row and its arrows are terracotta.
+- Brightness is status: active, then waiting, then finished. Blocked, failed and needs_fix keep the terracotta diamond.
+- A tag that only repeats the project of the tree, such as `[HARNESS]` in HARNESS, is hidden. The task window keeps the full title and the ID. The date is in the preview.
+
 ## What it is not
 
 No editing, no claiming, no merging. The board stays the only writer.

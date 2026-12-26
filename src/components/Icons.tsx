@@ -244,6 +244,17 @@ export function IconChevronRight({ size = 12, className }: IconProps) {
   );
 }
 
+/** Order view: what comes first stands below, the arrow goes up to what waits for it */
+export function IconOrder({ size = 15, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <circle cx="4" cy="12.6" r="1.6" />
+      <circle cx="12" cy="12.6" r="1.6" />
+      <path d="M4 11 C4 8 8 9 8 6 M12 11 C12 8 8 9 8 6 V2.6 M5.9 4.6 L8 2.4 L10.1 4.6" />
+    </svg>
+  );
+}
+
 /** Quiet Help / Canvas Gestures icon (?) */
 export function IconHelp({ size = 14, className }: IconProps) {
   return (

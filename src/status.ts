@@ -47,7 +47,22 @@ const FALLBACK: StatusMeta = {
 };
 
 export const metaOf = (status: string): StatusMeta => STATUS_META[status] ?? FALLBACK;
-export const colorOf = (status: string): string => metaOf(status).color;
+
+// Order view (switch, off by default): what still needs attention is brighter than what is finished.
+// Shapes stay as they are and the terracotta alert keeps its color. Every tone keeps a contrast of
+// at least 4.5:1 on the dark panels, so finished text stays readable on hover.
+const ORDER_VIEW_COLOR: Record<StatusMeta["group"], string | null> = {
+  active: "#f6f8fc",
+  pending: "#cdd1da",
+  done: "#858993",
+  closed: "#7f838d",
+  alert: null,
+};
+
+export const colorOf = (status: string, orderView = false): string => {
+  const meta = metaOf(status);
+  return (orderView && ORDER_VIEW_COLOR[meta.group]) || meta.color;
+};
 export const glyphOf = (status: string): string => metaOf(status).glyph;
 export const shapeOf = (status: string): StatusShape => metaOf(status).shape;
 

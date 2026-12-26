@@ -22,6 +22,13 @@ import {
   type VascularPathGeometry,
 } from "../engine/spectral";
 import {
+  computeFocusOrderTargets,
+  titleInView,
+  viewProjectOf,
+  type FocusOrderResult,
+  type OrderEdge,
+} from "../engine/focusOrder";
+import {
   buildRulerTicks,
   formatDateTime,
   formatDuration,
@@ -52,6 +59,7 @@ type Props = {
   treesOnly: boolean;
   isolatedBranchRootId: string | null;
   showEdges: boolean;
+  orderView: boolean;
   unfoldedIds: Set<string>;
   foldedIds: Set<string>;
   onSelectNode: (id: string | null) => void;
@@ -409,6 +417,7 @@ export default function MaceCanvas({
   treesOnly,
   isolatedBranchRootId,
   showEdges,
+  orderView,
   unfoldedIds,
   foldedIds,
   onSelectNode,
@@ -523,19 +532,38 @@ export default function MaceCanvas({
   }, [layout, selectedEdge, selectedId]);
 
   // 1-Click Spring Focus Bloom: widens focused tree & pulls distant task_edges relatives to its flanks
+  // (order view: height inside the focused group becomes order, see engine/focusOrder.ts)
+  const bloomFor = useCallback(
+    (ids: string[], edge: SelectedEdge | null) =>
+      orderView ? computeFocusOrderTargets(layout, ids, edge) : computeFocusBloomTargets(layout, ids, edge),
+    [layout, orderView],
+  );
   const focusBloom = useMemo(() => {
     if (selectedEdge) {
       const ids =
         selectedEdge.kind === "parent"
           ? [selectedEdge.parentId, selectedEdge.childId]
           : [selectedEdge.edge.source_id, selectedEdge.edge.target_id];
-      return computeFocusBloomTargets(layout, ids, selectedEdge);
+      return bloomFor(ids, selectedEdge);
     }
     if (selectedId) {
-      return computeFocusBloomTargets(layout, [selectedId], null);
+      return bloomFor([selectedId], null);
     }
     return null;
-  }, [layout, selectedId, selectedEdge]);
+  }, [bloomFor, selectedId, selectedEdge]);
+  const orderBloom = orderView ? (focusBloom as FocusOrderResult | null) : null;
+
+  // Turning the order view on or off with a task in focus frames the group again
+  const prevOrderViewRef = useRef(orderView);
+
+  // Title for the map and the preview: the order view drops a tag that only repeats the tree's project
+  const titleOf = useCallback(
+    (ln: LayoutNode): string =>
+      orderView
+        ? titleInView(ln.node.title, ln.project, viewProjectOf(layout, ln, selectedId))
+        : ln.node.title,
+    [layout, orderView, selectedId],
+  );
 
   // Calm Hover state: lightweight direct neighborhood illuminated smoothly without dimming background
   const hoverTargets = useMemo(() => {
@@ -696,6 +724,12 @@ export default function MaceCanvas({
       frameIds(lineage.allHighlighted, 1.45);
     }
   }, [fitLineageSeq, focusBloom, lineage, frameBounds, frameIds]);
+
+  useEffect(() => {
+    if (prevOrderViewRef.current === orderView) return;
+    prevOrderViewRef.current = orderView;
+    if (focusBloom) frameBounds(focusBloom.bloomBounds, 0.36, 0.96);
+  }, [orderView, focusBloom, frameBounds]);
 
   // When a branch is flown to or isolated (fitBranchReq.seq increments), frame the bloomed CORE branch cleanly
   const prevFitBranchSeqRef = useRef(fitBranchReq?.seq ?? 0);
@@ -1120,16 +1154,17 @@ export default function MaceCanvas({
       }
     }
 
-    for (const tk of ticks) {
+    for (const tk of orderBloom ? [] : ticks) {
       const sy = toScreenY(tk.y, cam, h);
       if (sy < -10 || sy > h + 10) continue;
       ctx.fillStyle = tk.major ? "rgba(210, 212, 218, 0.05)" : "rgba(210, 212, 218, 0.022)";
       ctx.fillRect(RULER_W, Math.round(sy), w - RULER_W, 1);
     }
 
+    // In a focused order view nothing on the canvas may read height as time: no NOW, gaps or slice band.
     // 2b. Future Horizon zone & NOW timeline (extends to latest capsule reveal_at!)
     const sNowY = toScreenY(layout.timeScale.nowY, cam, h);
-    if (layout.timeScale.hasFuture) {
+    if (layout.timeScale.hasFuture && !orderBloom) {
       const futY0 = layout.timeScale.direction === "up" ? 0 : Math.max(0, sNowY);
       const futY1 = layout.timeScale.direction === "up" ? Math.min(h, sNowY) : h;
       if (futY1 > futY0) {
@@ -1178,7 +1213,7 @@ export default function MaceCanvas({
       }
     }
 
-    if (sNowY >= 40 && sNowY <= h - 30) {
+    if (!orderBloom && sNowY >= 40 && sNowY <= h - 30) {
       ctx.save();
       ctx.strokeStyle = "rgba(236, 238, 246, 0.44)";
       ctx.lineWidth = 1;
@@ -1197,7 +1232,7 @@ export default function MaceCanvas({
     }
 
     // 2c. Interactive Playhead Time Slice Band (global across board OR scoped strictly to one Project Territory!)
-    if (playheadMs !== null) {
+    if (playheadMs !== null && !orderBloom) {
       const halfMs = playheadWindowHours * HOUR_MS;
       const pyCenter = toScreenY(layout.timeScale.timeToY(playheadMs), cam, h);
       const pyA = toScreenY(layout.timeScale.timeToY(playheadMs - halfMs), cam, h);
@@ -1251,7 +1286,7 @@ export default function MaceCanvas({
     const gapHits: GapHit[] = [];
     const hoveredGapKey = hoverGapKeyRef.current;
     let lastFoldScreenY = -1e9;
-    const sortedGaps = layout.timeScale.gaps
+    const sortedGaps = (orderBloom ? [] : layout.timeScale.gaps)
       .map((g) => ({
         gap: g,
         yA: toScreenY(g.yStart, cam, h),
@@ -1461,7 +1496,7 @@ export default function MaceCanvas({
       //   project's own task timestamps (rug-plot micro-ticks) and honest horizontal birth leaders!
       // - Single-epic projects like THALAMUS-BETA stay 100% clean (zero vertical pipe!).
       const trunkSpan = Math.abs(sLatestY - sOriginY);
-      if (isMultiEpic && trunkSpan > 8) {
+      if (isMultiEpic && trunkSpan > 8 && !orderBloom) {
         const yTop = Math.min(sOriginY, sLatestY);
         const yBot = Math.max(sOriginY, sLatestY);
         const spineX = Math.round(scx) + 0.5;
@@ -1623,7 +1658,7 @@ export default function MaceCanvas({
         ctx.stroke();
 
         // Quiet birth date micro-stamp right below/above the diamond (no duplicate project name!)
-        const dateLbl = formatShortDate(c.originMs);
+        const dateLbl = orderBloom ? "" : formatShortDate(c.originMs);
         const dateY = dir === "up" ? Math.min(h - 48, sOriginY + 14) : Math.max(58, sOriginY - 14);
         ctx.font = '8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = `rgba(164, 168, 178, ${anchorAlpha * 0.78})`;
@@ -1759,8 +1794,10 @@ export default function MaceCanvas({
       if (isActiveBranch || (b.subtreeSize >= 10 && !dimmed && bw >= 42)) {
         const pctInt = Math.round(pct * 100);
         const showTitle = bw >= 140 || isActiveBranch;
+        const root = layout.byId.get(b.rootId);
+        const tagShown = !orderView || !root || titleOf(root) === root.node.title;
         const label = showTitle
-          ? `${b.scopeTag} · ${clipLabel(b.cleanTitle, 20)} · ${b.subtreeSize} (${pctInt}%)`
+          ? `${tagShown ? `${b.scopeTag} · ` : ""}${clipLabel(b.cleanTitle, 20)} · ${b.subtreeSize} (${pctInt}%)`
           : `${b.scopeTag} · ${b.subtreeSize}`;
         deferredCanopyHeaders.push({
           rootId: b.rootId,
@@ -1917,13 +1954,15 @@ export default function MaceCanvas({
       const wStart = (wStartRest + (wStartBloom - wStartRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
       const wEnd = (wEndRest + (wEndBloom - wEndRest) * bloomMix) * (isSelectedBranch ? 1.25 : hoverBoost);
 
+      // Order view: nesting steps back so that the order arrows lead
+      const nestingOnly = Boolean(orderBloom?.targets.has(ln.id)) && !isSelectedBranch;
       const { geom, isBraided } = resolveVascularGeom(parent, ln, px, py, cx, cy, inLin);
       if (isBraided) braidedEdgesDrawn++;
 
       const fillCol = isSelectedBranch
         ? "#f4f5fa"
         : inLin
-          ? `rgba(234, 237, 244, ${alpha})`
+          ? `rgba(234, 237, 244, ${nestingOnly ? alpha * 0.38 : alpha})`
           : isHoveredBranch
             ? `rgba(240, 242, 248, ${alpha})`
             : `rgba(208, 212, 224, ${alpha})`;
@@ -1938,8 +1977,8 @@ export default function MaceCanvas({
         geom.c2y,
         geom.x1,
         geom.y1,
-        wStart,
-        wEnd,
+        nestingOnly ? Math.min(1.3, wStart) : wStart,
+        nestingOnly ? Math.min(0.8, wEnd) : wEnd,
         fillCol,
         12,
       );
@@ -2023,7 +2062,14 @@ export default function MaceCanvas({
       let c1y: number;
       let c2x: number;
       let c2y: number;
-      if (a.groupKey === b.groupKey) {
+      if (orderBloom) {
+        // Order view: side relations bow over the row instead of running through its tasks
+        const lift = 22 + Math.min(46, Math.abs(bx - ax) * 0.09);
+        c1x = ax + (bx - ax) * 0.28;
+        c2x = ax + (bx - ax) * 0.72;
+        c1y = ay + (by - ay) * 0.2 - lift;
+        c2y = ay + (by - ay) * 0.8 - lift;
+      } else if (a.groupKey === b.groupKey) {
         c1x = ax + (txA - ax) * beta;
         c1y = ay + (by - ay) * 0.24;
         c2x = bx + (txB - bx) * beta;
@@ -2040,7 +2086,7 @@ export default function MaceCanvas({
       const alpha = isExactSelected
         ? 0.96
         : highlighted
-          ? Math.max(0.25, 0.84 * Math.max(focusDim, 0.45))
+          ? Math.max(0.25, (orderBloom ? 0.5 : 0.84) * Math.max(focusDim, 0.45))
           : Math.min(0.86, hoverBoost * 0.82);
 
       ctx.save();
@@ -2100,7 +2146,56 @@ export default function MaceCanvas({
       });
     };
 
+    // Order view: one solid line from what comes first (below) to what waits for it (above).
+    // The arrow always points at the later task, whichever way the predicate is written.
+    const drawOrderEdge = (o: OrderEdge) => {
+      const a = layout.byId.get(o.before);
+      const b = layout.byId.get(o.after);
+      if (!a || !b) return;
+      const pa = worldPosOf(a);
+      const pb = worldPosOf(b);
+      const ax = toScreenX(pa.x, cam, w);
+      const ay = toScreenY(pa.y, cam, h);
+      const bx = toScreenX(pb.x, cam, w);
+      const by = toScreenY(pb.y, cam, h);
+      const sel: SelectedEdge = { kind: "edge", edge: o.edge };
+      const exact = edgeEquals(activeEdge, sel);
+      // Ties inside a cycle bow down so that both directions stay visible
+      const sag = o.inCycle ? 34 + Math.abs(bx - ax) * 0.12 : 0;
+      const c1y = o.inCycle ? ay + (bx > ax ? sag : -sag) : ay + (by - ay) * 0.45;
+      const c2y = o.inCycle ? by + (bx > ax ? sag : -sag) : by - (by - ay) * 0.45;
+      const c1x = o.inCycle ? ax + (bx - ax) * 0.3 : ax;
+      const c2x = o.inCycle ? ax + (bx - ax) * 0.7 : bx;
+      const rgb = o.inCycle ? "200, 116, 120" : "240, 242, 248";
+      const alpha = 0.9 * Math.max(focusDim, 0.4);
+      ctx.save();
+      ctx.strokeStyle = exact ? "#ffffff" : `rgba(${rgb}, ${alpha})`;
+      ctx.lineWidth = exact ? 2.4 : 1.7;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
+      ctx.stroke();
+      const ang = Math.atan2(by - c2y, bx - c2x);
+      const tipX = bx - Math.cos(ang) * 9;
+      const tipY = by - Math.sin(ang) * 9;
+      ctx.fillStyle = exact ? "#ffffff" : `rgba(${rgb}, ${alpha})`;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(tipX - Math.cos(ang - 0.42) * 8, tipY - Math.sin(ang - 0.42) * 8);
+      ctx.lineTo(tipX - Math.cos(ang + 0.42) * 8, tipY - Math.sin(ang + 0.42) * 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      edgeHits.push({ sel, pts: sampleCubic(ax, ay, c1x, c1y, c2x, c2y, bx, by, 8) });
+    };
+
     const focusedEdgeKeys = new Set<string>();
+    for (const o of orderBloom?.orderEdges ?? []) {
+      focusedEdgeKeys.add(`${o.edge.source_id}|${o.edge.target_id}|${o.edge.predicate}`);
+    }
+    for (const e of orderBloom?.sideEdges ?? []) {
+      focusedEdgeKeys.add(`${e.source_id}|${e.target_id}|${e.predicate}`);
+    }
     if (lineage) {
       for (const e of lineage.relatedEdges) {
         focusedEdgeKeys.add(`${e.source_id}|${e.target_id}|${e.predicate}`);
@@ -2124,7 +2219,7 @@ export default function MaceCanvas({
     // Focus time hairline + trunk-bundled highlighted task_edges on explicit click
     if (lineage) {
       const focusNode = layout.byId.get(lineage.focusId);
-      if (focusNode) {
+      if (focusNode && !orderBloom) {
         const fy = toScreenY(focusNode.y, cam, h);
         if (fy >= 0 && fy <= h) {
           ctx.strokeStyle = "rgba(226, 228, 234, 0.20)";
@@ -2139,7 +2234,13 @@ export default function MaceCanvas({
       }
 
       if (showEdges) {
-        for (const e of lineage.relatedEdges) {
+        if (orderBloom) {
+          for (const o of orderBloom.orderEdges) drawOrderEdge(o);
+          for (const e of orderBloom.sideEdges) {
+            drawBundledTaskEdge(e, true, edgeEquals(activeEdge, { kind: "edge", edge: e }), 0);
+          }
+        }
+        for (const e of orderBloom ? [] : lineage.relatedEdges) {
           const isExact = edgeEquals(activeEdge, { kind: "edge", edge: e });
           drawBundledTaskEdge(e, true, isExact, 0);
         }
@@ -2164,6 +2265,12 @@ export default function MaceCanvas({
       isHit: boolean;
       isPulled: boolean;
     }[] = [];
+
+    // In the order view brightness means status only, so priority keeps its marks but not its fading
+    const priorityOf = (ln: LayoutNode) => {
+      const m = priorityMeta(ln.node.priority);
+      return orderView ? { ...m, alpha: 1 } : m;
+    };
 
     const renderNodes: LayoutNode[] = [];
     for (const ln of layout.nodes) {
@@ -2208,12 +2315,12 @@ export default function MaceCanvas({
         (hasFocus && !inLin) ||
         (hasSearch && !isHit && !isFocus && !isSelected) ||
         (hasScopeLens && !inScope && !isFocus && !isSelected);
-      const pMeta = priorityMeta(ln.node.priority);
-      const stColor = colorOf(ln.node.status);
+      const pMeta = priorityOf(ln);
+      const stColor = colorOf(ln.node.status, orderView);
       const stShape = shapeOf(ln.node.status);
 
       // Subtle vertical lifespan fiber
-      if (ln.endY !== null && (isFocus || isSelected || (isStreets && !dim))) {
+      if (ln.endY !== null && !(orderBloom && inBloom) && (isFocus || isSelected || (isStreets && !dim))) {
         const sEndY = toScreenY(ln.endY, cam, h);
         if (Math.abs(sEndY - sy) > 3) {
           ctx.strokeStyle = isFocus
@@ -2486,8 +2593,8 @@ export default function MaceCanvas({
     // 7a-fg. Render deferred Streets Glass Preview Cards cleanly ON TOP of sibling rings (neutral obsidian)
     for (const c of deferredStreetsCards) {
       const { ln, sx, sy, isFocus, isSelected, isHit, isPulled } = c;
-      const pMeta = priorityMeta(ln.node.priority);
-      const stColor = colorOf(ln.node.status);
+      const pMeta = priorityOf(ln);
+      const stColor = colorOf(ln.node.status, orderView);
       const cardW = showPreviewLine ? 222 : 178;
       const cardH = showPreviewLine ? 58 : 40;
       const cx0 = sx - cardW / 2;
@@ -2528,9 +2635,9 @@ export default function MaceCanvas({
       ctx.fillText(glyphOf(ln.node.status), padL + pTagW, cy0 + 12.5);
 
       ctx.font = `${isFocus || ln.node.priority <= 1 ? 600 : 500} 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
-      ctx.fillStyle = isFocus ? "#ffffff" : "#e8eaef";
+      ctx.fillStyle = isFocus ? "#ffffff" : orderView ? colorOf(ln.node.status, true) : "#e8eaef";
       const titleMax = showPreviewLine ? 27 : 21;
-      ctx.fillText(clipLabel(ln.node.title, titleMax), padL + pTagW + 12, cy0 + 12.5);
+      ctx.fillText(clipLabel(titleOf(ln), titleMax), padL + pTagW + 12, cy0 + 12.5);
 
       const metaParts: string[] = [];
       if (isPulled) metaParts.push("⇄");
@@ -2620,6 +2727,7 @@ export default function MaceCanvas({
       const sx = toScreenX(p.x, cam, w);
       const sy = toScreenY(p.y, cam, h);
       const ry = toScreenY(ln.capsuleRevealY, cam, h);
+      if (orderBloom?.targets.has(ln.id)) continue; // the beam runs along dates
       if (sx < RULER_W - 80 || sx > w + 80) continue;
       if (Math.max(sy, ry) < -40 || Math.min(sy, ry) > h + 40) continue;
 
@@ -2696,8 +2804,8 @@ export default function MaceCanvas({
 
       const text =
         isHub && tier !== "streets"
-          ? `${pullPrefix}${pPrefix}${clipLabel(ln.node.title, 30)} · ↳${ln.directChildrenCount}`
-          : `${pullPrefix}${pPrefix}${clipLabel(ln.node.title, isFocus || isHovered ? 44 : 28)}`;
+          ? `${pullPrefix}${pPrefix}${clipLabel(titleOf(ln), 30)} · ↳${ln.directChildrenCount}`
+          : `${pullPrefix}${pPrefix}${clipLabel(titleOf(ln), isFocus || isHovered ? 44 : 28)}`;
 
       const fontSize = isFocus || isHovered ? 12 : isHub ? 10.8 : 10.2;
       ctx.font = `${isFocus || isHovered || isHub ? 500 : 400} ${fontSize}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
@@ -2737,7 +2845,9 @@ export default function MaceCanvas({
       ctx.fillStyle =
         isFocus || isHovered
           ? "#f8f9fc"
-          : isHub
+          : orderView
+            ? colorOf(ln.node.status, true)
+            : isHub
             ? "rgba(228, 230, 236, 0.88)"
             : "rgba(196, 198, 206, 0.80)";
       ctx.fillText(text, lx, ly);
@@ -2857,7 +2967,21 @@ export default function MaceCanvas({
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     const rulerTickBottom = hasExpandedGaps && !layout.timeScale.focusMode ? h - 72 : h - 50;
-    for (const tk of ticks) {
+    if (orderBloom) {
+      // Dates do not apply to the focused group: the ruler says so instead of showing them
+      ctx.save();
+      ctx.translate(RULER_W / 2, h / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = "center";
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = "rgba(238, 240, 246, 0.90)";
+      ctx.fillText("height = order, not date  →", 0, -7);
+      ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = "rgba(188, 192, 202, 0.80)";
+      ctx.fillText("below: comes first", 0, 10);
+      ctx.restore();
+    }
+    for (const tk of orderBloom ? [] : ticks) {
       const sy = toScreenY(tk.y, cam, h);
       if (sy < 52 || sy > rulerTickBottom) continue;
       ctx.fillStyle = tk.major ? "rgba(232, 234, 242, 0.78)" : "rgba(186, 190, 198, 0.42)";
@@ -2867,7 +2991,7 @@ export default function MaceCanvas({
     }
 
     // Live hover date chip on the left timeline rail
-    if (rHoverY !== null && rHoverY >= 52 && rHoverY <= h - 46) {
+    if (!orderBloom && rHoverY !== null && rHoverY >= 52 && rHoverY <= h - 46) {
       const hMs = layout.timeScale.yToTime(toWorldY(rHoverY, cam, h));
       ctx.fillStyle = "rgba(24, 25, 31, 0.96)";
       ctx.fillRect(2, rHoverY - 8.5, RULER_W - 4, 17);
@@ -2880,7 +3004,7 @@ export default function MaceCanvas({
     }
 
     // NOW marker on the left ruler (pure monochrome alabaster-white)
-    if (sNowY >= 52 && sNowY <= h - 46) {
+    if (!orderBloom && sNowY >= 52 && sNowY <= h - 46) {
       ctx.fillStyle = "rgba(22, 23, 28, 0.96)";
       ctx.fillRect(3, sNowY - 8, RULER_W - 6, 16);
       ctx.strokeStyle = "rgba(240, 242, 250, 0.72)";
@@ -2892,7 +3016,7 @@ export default function MaceCanvas({
     }
 
     // Active Playhead flag on the left ruler
-    if (playheadMs !== null) {
+    if (playheadMs !== null && !orderBloom) {
       const py = toScreenY(layout.timeScale.timeToY(playheadMs), cam, h);
       if (py >= 50 && py <= h - 46) {
         ctx.fillStyle = "rgba(26, 27, 34, 0.98)";
@@ -2906,7 +3030,7 @@ export default function MaceCanvas({
       }
     }
 
-    if (lineage) {
+    if (lineage && !orderBloom) {
       const fn = layout.byId.get(lineage.focusId);
       if (fn) {
         const fy = toScreenY(fn.y, cam, h);
@@ -2950,7 +3074,7 @@ export default function MaceCanvas({
     ctx.fillStyle = "rgba(182, 186, 196, 0.72)";
     ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = "center";
-    ctx.fillText(`${Math.round(effectivePxPerDay)} px/d`, RULER_W / 2, h - 33);
+    if (!orderBloom) ctx.fillText(`${Math.round(effectivePxPerDay)} px/d`, RULER_W / 2, h - 33);
 
     ctx.fillStyle = "rgba(20, 21, 26, 0.96)";
     ctx.fillRect(4, h - 24, RULER_W - 9, 18);
@@ -2980,6 +3104,9 @@ export default function MaceCanvas({
     hoverBranchId,
     lineage,
     focusBloom,
+    orderBloom,
+    orderView,
+    titleOf,
     activeFocusId,
     activeEdge,
     selectedId,
@@ -3054,9 +3181,10 @@ export default function MaceCanvas({
             if (!ln) continue;
             const cur = disp.get(id) ?? { x: ln.x, y: ln.y };
             const dx = tgt.x - cur.x;
-            if (Math.abs(dx) > 0.35) {
+            const dy = tgt.y - cur.y;
+            if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
               cur.x += dx * bloomK;
-              cur.y = tgt.y;
+              cur.y += dy * bloomK;
               disp.set(id, cur);
               needsMore = true;
             } else {
@@ -3071,9 +3199,10 @@ export default function MaceCanvas({
               continue;
             }
             const dx = ln.x - cur.x;
-            if (Math.abs(dx) > 0.35) {
+            const dy = ln.y - cur.y;
+            if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
               cur.x += dx * bloomK;
-              cur.y = ln.y;
+              cur.y += dy * bloomK;
               needsMore = true;
             } else {
               disp.delete(id);
@@ -3089,9 +3218,10 @@ export default function MaceCanvas({
             continue;
           }
           const dx = ln.x - cur.x;
-          if (Math.abs(dx) > 0.35) {
+          const dy = ln.y - cur.y;
+          if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
             cur.x += dx * foldK;
-            cur.y = ln.y;
+            cur.y += dy * foldK;
             needsMore = true;
           } else {
             disp.delete(id);
@@ -3144,6 +3274,15 @@ export default function MaceCanvas({
           bloomActive: Boolean(focusBloom),
           bloomCoreCount: focusBloom?.coreSet.size ?? 0,
           bloomPulledCount: focusBloom?.pulledSet.size ?? 0,
+          orderView,
+          order: orderBloom
+            ? {
+                orderEdges: orderBloom.orderEdges.length,
+                sideEdges: orderBloom.sideEdges.length,
+                cycles: orderBloom.cycles.length,
+                rows: new Set(orderBloom.rankOf.values()).size,
+              }
+            : null,
           displacedCount: displayPosRef.current.size,
           hoverGlowAlpha: +hoverGlowRef.current.alpha.toFixed(3),
           hasClickFocus: Boolean(lineage),
@@ -3269,7 +3408,7 @@ export default function MaceCanvas({
         if (!ln) return false;
         onSelectEdge(null);
         onSelectNode(id);
-        const bloom = computeFocusBloomTargets(layout, [id], null);
+        const bloom = bloomFor([id], null);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return true;
       },
@@ -3278,7 +3417,7 @@ export default function MaceCanvas({
         if (!e) return null;
         onSelectNode(null);
         onSelectEdge({ kind: "edge", edge: e });
-        const bloom = computeFocusBloomTargets(layout, [e.source_id, e.target_id], { kind: "edge", edge: e });
+        const bloom = bloomFor([e.source_id, e.target_id], { kind: "edge", edge: e });
         if (bloom) frameBounds(bloom.bloomBounds, 0.5, 1.45);
         return e;
       },
@@ -3310,7 +3449,7 @@ export default function MaceCanvas({
       },
       findBranchWithEdgeRelatives: () => {
         for (const b of layout.branches) {
-          const bloom = computeFocusBloomTargets(layout, [b.rootId], null);
+          const bloom = bloomFor([b.rootId], null);
           if (bloom && bloom.pulledSet.size > 0) {
             return {
               rootId: b.rootId,
@@ -3337,6 +3476,9 @@ export default function MaceCanvas({
     layout,
     lineage,
     focusBloom,
+    orderBloom,
+    orderView,
+    bloomFor,
     unfoldedIds,
     treesOnly,
     domainFilter,
@@ -3659,7 +3801,7 @@ export default function MaceCanvas({
         onSelectNode(hitNode);
         if (ln?.isHub && !unfoldedIds.has(hitNode)) onToggleMatryoshka(hitNode);
         // 1-Click Choreographed Focus Bloom: gentle context-preserving zoom while clicked node stays anchored!
-        const bloom = computeFocusBloomTargets(layout, [hitNode], null);
+        const bloom = bloomFor([hitNode], null);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
@@ -3674,7 +3816,7 @@ export default function MaceCanvas({
         onSelectEdge(null);
         if (onSelectBranch) onSelectBranch(hitCanopy);
         else onSelectNode(hitCanopy);
-        const bloom = computeFocusBloomTargets(layout, [hitCanopy], null);
+        const bloom = bloomFor([hitCanopy], null);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
@@ -3694,7 +3836,7 @@ export default function MaceCanvas({
           hitE.kind === "parent"
             ? [hitE.parentId, hitE.childId]
             : [hitE.edge.source_id, hitE.edge.target_id];
-        const bloom = computeFocusBloomTargets(layout, ids, hitE);
+        const bloom = bloomFor(ids, hitE);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
@@ -3851,7 +3993,11 @@ export default function MaceCanvas({
               top: Math.max(58, Math.min(window.innerHeight - 115, hoverPos.y - 12)),
             }}
           >
-            <div className="hover-title">[{br.scopeTag}] {br.cleanTitle}</div>
+            <div className="hover-title">
+              {orderView && layout.byId.has(br.rootId)
+                ? titleOf(layout.byId.get(br.rootId)!)
+                : `[${br.scopeTag}] ${br.cleanTitle}`}
+            </div>
             <div className="hover-meta">
               <span>{br.subtreeSize} tasks</span>
               <span>· {br.doneCount}/{br.subtreeSize} done ({pct}%)</span>
@@ -3875,12 +4021,12 @@ export default function MaceCanvas({
             top: Math.max(58, Math.min(window.innerHeight - 120, hoverPos.y - 12)),
           }}
         >
-          <div className="hover-title">{hoveredNode.node.title}</div>
+          <div className="hover-title">{titleOf(hoveredNode)}</div>
           <div className="hover-meta">
             <span style={{ color: priorityMeta(hoveredNode.node.priority).text }}>
               P{hoveredNode.node.priority}
             </span>
-            <span style={{ color: colorOf(hoveredNode.node.status) }}>
+            <span style={{ color: colorOf(hoveredNode.node.status, orderView) }}>
               {glyphOf(hoveredNode.node.status)} {hoveredNode.node.status}
             </span>
             <span>· {hoveredNode.project}</span>

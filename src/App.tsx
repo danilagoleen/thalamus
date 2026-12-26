@@ -13,6 +13,7 @@ import {
   IconFolder,
   IconHelp,
   IconMap,
+  IconOrder,
   IconPins,
   IconProject,
   IconPulse,
@@ -83,6 +84,7 @@ export default function App() {
   const [focusFold, setFocusFold] = useState(false);
   const [showEdges, setShowEdges] = useState(true);
   const [treesOnly, setTreesOnly] = useState(false);
+  const [orderView, setOrderView] = useState(false); // prototype, off by default
   const [zoomVal, setZoomVal] = useState(0.35);
   const [resetSeq, setResetSeq] = useState(0);
   const [zoomReq, setZoomReq] = useState<{ zoom: number; seq: number } | null>(null);
@@ -580,6 +582,8 @@ export default function App() {
         setShowEdges((v) => !v);
       } else if (e.key.toLowerCase() === "v") {
         setTreesOnly((v) => !v);
+      } else if (e.key.toLowerCase() === "o") {
+        setOrderView((v) => !v);
       } else if (e.key.toLowerCase() === "a") {
         cycleActiveAgent();
       } else if (e.key.toLowerCase() === "p") {
@@ -701,6 +705,7 @@ export default function App() {
           treesOnly={treesOnly}
           isolatedBranchRootId={isolatedBranchRootId}
           showEdges={showEdges}
+          orderView={orderView}
           unfoldedIds={unfoldedIds}
           foldedIds={foldedIds}
           onSelectNode={setSelectedId}
@@ -961,6 +966,18 @@ export default function App() {
                 <kbd>V</kbd>
               </span>
             </button>
+            <button
+              className={"hud-btn hud-svg-btn tip-wrap" + (orderView ? " on" : "")}
+              onClick={() => setOrderView((v) => !v)}
+              aria-label="Order view"
+              aria-pressed={orderView}
+            >
+              <IconOrder size={15} />
+              <span className="hud-tip">
+                <span>Order View (in focus, height is order, not date)</span>
+                <kbd>O</kbd>
+              </span>
+            </button>
           </div>
         )}
 
@@ -1200,7 +1217,7 @@ export default function App() {
               <span>Zoom overview / mid / detail</span><kbd>1 · 2 · 3</kbd>
               <span>Fold / unfold all gaps</span><kbd>G</kbd>
               <span>Invert time direction</span><kbd>T</kbd>
-              <span>Edges / Trees only</span><kbd>E · V</kbd>
+              <span>Edges / Trees only / Order view</span><kbd>E · V · O</kbd>
               <span>Branches / Pulse / Table</span><kbd>B · P · M</kbd>
               <span>Locate active agent</span><kbd>A</kbd>
               <span>Search</span><kbd>⌘K · /</kbd>

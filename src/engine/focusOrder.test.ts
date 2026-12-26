@@ -1,0 +1,222 @@
+import { describe, expect, it } from "vitest";
+import demo from "../dev/mock-board.json";
+import { colorOf, metaOf, STATUS_META } from "../status";
+import type { Edge, TaskNode, TreeAnswer } from "../types";
+import { computeFocusOrderTargets, orderOf, titleInView, viewProjectOf } from "./focusOrder";
+import { buildMaceLayout, computeFocusBloomTargets } from "./maceLayout";
+
+/** Short fingerprint of a long text (FNV-1a). */
+const print = (text: string) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16);
+};
+
+const NOW = Date.parse("2026-12-26T12:00:00Z");
+const node = (id: string, over: Partial<TaskNode> = {}): TaskNode => ({
+  id,
+  title: id,
+  status: "pending",
+  priority: 3,
+  project_id: "HARNESS",
+  created_at: "2026-12-01T10:00:00Z",
+  updated_at: "2026-12-01T10:00:00Z",
+  completed_at: "",
+  parent_id: null,
+  ...over,
+});
+const dep = (source_id: string, target_id: string): Edge => ({ source_id, target_id, predicate: "depends_on" });
+const next = (source_id: string, target_id: string): Edge => ({ source_id, target_id, predicate: "next_after" });
+const rel = (source_id: string, target_id: string, predicate = "related_to"): Edge => ({ source_id, target_id, predicate });
+const lay = (nodes: TaskNode[], edges: Edge[], direction: "up" | "down" = "up") =>
+  buildMaceLayout(nodes, edges, { direction, foldGaps: true, nowMs: NOW });
+
+type Order = NonNullable<ReturnType<typeof computeFocusOrderTargets>>;
+const isBelow = (o: Order, a: string, b: string) => o.targets.get(a)!.y > o.targets.get(b)!.y;
+const expectOrdered = (o: Order) => {
+  for (const e of o.orderEdges) {
+    if (!e.inCycle) expect(isBelow(o, e.before, e.after), `${e.before} below ${e.after}`).toBe(true);
+  }
+};
+
+describe("switch off: the map is the same as before the order view", () => {
+  const tree = (demo as unknown as { tree: TreeAnswer }).tree;
+  const round = (n: number) => n.toFixed(3);
+
+  it("keeps every coordinate of the demo board and of its plain focus bloom", () => {
+    const layout = lay(tree.nodes, tree.edges);
+    const lines = layout.nodes.map((n) => `${n.id} ${round(n.x)} ${round(n.y)}`);
+    for (const n of layout.nodes) {
+      const bloom = computeFocusBloomTargets(layout, [n.id])!;
+      for (const [id, p] of bloom.targets) lines.push(`${n.id}>${id} ${round(p.x)} ${round(p.y)}`);
+    }
+    // Taken from the code of 4c01ca0, before this view existed.
+    expect(print(lines.join("\n"))).toBe("599a1798");
+  });
+
+  it("computing the order view does not move the map", () => {
+    const layout = lay(tree.nodes, tree.edges);
+    const before = JSON.stringify(layout.nodes.map((n) => [n.id, n.x, n.y]));
+    for (const n of layout.nodes) computeFocusOrderTargets(layout, [n.id]);
+    expect(JSON.stringify(layout.nodes.map((n) => [n.id, n.x, n.y]))).toBe(before);
+  });
+});
+
+describe("order view: what comes first stands below", () => {
+  it("reads the two predicates in the direction the board writes them", () => {
+    expect(orderOf(dep("a", "b"))).toEqual({ before: "b", after: "a" });
+    expect(orderOf(next("a", "b"))).toEqual({ before: "a", after: "b" });
+    for (const p of ["related_to", "regression_of", "supersedes", "duplicate_of"]) {
+      expect(orderOf(rel("a", "b", p))).toBeNull();
+    }
+    expect(orderOf(dep("a", "a"))).toBeNull();
+  });
+
+  it("holds for any statuses, dates and time direction", () => {
+    const statuses = Object.keys(STATUS_META);
+    for (const direction of ["up", "down"] as const) {
+      for (let s = 0; s < statuses.length; s++) {
+        const at = (i: number) => ({
+          status: statuses[(s + i * 5) % statuses.length],
+          created_at: `2026-12-${String(20 - i * 3).padStart(2, "0")}T10:00:00Z`,
+        });
+        const nodes = [
+          node("root", at(0)),
+          ...["a", "b", "c", "d"].map((id, i) => node(id, { parent_id: "root", ...at(i + 1) })),
+          node("far", { project_id: "CUT", ...at(5) }),
+        ];
+        const o = computeFocusOrderTargets(
+          lay(nodes, [dep("b", "a"), next("b", "c"), dep("d", "c"), dep("a", "far")], direction),
+          ["root"],
+        )!;
+        expect(o.orderEdges).toHaveLength(4);
+        expectOrdered(o);
+        expect(isBelow(o, "far", "d")).toBe(true);
+      }
+    }
+  });
+
+  it("an open parent with a finished child: the tree does not turn an order edge round", () => {
+    const nodes = [
+      node("epic", { status: "claimed" }),
+      node("done", { parent_id: "epic", status: "done_main" }),
+      node("open", { parent_id: "epic" }),
+    ];
+    // no order edge: containment only, the children grow from the parent
+    const plain = computeFocusOrderTargets(lay(nodes, []), ["epic"])!;
+    expect(isBelow(plain, "epic", "done")).toBe(true);
+    // the parent waits for its child: the edge wins over the tree
+    const waits = computeFocusOrderTargets(lay(nodes, [dep("epic", "done")]), ["epic"])!;
+    expectOrdered(waits);
+    expect(isBelow(waits, "done", "epic")).toBe(true);
+    expect(isBelow(waits, "epic", "open")).toBe(true);
+  });
+
+  it("an edge into the depth of the tree wins over all the parents above it", () => {
+    const nodes = [
+      node("r"),
+      node("m", { parent_id: "r" }),
+      node("leaf", { parent_id: "m" }),
+      node("other", { parent_id: "r" }),
+    ];
+    const o = computeFocusOrderTargets(lay(nodes, [dep("r", "leaf"), next("other", "leaf")]), ["r"])!;
+    expectOrdered(o);
+  });
+
+  it("keeps the order in crowded rows that take several lines", () => {
+    const kids = Array.from({ length: 48 }, (_, i) => node(`k${i}`, { parent_id: "root" }));
+    const edges = Array.from({ length: 24 }, (_, i) => dep(`k${i + 24}`, `k${i}`));
+    const o = computeFocusOrderTargets(lay([node("root"), ...kids], edges), ["root"])!;
+    expectOrdered(o);
+    const pts = [...o.targets.values()];
+    for (let i = 0; i < pts.length; i++) {
+      for (let j = i + 1; j < pts.length; j++) {
+        expect(Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y)).toBeGreaterThan(24);
+      }
+    }
+  });
+
+  it("shows a cycle instead of breaking it", () => {
+    const nodes = [node("r"), ...["a", "b", "c", "d"].map((id) => node(id, { parent_id: "r" }))];
+    const o = computeFocusOrderTargets(lay(nodes, [dep("a", "b"), dep("b", "c"), dep("c", "a"), dep("d", "a")]), ["r"])!;
+    expect(o.cycles.map((c) => [...c].sort())).toEqual([["a", "b", "c"]]);
+    expect(o.orderEdges.filter((e) => e.inCycle)).toHaveLength(3);
+    expect(new Set(["a", "b", "c"].map((id) => o.rankOf.get(id))).size).toBe(1);
+    expect(isBelow(o, "a", "d")).toBe(true);
+  });
+
+  it("puts the other relations at the side, level with their task", () => {
+    const nodes = [node("r"), node("a", { parent_id: "r" }), node("s1"), node("s2"), node("p")];
+    const o = computeFocusOrderTargets(lay(nodes, [rel("a", "s1"), rel("s2", "a", "supersedes"), dep("a", "p")]), ["a"])!;
+    expect(o.sideEdges).toHaveLength(2);
+    const core = ["r", "a", "p"].map((id) => o.targets.get(id)!.x);
+    for (const s of ["s1", "s2"]) {
+      const p = o.targets.get(s)!;
+      expect(p.y).toBe(o.targets.get("a")!.y);
+      expect(p.x < Math.min(...core) || p.x > Math.max(...core)).toBe(true);
+    }
+  });
+
+  it("leaves the clicked task in its place on the map", () => {
+    const layout = lay([node("r"), node("a", { parent_id: "r" }), node("b", { parent_id: "r" })], [dep("b", "a")]);
+    for (const id of ["r", "a", "b"]) {
+      const p = computeFocusOrderTargets(layout, [id])!.targets.get(id)!;
+      expect(p.x).toBeCloseTo(layout.byId.get(id)!.x, 6);
+      expect(p.y).toBeCloseTo(layout.byId.get(id)!.y, 6);
+    }
+  });
+});
+
+describe("order view: brightness is status", () => {
+  const lum = (hex: string) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const group = (g: string) => Object.keys(STATUS_META).filter((s) => metaOf(s).group === g);
+  const tones = (g: string) => group(g).map((s) => lum(colorOf(s, true)));
+
+  it("finished < waiting < active", () => {
+    expect(Math.max(...tones("done"), ...tones("closed"))).toBeLessThan(Math.min(...tones("pending")));
+    expect(Math.max(...tones("pending"))).toBeLessThan(Math.min(...tones("active")));
+  });
+
+  it("finished text keeps a contrast of 4.5:1 on the hover panel, light or dark spot behind it", () => {
+    for (const s of [...group("done"), ...group("closed")]) {
+      expect((lum(colorOf(s, true)) + 0.05) / (lum("#16171c") + 0.05)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("the alert keeps its diamond and color, and the switch off keeps every color", () => {
+    for (const s of ["blocked", "needs_fix", "failed"]) {
+      expect(metaOf(s).shape).toBe("diamond");
+      expect(colorOf(s, true)).toBe("#c87478");
+    }
+    for (const s of Object.keys(STATUS_META)) expect(colorOf(s)).toBe(STATUS_META[s].color);
+  });
+});
+
+describe("order view: the project tag in a title", () => {
+  it("is hidden only when it repeats the project of the tree and of the task", () => {
+    expect(titleInView("[HARNESS] Fix the gate", "HARNESS", "HARNESS")).toBe("Fix the gate");
+    expect(titleInView("[harness] Fix the gate", "HARNESS", "HARNESS")).toBe("Fix the gate");
+    expect(titleInView("[THALAMUS BETA] Dock", "THALAMUS-BETA", "THALAMUS-BETA")).toBe("Dock");
+    expect(titleInView("[BOARD] Fix the gate", "HARNESS", "HARNESS")).toBe("[BOARD] Fix the gate");
+    expect(titleInView("[HARNESS]", "HARNESS", "HARNESS")).toBe("[HARNESS]");
+    expect(titleInView("Fix the gate", "HARNESS", "HARNESS")).toBe("Fix the gate");
+    expect(titleInView("[HARNESS] Fix", "HARNESS", "CUT")).toBe("[HARNESS] Fix");
+    expect(titleInView("[HARNESS] Fix", "CUT", "HARNESS")).toBe("[HARNESS] Fix");
+  });
+
+  it("follows the focused tree, and without a focus the task's own tree", () => {
+    const layout = lay(
+      [node("h"), node("c", { project_id: "CUT" }), node("k", { project_id: "CUT", parent_id: "h" })],
+      [rel("h", "c")],
+    );
+    const at = (id: string, focus: string | null) => viewProjectOf(layout, layout.byId.get(id)!, focus);
+    expect(at("c", null)).toBe("CUT");
+    expect(at("c", "h")).toBe("HARNESS");
+    expect(at("k", null)).toBe("HARNESS");
+  });
+});
