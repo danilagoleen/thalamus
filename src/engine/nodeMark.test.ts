@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import mapSource from "../components/MaceCanvas.tsx?raw";
 import { ALERT, STATUS_META } from "../status";
-import { drawArrow, drawContour, formPath, kindOf, markLayers, markRadius, nodeLight, pinPath, pointBefore, RINGS_FROM, roomAround, searchIsOpen, type Kind, type LightInput } from "./nodeMark";
+import { drawArrow, drawContour, formPath, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pinPath, pointBefore, RINGS_FROM, roomAround, searchIsOpen, wearsPin, type Kind, type LightInput } from "./nodeMark";
 
 const base: LightInput = {
   isPicked: false, isHovered: false, hasFocus: false, inGroup: false,
@@ -179,7 +179,8 @@ describe("lines around a task", () => {
   it("have the form of the kind at any radius, with the line and the dash as thick as asked", () => {
     const made: string[] = [];
     vi.stubGlobal("Path2D", class { constructor(public d: string) { made.push(d); } });
-    for (const kind of ["media", "code", "life"] as Kind[])
+    for (const pinned of [false, true])
+      for (const kind of ["media", "code", "life"] as Kind[])
       for (const r of [7, 12.34, 40]) {
         const seen: Record<string, unknown> = {};
         const ctx = {
@@ -191,21 +192,31 @@ describe("lines around a task", () => {
           lineWidth: 0,
           strokeStyle: "",
         };
-        drawContour(ctx as unknown as CanvasRenderingContext2D, 3, 4, kind, r, "#abc", 0.9, [2, 3]);
-        expect(seen).toMatchObject({ at: [3, 4], scale: [r, r], d: formPath(kind, 1) });
+        drawContour(ctx as unknown as CanvasRenderingContext2D, 3, 4, kind, r, "#abc", 0.9, [2, 3], pinned);
+        expect(seen).toMatchObject({ at: [3, 4], scale: [r, r], d: pinned ? pinPath(kind, 1, false) : formPath(kind, 1) });
         expect(ctx.strokeStyle).toBe("#abc");
         expect(ctx.lineWidth * r).toBeCloseTo(0.9);
         expect((seen.dash as number[]).map((v) => v * r)).toEqual([expect.closeTo(2), expect.closeTo(3)]);
       }
     // A breathing line has a new radius in every frame: it must not leave a new path behind each time
-    expect(made).toHaveLength(3);
+    expect(made).toHaveLength(6);
+  });
+
+  it("the point of an outer line lies below the point of the mark, a cross wears no pin", () => {
+    expect(pinPath("media", 10.5, false)).toContain(`0 ${10.5 * PIN_TIP}`);
+    expect(10.5 * PIN_TIP).toBeGreaterThan(6.5 * PIN_TIP + 5);
+    expect(wearsPin({ has_pin: true, status: "done_main" })).toBe(true);
+    expect(wearsPin({ has_pin: false, status: "done_main" })).toBe(false);
+    expect(wearsPin({ has_pin: true, status: "cancelled" })).toBe(false);
   });
 
   it("on the map no circle is stroked around a task", () => {
     const from = mapSource.indexOf("const contour = ");
     const body = mapSource.slice(from, mapSource.indexOf("const hitR = ", from));
     expect(body.match(/\bcontour\(/g)).toHaveLength(5);
-    expect(body).toContain("drawContour(ctx, sx, sy, kind, r,");
+    // Every one of them knows about the pin, or a closed line swallows its point
+    expect(body).toContain("drawContour(ctx, sx, sy, kind, r, stroke, width, dash, pinned);");
+    expect(body).toMatch(/if \(pinned\) ctx\.globalAlpha = coreAlpha;\s*contour\(ringR, ringLight, pinned \? 1\.7 : 0\.95\);/);
     expect(body).not.toMatch(/ctx\.arc\([^;]*;\s*ctx\.stroke\(/);
   });
 });

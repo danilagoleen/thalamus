@@ -164,7 +164,9 @@ One table for every view (`src/status.ts`), one drawing for the map and the list
   light of hover, search and live work has no edge and stays round.
 - A pin draws the outline itself out into a point below (`pinPath`), one silhouette and not a form with a
   triangle; below 5 px it is one long triangle. Arrowheads of order and side relations are open lines, or
-  they would read as pins pointing up.
+  they would read as pins pointing up. The lines around a pinned task have the same point: a closed circle
+  around it swallowed the pin of a finished task with children. The line of children is then 1.7 px at full
+  light instead of 0.95 px at the quiet light of finished work, without a new colour. Titles keep off the point.
 - Rings need a radius of 5 px. The marks of an open group are 13 px wide, less where a neighbour is
   near, so that nobody is covered and no task moves; below 5 px the rings merge into one.
 

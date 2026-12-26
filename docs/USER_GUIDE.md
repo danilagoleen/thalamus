@@ -52,7 +52,7 @@ The form says what the task is about, the inside says how far it is.
 
 A commit is a guide, not the truth: some real media work was closed with a commit (Topaz renders in `artemiev-reels`, a few rounds of `[EDIT]`) and is drawn as a square.
 
-A form drawn out into a point below, like a mark on a map, means that the task is pinned; from far away it is a long triangle pointing down. Open arrowheads belong to the lines of order. Four corners stand around the task you picked.
+A form drawn out into a point below, like a mark on a map, means that the task is pinned; from far away it is a long triangle pointing down. The lines around a pinned task run down into a point too, and the line of its children is stronger. Open arrowheads belong to the lines of order. Four corners stand around the task you picked.
 From far away and in tight places the marks are small: there the second ring is one thick ring and the third one leaves only a dot of ground in the middle. The lists, cards and windows use the same marks; a status without a task is drawn as a square.
 
 Lines at a distance around a task repeat its form: a thin grey one means that it has children (the more children, the wider), a faint dashed one outside it that there are grandchildren, a dashed one around a task from elsewhere that a side relation brought it here, a breathing one that work goes on. Priority is `▲` in the title, not brightness.

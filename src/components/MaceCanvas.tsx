@@ -41,7 +41,7 @@ import {
 } from "../engine/time";
 import { anchorOf, carryOver, settleBloom } from "../engine/liveMap";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
-import { drawArrow, drawContour, drawMark, kindOf, markLayers, markRadius, nodeLight, pointBefore, roomAround, searchIsOpen } from "../engine/nodeMark";
+import { drawArrow, drawContour, drawMark, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
 import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
@@ -2171,6 +2171,7 @@ export default function MaceCanvas({
 
     // Order view: one solid line from what comes first (below) to what waits for it (above).
     // The arrow always points at the later task, whichever way the predicate is written.
+    const ringScale = Math.max(0.55, Math.min(1.3, Math.sqrt(cam.zoom)));
     const drawOrderEdge = (o: OrderEdge) => {
       const a = layout.byId.get(o.before);
       const b = layout.byId.get(o.after);
@@ -2206,12 +2207,14 @@ export default function MaceCanvas({
       }
       ctx.stroke();
       // The arrow stops before the point of a pin, on the line itself
-      const pinned = b.node.has_pin && metaOf(b.node.status).group !== "closed";
+      const pinned = wearsPin(b.node);
       let ang = Math.atan2(by - c2y, bx - c2x);
       let tipX = bx - Math.cos(ang) * 9;
       let tipY = by - Math.sin(ang) * 9;
       if (pinned) {
-        const tip = pointBefore(pts, 17);
+        const ring = b.directChildrenCount > 0 ? Math.max(10.5, b.ringRadius * ringScale) : 0;
+        const outer = ring > 0 && b.subtreeSize > b.directChildrenCount + 1 ? ring + 4 : ring;
+        const tip = pointBefore(pts, Math.max(17, outer * PIN_TIP + 3));
         [tipX, tipY] = tip.at;
         ang = tip.angle;
       }
@@ -2322,6 +2325,7 @@ export default function MaceCanvas({
         }),
     );
 
+    const pinPoints: { id: string; box: [number, number, number, number] }[] = [];
     // Open work lies on top of the finished
     if (!isStreets) renderNodes.sort((a, b) => haloOf(a.node.status) - haloOf(b.node.status));
     if (isStreets) {
@@ -2413,7 +2417,6 @@ export default function MaceCanvas({
         }
       }
 
-      const scaleFactor = Math.max(0.55, Math.min(1.3, Math.sqrt(cam.zoom)));
       const coreR = markRadius({
         children: ln.directChildrenCount,
         priority: ln.node.priority,
@@ -2423,12 +2426,13 @@ export default function MaceCanvas({
         room: roomOf.get(ln.id) ?? 0,
       });
       // The ring of children keeps off the mark, or it would read as one more step of the work
-      const ringR = ln.directChildrenCount > 0 ? Math.max(coreR + 4, ln.ringRadius * scaleFactor) : 0;
+      const ringR = ln.directChildrenCount > 0 ? Math.max(coreR + 4, ln.ringRadius * ringScale) : 0;
 
       // Every line around a task repeats its form: a circle would say "media" about any of them
       const kind = kindOf(ln.node);
+      const pinned = wearsPin(ln.node);
       const contour = (r: number, stroke: string, width: number, dash?: [number, number]) =>
-        drawContour(ctx, sx, sy, kind, r, stroke, width, dash);
+        drawContour(ctx, sx, sy, kind, r, stroke, width, dash, pinned);
 
       ctx.save();
       ctx.globalAlpha = light;
@@ -2470,7 +2474,9 @@ export default function MaceCanvas({
             : unfoldedIds.has(ln.id) || inBloom
               ? "rgba(222, 224, 232, 0.66)"
               : HUB_RING;
-        contour(ringR, ringLight, 0.95);
+        // A pin is seen first by its outer line: it stands at the full light of the task, also of a finished one
+        if (pinned) ctx.globalAlpha = coreAlpha;
+        contour(ringR, ringLight, pinned ? 1.7 : 0.95);
 
         // Outer delicate dashed depth halo if subtree has nested grandchildren
         if (ln.subtreeSize > ln.directChildrenCount + 1 && !dim) {
@@ -2493,7 +2499,7 @@ export default function MaceCanvas({
 
       // The task itself: kind, state and pin in one mark
       ctx.globalAlpha = coreAlpha;
-      drawMark(ctx, sx, sy, markLayers(kind, ln.node.status, Boolean(ln.node.has_pin), coreR));
+      drawMark(ctx, sx, sy, markLayers(kind, ln.node.status, pinned, coreR));
       // The picked task gets its own static mark (corners), never the light of live work
       if (isFocus || isSelected) {
         const m = Math.max(coreR, ringR) + 7;
@@ -2570,6 +2576,13 @@ export default function MaceCanvas({
       if (!dim) {
         const nr = Math.max(coreR + 2, ringR * 0.7);
         placedBoxes.push([sx - nr, sy - nr, sx + nr, sy + nr]);
+        if (pinned) {
+          // Titles keep off the point of a pin
+          const outer = Math.max(coreR, ringR);
+          const point: [number, number, number, number] = [sx - outer * 0.6, sy + nr, sx + outer * 0.6, sy + outer * PIN_TIP + 2];
+          placedBoxes.push(point);
+          pinPoints.push({ id: ln.id, box: point });
+        }
       }
 
       // Register candidate for VETKA 3D Label Championship
@@ -2856,6 +2869,15 @@ export default function MaceCanvas({
         // The next step and what is stuck are named even when it is crowded
         const must = orderSteps?.next.has(ln.id) || metaOf(ln.node.status).group === "alert";
         if (!found && !must) continue;
+      }
+      if (isFocus || isHovered) {
+        // The title of the picked task is always there: it goes to the side where it hides no pin
+        const hides = (x0: number, x1: number) =>
+          pinPoints.some(({ id, box }) => id !== ln.id && x0 < box[2] && x1 > box[0] && sy - 12 < box[3] && sy + 26 > box[1]);
+        const right = hides(sx + r + 3, sx + r + tw + 17);
+        const left = hides(sx - r - 13 - tw, sx - r - 2);
+        if (!preferLeft && right && !left && sx - r - 13 - tw > RULER_W + 4) preferLeft = true;
+        else if (preferLeft && left && !right && sx + r + tw + 17 < w - 10) preferLeft = false;
       }
       const lx = preferLeft ? sx - r - 7 - tw : sx + r + 7;
       const ly = sy;

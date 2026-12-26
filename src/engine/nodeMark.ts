@@ -74,6 +74,14 @@ export function formPath(kind: Kind, r: number): string {
   return `M-${a} ${a}C-${a} -${b} -${b} -${a} ${a} -${a}C${a} ${b} ${b} ${a} -${a} ${a}Z`;
 }
 
+/** How far below the middle the point of a pin lies, in radii of the outline */
+export const PIN_TIP = 2.1;
+
+/** Closed without work is a cross and wears no pin. */
+export function wearsPin(node: Pick<TaskNode, "has_pin" | "status">): boolean {
+  return Boolean(node.has_pin) && metaOf(node.status).group !== "closed";
+}
+
 /**
  * The same form drawn out into a point below, like a mark on a map: one outline, not a form and a
  * triangle. A mark without room for rings is one long triangle.
@@ -81,7 +89,7 @@ export function formPath(kind: Kind, r: number): string {
 export function pinPath(kind: Kind, r: number, small: boolean): string {
   const p = (x: number, y: number) => `${n(x * r)} ${n(y * r)}`;
   if (small) return `M${p(-1, -0.95)}L${p(1, -0.95)}L${p(0, 2.5)}Z`;
-  const tip = p(0, 2.1);
+  const tip = p(0, PIN_TIP);
   // The lines to the point touch the circle where they are its tangents
   if (kind === "media") return `M${tip}L${p(-0.879, 0.476)}A${n(r)} ${n(r)} 0 1 1 ${p(0.879, 0.476)}Z`;
   if (kind === "code") return `M${p(-0.92, -0.92)}L${p(0.92, -0.92)}L${p(0.92, 0.92)}L${tip}L${p(-0.92, 0.92)}Z`;
@@ -202,7 +210,8 @@ function pathOf(d: string): Path2D {
 }
 
 /**
- * A line around a task in the form of its kind: children, a side relation, live work.
+ * A line around a task in the form of its kind: children, a side relation, live work. Around a pinned
+ * task it runs down into a point as well, or a closed line would swallow the point of the mark.
  * One path per kind is scaled, so a breathing line does not fill the cache with new paths.
  */
 export function drawContour(
@@ -214,6 +223,7 @@ export function drawContour(
   stroke: string,
   width: number,
   dash: number[] = [],
+  pinned = false,
 ) {
   ctx.save();
   ctx.translate(x, y);
@@ -221,7 +231,7 @@ export function drawContour(
   ctx.strokeStyle = stroke;
   ctx.lineWidth = width / r;
   ctx.setLineDash(dash.map((v) => v / r));
-  ctx.stroke(pathOf(formPath(kind, 1)));
+  ctx.stroke(pathOf(pinned ? pinPath(kind, 1, false) : formPath(kind, 1)));
   ctx.restore();
 }
 
