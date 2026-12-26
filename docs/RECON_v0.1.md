@@ -153,21 +153,25 @@ One table for every view (`src/status.ts`), one drawing for the map and the list
 (`src/engine/nodeMark.ts`), by the operator's sketch 04 "Three forms, one grammar":
 
 - Form is the kind: media a circle, life a diagonal almond, everything else a square. The kind is read
-  from the board and never guessed: tag `life`, then domain `media`. "Code" is not stored on the board,
-  so the square also holds what nobody marked (26.12.2026: 3 life, 718 media of about 6700 tasks).
+  from the board and never guessed: tag `life`, then domain `media` whose result is not a commit. A
+  commit there is a media tool, so code (356 of 720 on 26.12.2026). A commit is a guide and not the
+  truth: media work closed with a commit is a square too. So is what nobody marked.
 - Inside is the way to main: outline, second ring, third ring, then filled dark grey. A needed fix goes
   back to the second ring, in orange: the only colour of a mark. `hold` and `blocked` wait for something
   and are a dashed outline, not an alarm. Closed without work is a cross.
 - Every line around a mark (children, grandchildren, side relation, live work) has the form of the task,
   drawn by one function `drawContour`. A circle around a square would say "media" about code. The soft
   light of hover, search and live work has no edge and stays round.
-- A pin is a wedge attached under the form. The form is laid over the wedge, so the joint is clean.
+- A pin draws the outline itself out into a point below (`pinPath`), one silhouette and not a form with a
+  triangle; below 5 px it is one long triangle. Arrowheads of order and side relations are open lines, or
+  they would read as pins pointing up.
 - Rings need a radius of 5 px. The marks of an open group are 13 px wide, less where a neighbour is
   near, so that nobody is covered and no task moves; below 5 px the rings merge into one.
 
 Only work that goes on breathes: a task in work whose row was written to in the last 12 hours. The
 board does not know whether an agent is alive, so this is a sign and not a proof. Priority does not
-change brightness. Open work is drawn over the finished. A search does not dim an open group.
+change brightness. Open work is drawn over the finished. A search dims what it
+did not find, but open work never below half, and in an open group not at all (`nodeLight`).
 
 ### 4.2 Screens
 

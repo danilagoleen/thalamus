@@ -312,6 +312,13 @@ pub fn tree(board: &Board) -> Result<Value, String> {
                 .and_then(|v| v.get("tags").and_then(|t| t.as_array()).cloned())
                 .unwrap_or_default();
 
+            // Old rows keep the domain only in extra
+            if row.get("domain").and_then(|v| v.as_str()).map_or(true, |d| d.trim().is_empty()) {
+                if let Some(d) = parsed_extra.as_ref().and_then(|v| v.get("domain")).and_then(|d| d.as_str()) {
+                    row.insert("domain".to_string(), Value::String(d.to_string()));
+                }
+            }
+
             let id_str = row
                 .get("id")
                 .and_then(|v| v.as_str())
@@ -852,6 +859,25 @@ mod tests {
             assert!(said.contains("not a task board"), "{said}");
         }
         assert!(open(dir.join("gone.db").to_str().unwrap()).err().unwrap().contains("not found"));
+    }
+
+    #[test]
+    fn an_old_row_with_the_domain_only_in_extra_keeps_it() {
+        let path = fixture();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE tasks SET domain = ' ', extra = '{\"domain\": \"media\"}' WHERE id = 'a';
+                 UPDATE tasks SET extra = '{\"domain\": \"media\"}' WHERE id = 'b';",
+            )
+            .unwrap();
+        let answer = tree(&open(path.to_str().unwrap()).unwrap()).unwrap();
+        let domain = |id: &str| {
+            let nodes = answer["nodes"].as_array().unwrap();
+            nodes.iter().find(|n| n["id"] == id).unwrap()["domain"].clone()
+        };
+        assert_eq!(domain("a"), "media");
+        assert_eq!(domain("b"), "harness");
     }
 
     #[test]

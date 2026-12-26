@@ -11,6 +11,8 @@ export type LightInput = {
   inGroup: boolean;
   hasSearch: boolean;
   isHit: boolean;
+  /** done or closed */
+  over: boolean;
   outOfScope: boolean;
   /** 0..1, how far the focus has faded in */
   focusDim: number;
@@ -19,25 +21,36 @@ export type LightInput = {
 };
 
 /**
- * The open group is read as a whole: a search marks its hits but does not put the group out,
- * or its lines would shine over tasks nobody can see. Around the group a search lights nothing up.
+ * A search dims what it did not find, but never hides open work: finished tasks step back,
+ * open ones stay readable, in an open group fully lit. Around the group a search lights nothing up.
  */
 export function nodeLight(i: LightInput): { dim: boolean; alpha: number } {
   const open = i.hasFocus && i.inGroup;
-  const missed = i.hasSearch && !i.isHit && !open;
-  const dim = (i.hasFocus && !i.inGroup) || (!i.isPicked && (missed || i.outOfScope));
+  const missed = i.hasSearch && !i.isHit;
+  const dim = (i.hasFocus && !i.inGroup) || (!i.isPicked && ((missed && !open) || i.outOfScope));
   if (i.isPicked || i.isHovered) return { dim, alpha: 1 };
-  const marked = missed || i.outOfScope ? 0.16 : 1;
+  const quiet = open ? (i.over ? 0.55 : 1) : i.over ? 0.16 : 0.5;
+  const marked = i.outOfScope ? 0.16 : missed ? quiet : 1;
   const faded = i.hasFocus && !i.inGroup ? 1 - i.focusDim + i.rest * i.focusDim : 1;
   return { dim, alpha: Math.min(marked, faded) };
 }
 
-/** What a task is about, by what the board says: tag life, domain media, and everything else. */
+/** A search that found only the task it led to has done its work and dims nothing. */
+export function searchIsOpen(hits: ReadonlySet<string> | null | undefined, focusId: string | null | undefined): boolean {
+  return Boolean(hits && hits.size > 0 && !(hits.size === 1 && focusId && hits.has(focusId)));
+}
+
+/**
+ * What a task is about, by what the board says. Media is a delivery outside the repository; in the
+ * domain media a commit is code (a media tool). A commit is a guide and not the truth: media work
+ * that was closed with a commit is drawn as code.
+ */
 export type Kind = "media" | "code" | "life";
 
-export function kindOf(node: Pick<TaskNode, "domain" | "tags">): Kind {
+export function kindOf(node: Pick<TaskNode, "domain" | "tags" | "result_class">): Kind {
   if ((node.tags ?? []).some((t) => String(t).trim().toLowerCase() === "life")) return "life";
-  return (node.domain ?? "").trim().toLowerCase() === "media" ? "media" : "code";
+  const media = (node.domain ?? "").trim().toLowerCase() === "media";
+  return media && node.result_class !== "commit" ? "media" : "code";
 }
 
 const WHITE = "#eef0f5";
@@ -61,6 +74,21 @@ export function formPath(kind: Kind, r: number): string {
   return `M-${a} ${a}C-${a} -${b} -${b} -${a} ${a} -${a}C${a} ${b} ${b} ${a} -${a} ${a}Z`;
 }
 
+/**
+ * The same form drawn out into a point below, like a mark on a map: one outline, not a form and a
+ * triangle. A mark without room for rings is one long triangle.
+ */
+export function pinPath(kind: Kind, r: number, small: boolean): string {
+  const p = (x: number, y: number) => `${n(x * r)} ${n(y * r)}`;
+  if (small) return `M${p(-1, -0.95)}L${p(1, -0.95)}L${p(0, 2.5)}Z`;
+  const tip = p(0, 2.1);
+  // The lines to the point touch the circle where they are its tangents
+  if (kind === "media") return `M${tip}L${p(-0.879, 0.476)}A${n(r)} ${n(r)} 0 1 1 ${p(0.879, 0.476)}Z`;
+  if (kind === "code") return `M${p(-0.92, -0.92)}L${p(0.92, -0.92)}L${p(0.92, 0.92)}L${tip}L${p(-0.92, 0.92)}Z`;
+  // The almond keeps its upper side and both ends, its lower side runs down to the point
+  return `M${p(-1, 1)}C${p(-1, -0.5)} ${p(-0.5, -1)} ${p(1, -1)}C${p(1, -0.512)} ${p(0.947, -0.131)} ${p(0.824, 0.161)}L${tip}Z`;
+}
+
 // Edges of the rings as parts of r: outer line, second ring, third ring. A small mark has wider gaps
 // than a large one, or the rings run together.
 const RINGS_SMALL = [0.86, 0.72, 0.46, 0.34, 0];
@@ -68,7 +96,7 @@ const RINGS_LARGE = [0.95, 0.875, 0.665, 0.61, 0.375];
 /** Below this radius there is no room for separate rings */
 export const RINGS_FROM = 5;
 
-/** The mark of a task: the kind gives the form, the status its rings, a pin the wedge under it. */
+/** The mark of a task: the kind gives the form, the status its rings, a pin draws the outline out into a point. */
 export function markLayers(kind: Kind, status: string, hasPin: boolean, r: number): Layer[] {
   const { mark, group } = metaOf(status);
   if (mark === "cross") {
@@ -76,28 +104,22 @@ export function markLayers(kind: Kind, status: string, hasPin: boolean, r: numbe
     return [{ d: `M-${c} -${c}L${c} ${c}M${c} -${c}L-${c} ${c}`, stroke: ASH, width: 1.1 }];
   }
   const line = Math.max(0.9, r * 0.055);
-  const main = mark === "main";
-  const out: Layer[] = [];
-  if (hasPin) {
-    // The wedge starts inside the form and the form is laid over it: the joint follows any outline
-    const [w, tip] = [n(r * 0.62), n(r * 2.05)];
-    out.push({ d: `M-${w} ${n(r * 0.45)}H${w}L0 ${tip}Z`, fill: main ? DARK : WHITE });
-  }
-  if (main) return [...out, { d: formPath(kind, r), fill: DARK }];
-  if (mark === "waits") return [...out, { d: formPath(kind, r), fill: GROUND, stroke: WHITE, width: line, dash: [2, 1.8] }];
-  if (mark === "open") return [...out, { d: formPath(kind, r - line / 2), fill: GROUND, stroke: WHITE, width: line }];
+  const outline = (q: number) => (hasPin ? pinPath(kind, q, r < RINGS_FROM) : formPath(kind, q));
+  if (mark === "main") return [{ d: outline(r), fill: DARK }];
+  if (mark === "waits") return [{ d: outline(r), fill: GROUND, stroke: WHITE, width: line, dash: [2, 1.8] }];
+  if (mark === "open") return [{ d: outline(r - line / 2), fill: GROUND, stroke: WHITE, width: line }];
 
   const second = group === "alert" ? ALERT : WHITE;
+  const out: Layer[] = [];
   const ring = (k: number, fill: string) => out.push({ d: formPath(kind, r * k), fill });
   if (r < RINGS_FROM) {
-    ring(1, second);
+    out.push({ d: outline(r), fill: second });
     ring(mark === "third" ? 0.3 : 0.56, GROUND);
     return out;
   }
   const t = Math.min(1, (r - RINGS_FROM) / 9);
   const k = RINGS_SMALL.map((v, i) => v + (RINGS_LARGE[i] - v) * t);
-  ring(1, WHITE);
-  ring(k[0], GROUND);
+  out.push({ d: outline(r), fill: WHITE }, { d: outline(r * k[0]), fill: GROUND });
   ring(k[1], second);
   ring(k[2], GROUND);
   if (mark === "third") {
@@ -156,6 +178,19 @@ export function pointBefore(pts: [number, number][], gap: number): { at: [number
   }
   const [a, b] = [pts[0], pts[1] ?? pts[0]];
   return { at: a, angle: Math.atan2(b[1] - a[1], b[0] - a[0]) };
+}
+
+/** An arrowhead is open and never filled: a filled one reads as the point of a pin. */
+export function drawArrow(ctx: CanvasRenderingContext2D, at: [number, number], angle: number, size: number, stroke: string) {
+  const side = (turn: number): [number, number] => [at[0] - Math.cos(angle + turn) * size, at[1] - Math.sin(angle + turn) * size];
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(...side(-0.5));
+  ctx.lineTo(...at);
+  ctx.lineTo(...side(0.5));
+  ctx.stroke();
 }
 
 const paths = new Map<string, Path2D>();

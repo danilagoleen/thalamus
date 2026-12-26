@@ -36,9 +36,9 @@ The form says what the task is about, the inside says how far it is.
 
 | Form | Task |
 |---|---|
-| circle | media: the board has it in the domain `media` |
+| circle | media: domain `media`, and the result is not a commit |
 | diagonal almond | life: the task carries the tag `life` |
-| square | code, and everything the board does not mark as media or life |
+| square | code, also a media tool closed with a commit, and everything the board does not mark |
 
 | Inside | State |
 |---|---|
@@ -50,11 +50,13 @@ The form says what the task is about, the inside says how far it is.
 | empty, dashed outline | waits for a time, a condition or a word (`hold`, `blocked`) |
 | cross | closed without work, the same for all forms |
 
-A wedge under the form means that the task is pinned. Four corners stand around the task you picked.
+A commit is a guide, not the truth: some real media work was closed with a commit (Topaz renders in `artemiev-reels`, a few rounds of `[EDIT]`) and is drawn as a square.
+
+A form drawn out into a point below, like a mark on a map, means that the task is pinned; from far away it is a long triangle pointing down. Open arrowheads belong to the lines of order. Four corners stand around the task you picked.
 From far away and in tight places the marks are small: there the second ring is one thick ring and the third one leaves only a dot of ground in the middle. The lists, cards and windows use the same marks; a status without a task is drawn as a square.
 
 Lines at a distance around a task repeat its form: a thin grey one means that it has children (the more children, the wider), a faint dashed one outside it that there are grandchildren, a dashed one around a task from elsewhere that a side relation brought it here, a breathing one that work goes on. Priority is `▲` in the title, not brightness.
-While a tree is open, a search does not dim it.
+A search gives light to what it found and dims the rest, but never hides open work: in an open tree it stays fully lit and only finished tasks step back. A search that found only the picked task dims nothing in its tree.
 
 ### Order view (prototype, off by default)
 

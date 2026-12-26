@@ -41,7 +41,7 @@ import {
 } from "../engine/time";
 import { anchorOf, carryOver, settleBloom } from "../engine/liveMap";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
-import { drawContour, drawMark, kindOf, markLayers, markRadius, nodeLight, pointBefore, roomAround } from "../engine/nodeMark";
+import { drawArrow, drawContour, drawMark, kindOf, markLayers, markRadius, nodeLight, pointBefore, roomAround, searchIsOpen } from "../engine/nodeMark";
 import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
@@ -2137,13 +2137,7 @@ export default function MaceCanvas({
       const aLen = isExactSelected ? 7 : 6;
       const tipX = bx - Math.cos(ang) * 9;
       const tipY = by - Math.sin(ang) * 9;
-      ctx.fillStyle = isExactSelected ? "#ffffff" : `rgba(${st.rgb}, ${Math.min(0.96, alpha * 1.25)})`;
-      ctx.beginPath();
-      ctx.moveTo(tipX, tipY);
-      ctx.lineTo(tipX - Math.cos(ang - 0.45) * aLen, tipY - Math.sin(ang - 0.45) * aLen);
-      ctx.lineTo(tipX - Math.cos(ang + 0.45) * aLen, tipY - Math.sin(ang + 0.45) * aLen);
-      ctx.closePath();
-      ctx.fill();
+      drawArrow(ctx, [tipX, tipY], ang, aLen, isExactSelected ? "#ffffff" : `rgba(${st.rgb}, ${Math.min(0.96, alpha * 1.25)})`);
 
       // Form-over-Text: ONLY show tiny predicate badge on the exact clicked/hovered edge
       const isExactHovered =
@@ -2211,7 +2205,7 @@ export default function MaceCanvas({
         pts = traceRoute(route);
       }
       ctx.stroke();
-      // The arrow stops before the wedge of a pin, on the line itself
+      // The arrow stops before the point of a pin, on the line itself
       const pinned = b.node.has_pin && metaOf(b.node.status).group !== "closed";
       let ang = Math.atan2(by - c2y, bx - c2x);
       let tipX = bx - Math.cos(ang) * 9;
@@ -2221,13 +2215,7 @@ export default function MaceCanvas({
         [tipX, tipY] = tip.at;
         ang = tip.angle;
       }
-      ctx.fillStyle = exact ? "#ffffff" : `rgba(${rgb}, ${alpha})`;
-      ctx.beginPath();
-      ctx.moveTo(tipX, tipY);
-      ctx.lineTo(tipX - Math.cos(ang - 0.42) * 8, tipY - Math.sin(ang - 0.42) * 8);
-      ctx.lineTo(tipX - Math.cos(ang + 0.42) * 8, tipY - Math.sin(ang + 0.42) * 8);
-      ctx.closePath();
-      ctx.fill();
+      drawArrow(ctx, [tipX, tipY], ang, 8, exact ? "#ffffff" : `rgba(${rgb}, ${alpha})`);
       ctx.restore();
       edgeHits.push({ sel, pts });
     };
@@ -2371,8 +2359,9 @@ export default function MaceCanvas({
         isHovered,
         hasFocus,
         inGroup: inLin,
-        hasSearch,
+        hasSearch: searchIsOpen(searchMatches, activeFocusId),
         isHit,
+        over: ["done", "closed"].includes(metaOf(ln.node.status).group),
         outOfScope: hasScopeLens && !inScope,
         focusDim,
         rest: orderBloom ? 0.07 : 0.16,
@@ -2462,17 +2451,18 @@ export default function MaceCanvas({
       ctx.globalAlpha = coreAlpha * (isHovered ? 1 : tier === "countries" ? halo * halo : halo);
 
       // Hub ring strictly scaled by directChildrenCount
+      if (isHit) {
+        // What the search found has its light, with children or without
+        const hitGlowR = Math.max(ringR * 1.55, coreR + 10);
+        const glow = ctx.createRadialGradient(sx, sy, coreR, sx, sy, hitGlowR);
+        glow.addColorStop(0, "rgba(238, 240, 246, 0.26)");
+        glow.addColorStop(1, "rgba(238, 240, 246, 0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(sx, sy, hitGlowR, 0, Math.PI * 2);
+        ctx.fill();
+      }
       if (ringR > 0) {
-        if (isHit) {
-          const glow = ctx.createRadialGradient(sx, sy, coreR, sx, sy, ringR * 1.55);
-          glow.addColorStop(0, "rgba(238, 240, 246, 0.26)");
-          glow.addColorStop(1, "rgba(238, 240, 246, 0)");
-          ctx.fillStyle = glow;
-          ctx.beginPath();
-          ctx.arc(sx, sy, ringR * 1.55, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
         const ringLight = isHovered
           ? `rgba(244, 245, 250, ${0.55 + hoverAlpha * 0.4})`
           : isHit

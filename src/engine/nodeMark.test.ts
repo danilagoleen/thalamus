@@ -1,31 +1,38 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import mapSource from "../components/MaceCanvas.tsx?raw";
 import { ALERT, STATUS_META } from "../status";
-import { drawContour, formPath, kindOf, markLayers, markRadius, nodeLight, pointBefore, RINGS_FROM, roomAround, type Kind, type LightInput } from "./nodeMark";
+import { drawArrow, drawContour, formPath, kindOf, markLayers, markRadius, nodeLight, pinPath, pointBefore, RINGS_FROM, roomAround, searchIsOpen, type Kind, type LightInput } from "./nodeMark";
 
 const base: LightInput = {
   isPicked: false, isHovered: false, hasFocus: false, inGroup: false,
-  hasSearch: false, isHit: false, outOfScope: false, focusDim: 1, rest: 0.07,
+  hasSearch: false, isHit: false, over: false, outOfScope: false, focusDim: 1, rest: 0.07,
 };
 const light = (o: Partial<LightInput>) => nodeLight({ ...base, ...o });
 
 describe("light of a task", () => {
-  it("a search changes nothing while a group is open, inside it and around it", () => {
-    for (const inGroup of [true, false])
-      for (const focusDim of [0.6, 1])
-        for (const isPicked of [true, false])
-          expect(light({ hasFocus: true, inGroup, focusDim, isPicked, hasSearch: true }).dim).toBe(
-            light({ hasFocus: true, inGroup, focusDim, isPicked }).dim,
-          );
-    expect(light({ hasFocus: true, inGroup: true, hasSearch: true })).toEqual({ dim: false, alpha: 1 });
-    expect(light({ hasFocus: true, inGroup: true, hasSearch: true, focusDim: 0 }).alpha).toBe(1);
-    expect(light({ hasFocus: true, hasSearch: true })).toEqual({ dim: true, alpha: 0.07 });
+  it("a search in an open group keeps open work fully lit and lets finished work step back", () => {
+    const group = { hasFocus: true, inGroup: true, hasSearch: true };
+    expect(light(group)).toEqual({ dim: false, alpha: 1 });
+    expect(light({ ...group, over: true })).toEqual({ dim: false, alpha: 0.55 });
+    expect(light({ ...group, over: true, isHit: true })).toEqual({ dim: false, alpha: 1 });
+    expect(light({ ...group, over: true, isPicked: true }).alpha).toBe(1);
+    expect(light({ hasFocus: true, hasSearch: true, isHit: true })).toEqual({ dim: true, alpha: 0.07 });
   });
 
-  it("without an open group a search dims what it did not find", () => {
-    expect(light({ hasSearch: true })).toEqual({ dim: true, alpha: 0.16 });
-    expect(light({ hasSearch: true, isHit: true })).toEqual({ dim: false, alpha: 1 });
+  it("without an open group a search dims what it did not find, open work stays readable", () => {
+    expect(light({ hasSearch: true, over: true })).toEqual({ dim: true, alpha: 0.16 });
+    expect(light({ hasSearch: true })).toEqual({ dim: true, alpha: 0.5 });
+    expect(light({ hasSearch: true, isHit: true, over: true })).toEqual({ dim: false, alpha: 1 });
     expect(light({})).toEqual({ dim: false, alpha: 1 });
+  });
+
+  it("a search that found only the picked task is over", () => {
+    expect(searchIsOpen(new Set(["a"]), "a")).toBe(false);
+    expect(searchIsOpen(new Set(["a"]), "b")).toBe(true);
+    expect(searchIsOpen(new Set(["a"]), null)).toBe(true);
+    expect(searchIsOpen(new Set(["a", "b"]), "a")).toBe(true);
+    expect(searchIsOpen(new Set(), "a")).toBe(false);
+    expect(searchIsOpen(null, null)).toBe(false);
   });
 
   it("the scope filter still holds inside an open group, a picked task stays bright", () => {
@@ -45,6 +52,12 @@ describe("mark of a task", () => {
     expect(kindOf({ domain: " Media ", tags: ["lifetime"] })).toBe("media");
     expect(kindOf({ domain: "harness", tags: [] })).toBe("code");
     expect(kindOf({ domain: null })).toBe("code");
+    // In the domain media the result decides: a commit is a tool, a delivery is media
+    expect(kindOf({ domain: "media", result_class: "commit" })).toBe("code");
+    for (const rc of ["out_of_tree", "report", "none", null])
+      expect(kindOf({ domain: "media", result_class: rc })).toBe("media");
+    expect(kindOf({ domain: "harness", result_class: "report" })).toBe("code");
+    expect(kindOf({ domain: "media", tags: ["life"], result_class: "commit" })).toBe("life");
     expect(new Set(kinds.map((k) => formPath(k, 6))).size).toBe(3);
   });
 
@@ -85,13 +98,46 @@ describe("mark of a task", () => {
     expect(new Set(kinds.map((k) => JSON.stringify(markLayers(k, "cancelled", true, 7)))).size).toBe(1);
   });
 
-  it("a pin puts a wedge under the form and changes nothing in the form", () => {
+  it("a pin draws the outline itself out into a point below and leaves the inside alone", () => {
+    const lowest = (d: string) => {
+      const v = d.match(/-?[\d.]+/g)!.map(Number);
+      return Math.max(...v.filter((_, i) => i % 2 === 1));
+    };
     for (const kind of kinds)
-      for (const s of ["pending", "claimed", "done_worktree", "done_main", "needs_fix", "hold"]) {
-        const [wedge, ...form] = markLayers(kind, s, true, 7);
-        expect(form).toEqual(markLayers(kind, s, false, 7));
-        expect(wedge.fill).toBe(s === "done_main" ? form[0].fill : markLayers(kind, "pending", false, 7)[0].stroke);
-      }
+      for (const r of [3, 7, 20])
+        for (const s of ["pending", "claimed", "done_worktree", "done_main", "needs_fix", "hold"]) {
+          const plain = markLayers(kind, s, false, r);
+          const pinned = markLayers(kind, s, true, r);
+          // As many layers as without a pin: no separate triangle, only other outlines
+          expect(pinned.map(({ d: _, ...look }) => look)).toEqual(plain.map(({ d: _, ...look }) => look));
+          expect(pinned[0].d).not.toBe(plain[0].d);
+          expect(pinned[0].d.match(/M/g)).toHaveLength(1);
+          const shared = r < RINGS_FROM ? 1 : 2;
+          expect(pinned.slice(shared)).toEqual(plain.slice(shared));
+        }
+    // The point is exactly under the task, long from afar, and never reaches the arrow of an order line
+    for (const kind of kinds) {
+      expect(pinPath(kind, 10, false)).toContain("0 21");
+      expect(pinPath(kind, 10, true)).toContain("0 25");
+    }
+    expect(lowest(pinPath("code", 6.5, false))).toBeLessThan(17);
+    expect(new Set(kinds.map((k) => pinPath(k, 10, false))).size).toBe(3);
+  });
+
+  it("an arrowhead is a line and not a filled triangle", () => {
+    const calls: string[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (_, k) => (...a: number[]) => calls.push(`${String(k)} ${a.map((v) => (typeof v === "number" ? Math.round(v) : v))}`),
+      set: () => true,
+    });
+    drawArrow(ctx as unknown as CanvasRenderingContext2D, [100, 50], -Math.PI / 2, 10, "#fff");
+    expect(calls.some((c) => /^(fill|closePath)/.test(c))).toBe(false);
+    expect(calls).toContain("lineTo 100,50");
+    expect(calls.filter((c) => /^(moveTo|lineTo) \d+,59$/.test(c))).toHaveLength(2);
+    // Turned to the right its ends lie on the left
+    calls.length = 0;
+    drawArrow(ctx as unknown as CanvasRenderingContext2D, [100, 50], 0, 10, "#fff");
+    expect(calls.filter((c) => /^(moveTo|lineTo) 91,\d+$/.test(c))).toHaveLength(2);
   });
 
   it("an opened group gets marks with rings, the far view stays small and finished work smaller still", () => {
