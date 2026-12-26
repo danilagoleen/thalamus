@@ -632,6 +632,10 @@ export function buildMaceLayout(
     groupBy?: GroupMode;
     nowMs?: number;
     semanticPairs?: SemanticPair[];
+    /** The layout on the screen: territories keep their order and place on a live re-read. */
+    previous?: MaceLayout;
+    /** The time axis is the same too, so every task that kept its parent keeps its X. */
+    sameView?: boolean;
   },
 ): MaceLayout {
   const groupBy: GroupMode = opts.groupBy ?? "project";
@@ -865,11 +869,33 @@ export function buildMaceLayout(
     if (!rootsByProject.has(proj)) rootsByProject.set(proj, []);
   }
 
-  const orderedProjs = orderProjectsByAffinity(
+  const previous = opts.previous?.groupBy === groupBy ? opts.previous : undefined;
+  const byAffinity = orderProjectsByAffinity(
     [...rootsByProject.keys()],
     projectCounts,
     projectAffinity,
   );
+  // On a live re-read a new territory joins at the right end instead of re-sorting the whole map.
+  const orderedProjs = previous
+    ? [
+        ...previous.countries.map((c) => c.project).filter((p) => rootsByProject.has(p)),
+        ...byAffinity.filter((p) => !previous.countryByProject.has(p)),
+      ]
+    : byAffinity;
+
+  // Tasks that stay where they are: same territory, same parent, and the parent stays as well.
+  const keptNodes = new Map<string, LayoutNode>();
+  if (previous && opts.sameView) {
+    const keep = (id: string): void => {
+      const old = previous.byId.get(id);
+      const parent = parentOf.get(id) ?? null;
+      if (old && old.parentId === parent && old.groupKey === groupKeyOf(nodeById.get(id)!, groupBy)) {
+        if (!parent || keptNodes.has(parent)) keptNodes.set(id, old);
+      }
+      for (const c of childrenOf.get(id) ?? []) keep(c);
+    };
+    for (const rid of roots) keep(rid);
+  }
   const projRank = new Map<string, number>();
   orderedProjs.forEach((p, i) => projRank.set(p, i));
 
@@ -957,6 +983,7 @@ export function buildMaceLayout(
     if (!Number.isFinite(originMs)) originMs = fallbackMs;
     if (!Number.isFinite(latestMs)) latestMs = originMs;
 
+    const nodesInProj = new Set(pNodes.map((n) => n.id));
     const rawEpics = pRoots.filter((rid) => (childrenOf.get(rid)?.length ?? 0) > 0);
 
     // Lift node-level Gemma semantic + explicit edge links to epic-to-epic affinity
@@ -984,14 +1011,18 @@ export function buildMaceLayout(
       }
     }
 
-    const epics = orderEpicsBySemanticAffinity(
-      rawEpics,
-      epicAffinity,
-      epicRankPull,
-      myRank,
-      parsedMs,
-      subtreeSize,
-    );
+    const oldRegion = previous?.countryByProject.get(proj);
+    const allEpicsKept = Boolean(oldRegion) && rawEpics.every((eid) => keptNodes.has(eid));
+    const epics = allEpicsKept
+      ? rawEpics
+      : orderEpicsBySemanticAffinity(
+          rawEpics,
+          epicAffinity,
+          epicRankPull,
+          myRank,
+          parsedMs,
+          subtreeSize,
+        );
 
     // v0.7 Honest Miroslav Fiedler (1973) Spectral X-Poles:
     // Replace artificial 50/50 slicing with the 2nd eigenvector of the normalized Laplacian L_sym
@@ -1018,11 +1049,19 @@ export function buildMaceLayout(
       }
     }
 
-    const fiedler = computeFiedlerBisection(epics, epicAffinity, {
+    // Nothing to divide when every epic already has its side.
+    const fiedler = computeFiedlerBisection(allEpicsKept ? [] : epics, epicAffinity, {
       masses: subtreeSize,
       tags: epicTag,
       timestamps: parsedMs,
     });
+    // The sign of an eigenvector is arbitrary: turn it to agree with the sides already on the map.
+    let agreement = 0;
+    for (const eid of epics) {
+      agreement +=
+        (keptNodes.get(eid)?.side ?? 0) * (fiedler.sides.get(eid) ?? 0) * (subtreeSize.get(eid) ?? 1);
+    }
+    const flip = agreement < 0 ? -1 : 1;
 
     const epicSide = new Map<string, -1 | 1>();
     const epicBoughTag = new Map<string, string>();
@@ -1034,7 +1073,7 @@ export function buildMaceLayout(
     const rightPoleItems: { tag: string; title: string; weight: number }[] = [];
 
     for (const eid of epics) {
-      const side = fiedler.sides.get(eid) ?? 1;
+      const side = (keptNodes.get(eid)?.side || (fiedler.sides.get(eid) ?? 1) * flip) as -1 | 1;
       epicSide.set(eid, side);
       const t = epicTag.get(eid) || projNormUpper;
       epicBoughTag.set(eid, t);
@@ -1078,7 +1117,11 @@ export function buildMaceLayout(
       absX <= maxReach ? absX : maxReach + Math.log2(1 + (absX - maxReach) / 52) * 36;
 
     const projectIsOneSided =
-      epics.length > 0 ? fiedler.isOneSided : pRoots.length <= 5;
+      keptNodes.size > 0 && oldRegion
+        ? oldRegion.isOneSided
+        : epics.length > 0
+          ? fiedler.isOneSided
+          : pRoots.length <= 5;
 
     // Normalize Fiedler magnitude gently per hemisphere into u ∈ [0, 1] (core backbone -> outer pole)
     const epicSpectralU = new Map<string, number>();
@@ -1182,6 +1225,32 @@ export function buildMaceLayout(
       placeRadialSubtree(eid, rootAbs, side, bTag, 0);
     }
 
+    // Live re-read: tasks that stay take their old place, a new one stands off its parent by the
+    // step the fresh layout gives it, on the side where the parent already is.
+    if (oldRegion && keptNodes.size > 0) {
+      const freshX = new Map(relXMap);
+      const seat = (id: string) => {
+        const old = keptNodes.get(id);
+        const parent = parentOf.get(id);
+        const px = parent ? relXMap.get(parent) : undefined;
+        if (old) {
+          relXMap.set(id, old.x - oldRegion.trunkX);
+          sideMap.set(id, old.side);
+          boughTagMap.set(id, old.boughTag);
+        } else if (parent && px !== undefined && nodesInProj.has(parent)) {
+          const side = sideMap.get(parent) || 1;
+          const step = Math.abs(freshX.get(id) ?? 0) - Math.abs(freshX.get(parent) ?? 0);
+          relXMap.set(id, side * (Math.abs(px) + Math.max(28, step)));
+          sideMap.set(id, side);
+        }
+        for (const c of childrenOf.get(id) ?? []) if (nodesInProj.has(c)) seat(c);
+      };
+      for (const n of pNodes) {
+        const parent = parentOf.get(n.id);
+        if (!parent || !nodesInProj.has(parent)) seat(n.id);
+      }
+    }
+
     // Place standalone single tasks quietly nestled near the tree axis / their Gemma semantic neighbor
     const singles = pRoots
       .filter((rid) => (childrenOf.get(rid)?.length ?? 0) === 0)
@@ -1189,6 +1258,7 @@ export function buildMaceLayout(
     singlesByProject.set(proj, singles);
 
     singles.forEach((sid, idx) => {
+      if (keptNodes.has(sid)) return;
       let sideVote = 0;
       let neighborXSum = 0;
       let neighborWSum = 0;
@@ -1245,11 +1315,27 @@ export function buildMaceLayout(
         const sb = sideMap.get(b.id) ?? 1;
         if (sa !== sb) continue;
         if (Math.abs(xb - xa) < 19) {
+          if (keptNodes.has(a.id) || keptNodes.has(b.id)) continue;
           const target = b.depth >= a.depth ? b.id : a.id;
           const base = relXMap.get(target) ?? 0;
           const s = sideMap.get(target) ?? 1;
           relXMap.set(target, base + s * 19);
         }
+      }
+    }
+
+    // Beside tasks that stay, only the new one gives way: outward to the first free place.
+    if (oldRegion && keptNodes.size > 0) {
+      for (const a of byY) {
+        if (keptNodes.has(a.id)) continue;
+        const s = sideMap.get(a.id) || 1;
+        const taken = byY
+          .filter((b) => b.id !== a.id && Math.abs(b.y - a.y) < 16)
+          .map((b) => relXMap.get(b.id) ?? 0)
+          .sort((x, y) => s * (x - y));
+        let x = relXMap.get(a.id) ?? 0;
+        for (const t of taken) if (Math.abs(t - x) < 19) x = t + s * 19;
+        relXMap.set(a.id, x);
       }
     }
 
@@ -1263,11 +1349,17 @@ export function buildMaceLayout(
       if (rx + 24 > maxRelX) maxRelX = rx + 24;
     }
 
-    const trunkX = xCursor - minRelX;
+    // A trunk stays put while its territory still fits; only a real collision pushes it to the right.
+    const fits =
+      oldRegion &&
+      (countryRegions.length === 0 ||
+        oldRegion.trunkX + minRelX >= countryRegions[countryRegions.length - 1].x1 + COUNTRY_GAP / 4);
+    const trunkX = fits ? oldRegion.trunkX : xCursor - minRelX;
     const countryStartX = trunkX + minRelX;
     const countryEndX = trunkX + maxRelX;
     for (const id of projNodeIds) {
-      xMap.set(id, trunkX + (relXMap.get(id) ?? 0));
+      const old = fits ? keptNodes.get(id) : undefined;
+      xMap.set(id, old ? old.x : trunkX + (relXMap.get(id) ?? 0));
     }
     const originX = epics.length <= 1 ? ((originTaskId ? xMap.get(originTaskId) : undefined) ?? trunkX) : trunkX;
 
@@ -1286,7 +1378,8 @@ export function buildMaceLayout(
       leftEpicCount,
       rightEpicCount,
       isOneSided: projectIsOneSided,
-      algebraicConnectivity: fiedler.algebraicConnectivity,
+      algebraicConnectivity:
+        allEpicsKept && oldRegion ? oldRegion.algebraicConnectivity : fiedler.algebraicConnectivity,
       yMin: Infinity,
       yMax: -Infinity,
       originTaskId,

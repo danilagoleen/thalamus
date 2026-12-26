@@ -11,6 +11,7 @@ import {
   computeLineage,
   tierOf,
   type BranchSummary,
+  type FocusBloomResult,
   type LayoutNode,
   type MaceLayout,
   type SelectedEdge,
@@ -29,6 +30,7 @@ import {
   formatShortDate,
   HOUR_MS,
 } from "../engine/time";
+import { anchorOf, carryOver, settleBloom } from "../engine/liveMap";
 import { colorOf, glyphOf, priorityMeta, shapeOf, type StatusShape } from "../status";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
@@ -42,6 +44,8 @@ export type Camera = {
 
 type Props = {
   layout: MaceLayout;
+  /** Changes when the user changes the view; a live re-read of the board leaves it as it is. */
+  viewKey: string;
   selectedId: string | null;
   selectedEdge: SelectedEdge | null;
   searchMatches: Set<string> | null;
@@ -399,6 +403,7 @@ function fitCameraToLayout(layout: MaceLayout, w: number, h: number): Camera {
 
 export default function MaceCanvas({
   layout,
+  viewKey,
   selectedId,
   selectedEdge,
   searchMatches,
@@ -491,11 +496,13 @@ export default function MaceCanvas({
     }
   }, [layout, size.w, size.h]);
 
-  // Smooth fly-to a specific node
+  // Smooth fly-to a specific node, once per request: a new layout does not repeat the flight
+  const flownSeqRef = useRef(0);
   useEffect(() => {
-    if (!focusRequest) return;
+    if (!focusRequest || focusRequest.seq === flownSeqRef.current) return;
     const ln = layout.byId.get(focusRequest.id);
     if (!ln) return;
+    flownSeqRef.current = focusRequest.seq;
     const cur = camRef.current;
     targetCamRef.current = {
       x: ln.x,
@@ -522,20 +529,27 @@ export default function MaceCanvas({
     return null;
   }, [layout, selectedEdge, selectedId]);
 
-  // 1-Click Spring Focus Bloom: widens focused tree & pulls distant task_edges relatives to its flanks
+  // 1-Click Spring Focus Bloom: widens focused tree & pulls distant task_edges relatives to its flanks.
+  // On a live re-read the branch that is already open keeps its places (settleBloom).
+  const bloomRef = useRef<{ key: string; layout: MaceLayout; bloom: FocusBloomResult } | null>(null);
   const focusBloom = useMemo(() => {
-    if (selectedEdge) {
-      const ids =
-        selectedEdge.kind === "parent"
-          ? [selectedEdge.parentId, selectedEdge.childId]
-          : [selectedEdge.edge.source_id, selectedEdge.edge.target_id];
-      return computeFocusBloomTargets(layout, ids, selectedEdge);
-    }
-    if (selectedId) {
-      return computeFocusBloomTargets(layout, [selectedId], null);
-    }
-    return null;
-  }, [layout, selectedId, selectedEdge]);
+    const ids = selectedEdge
+      ? selectedEdge.kind === "parent"
+        ? [selectedEdge.parentId, selectedEdge.childId]
+        : [selectedEdge.edge.source_id, selectedEdge.edge.target_id]
+      : selectedId
+        ? [selectedId]
+        : [];
+    const fresh = ids.length ? computeFocusBloomTargets(layout, ids, selectedEdge) : null;
+    const key = JSON.stringify([viewKey, ids]);
+    const last = bloomRef.current;
+    const bloom =
+      fresh && last?.key === key && last.layout.byId.has(ids[0]) && layout.byId.has(ids[0])
+        ? settleBloom(last, layout, fresh, ids[0])
+        : fresh;
+    bloomRef.current = bloom ? { key, layout, bloom } : null;
+    return bloom;
+  }, [layout, viewKey, selectedId, selectedEdge]);
 
   // Calm Hover state: lightweight direct neighborhood illuminated smoothly without dimming background
   const hoverTargets = useMemo(() => {
@@ -608,18 +622,45 @@ export default function MaceCanvas({
   const railEdgeMapRef = useRef<Map<string, "left" | "in" | "right">>(new Map());
   const hoverRailProjectRef = useRef<string | null>(null);
 
-  // Reset displaced positions if layout topology itself changes (e.g. groupBy/direction switch)
+  // Another view starts from its own places. A live re-read of the same view continues from what
+  // is shown: the picked task (or the one in the middle) stays under the eye, changed ones glide.
+  const settledRef = useRef<{ layout: MaceLayout; viewKey: string } | null>(null);
   useEffect(() => {
+    const last = settledRef.current;
+    settledRef.current = { layout, viewKey };
+    if (last?.layout === layout) return;
+    if (last && last.viewKey === viewKey) {
+      const cam = camRef.current;
+      const picked = selectedEdge
+        ? selectedEdge.kind === "parent"
+          ? selectedEdge.parentId
+          : selectedEdge.edge.source_id
+        : selectedId;
+      const shift = carryOver(
+        last.layout,
+        layout,
+        displayPosRef.current,
+        anchorOf(last.layout, layout, picked, cam),
+      );
+      if (shift.x || shift.y) {
+        camRef.current = { ...cam, x: cam.x + shift.x, y: cam.y + shift.y };
+        const target = targetCamRef.current;
+        if (target) targetCamRef.current = { ...target, x: target.x + shift.x, y: target.y + shift.y };
+      }
+      return;
+    }
     displayPosRef.current.clear();
     hysteresisRef.current = createLabelHysteresisState();
-  }, [layout]);
+  }, [layout, viewKey, selectedId, selectedEdge]);
 
-  // Record lead-in start timestamp whenever a new Focus Bloom activates (2-stage choreography: camera glides first, then petals unfurl)
+  // Record lead-in start timestamp whenever a new Focus Bloom activates (2-stage choreography: camera
+  // glides first, then petals unfurl). The same focus on a re-read layout is not a new bloom.
+  const bloomKeyRef = useRef("");
   useEffect(() => {
-    if (focusBloom) {
-      bloomStartMsRef.current = performance.now();
-    }
-  }, [focusBloom]);
+    const key = focusBloom ? JSON.stringify([viewKey, selectedId, selectedEdge]) : "";
+    if (key && key !== bloomKeyRef.current) bloomStartMsRef.current = performance.now();
+    bloomKeyRef.current = key;
+  }, [focusBloom, viewKey, selectedId, selectedEdge]);
 
   // Update retained hover glow targets whenever hover changes (retains last target during smooth fade-out)
   useEffect(() => {
@@ -3054,9 +3095,10 @@ export default function MaceCanvas({
             if (!ln) continue;
             const cur = disp.get(id) ?? { x: ln.x, y: ln.y };
             const dx = tgt.x - cur.x;
-            if (Math.abs(dx) > 0.35) {
+            const dy = tgt.y - cur.y;
+            if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
               cur.x += dx * bloomK;
-              cur.y = tgt.y;
+              cur.y += dy * bloomK;
               disp.set(id, cur);
               needsMore = true;
             } else {
@@ -3071,9 +3113,10 @@ export default function MaceCanvas({
               continue;
             }
             const dx = ln.x - cur.x;
-            if (Math.abs(dx) > 0.35) {
+            const dy = ln.y - cur.y;
+            if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
               cur.x += dx * bloomK;
-              cur.y = ln.y;
+              cur.y += dy * bloomK;
               needsMore = true;
             } else {
               disp.delete(id);
@@ -3089,9 +3132,10 @@ export default function MaceCanvas({
             continue;
           }
           const dx = ln.x - cur.x;
-          if (Math.abs(dx) > 0.35) {
+          const dy = ln.y - cur.y;
+          if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
             cur.x += dx * foldK;
-            cur.y = ln.y;
+            cur.y += dy * foldK;
             needsMore = true;
           } else {
             disp.delete(id);

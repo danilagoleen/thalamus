@@ -132,6 +132,31 @@ Rust commands (Tauri `invoke`):
 All SQL is parameterized. FTS input is quoted the way the board's own search
 quotes it (read from `task_board_tools.py`, reimplemented, not imported).
 
+### 4.3a Live re-read: the picture stands still
+
+The app looks at the size and date of the board file and its `-wal` every 3 s. Any write
+changes them, also one the map does not show (a letter, a memory), so on a busy board a re-read
+runs every few seconds. Rules, in `src/engine/liveMap.ts` and `buildMaceLayout(previous, sameView)`:
+
+| What changed on the board | What moves |
+|---|---|
+| nothing the map shows, or the same rows in another order (a saved row gets a new rowid) | nothing, no new layout |
+| status, dates, title, priority, a link | no node; the pulse belongs to tasks in work |
+| a new task, in any project | only the new one: beside its parent or the trunk, on a free place |
+| another parent or project of a task | the task and its own children |
+| a territory grew into its neighbour | the territories to the right, once; the camera goes with the picked task, else with the one nearest to the middle |
+
+Rows are sorted by `created_at`, then `id`. Nodes, links and semantic pairs of one read go to the
+screen in one step. Y is counted from the oldest task, so a new one does not shift the others.
+A new territory joins at the right end.
+
+**A full new layout** is made only when a board is opened or X-grouping changes. Changing the time
+view (direction, folds, focus fold, an isolated branch) keeps the order of the territories and
+seats the tasks anew. So after a day of live work the map can differ from the one a fresh start gives.
+
+Commands that read the board run beside the main thread. An older answer never replaces a newer
+one: `BoardReads` in the UI, `Ticket` in `db.rs`.
+
 ### 4.4 Demo board
 
 `scripts/make_demo_db.py` builds `src-tauri/resources/task_board_demo.db` from
