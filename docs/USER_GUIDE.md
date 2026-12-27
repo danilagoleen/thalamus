@@ -12,8 +12,10 @@ A read-only window into a `task_board.db`. It never changes the board it opens.
 
 The first launch shows the **demo board** (invented tasks) and says so at the bottom of the window, with a button that opens a board. To open your own:
 **File → Open Board…** (`⌘O`), the folder button, or drop the file on the window.
-The path is remembered. If that file is gone at the next launch, the demo opens
-and the reason stays at the bottom of the window.
+The path is remembered, also for a newer build of the app. If that board cannot be read at the
+next launch, the window names it and the reason, tries again every 5 seconds and lets you open
+another one. The demo never opens in its place by itself. On the first launch of a build macOS
+may ask whether the app may read the folder of the board: allow it.
 
 The app reads a private copy of the file and removes it when it reads the next
 one. The writers of the board never wait for it.

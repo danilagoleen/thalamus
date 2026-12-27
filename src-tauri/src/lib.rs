@@ -1,10 +1,11 @@
 mod db;
+mod last_board;
 mod snapshot;
 
 use db::BoardState;
 use serde_json::Value;
 use tauri::menu::{Menu, MenuItem, MenuItemKind};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 fn install(
     state: &State<'_, BoardState>,
@@ -20,15 +21,25 @@ fn install(
 // second to read, and the window must not stand still meanwhile.
 
 #[tauri::command(async)]
-fn open_board(path: String, state: State<'_, BoardState>) -> Result<Value, String> {
+fn open_board(
+    path: String,
+    app: tauri::AppHandle,
+    state: State<'_, BoardState>,
+) -> Result<Value, String> {
     let ticket = state.opening();
-    install(&state, ticket, db::open(&path)?)
+    let info = install(&state, ticket, db::open(&path)?)?;
+    if let Ok(data) = app.path().data_dir() {
+        last_board::remember(&data, &path);
+    }
+    Ok(info)
 }
 
-/// A board named on the command line: `THALAMUS /path/to/task_board.db`.
+/// The board to open first: the one named on the command line (`THALAMUS /path/to/task_board.db`),
+/// else the one opened last. A path that cannot be read is still given: the window says why.
 #[tauri::command]
-fn startup_board() -> Option<String> {
-    std::env::args().nth(1).filter(|a| std::path::Path::new(a).is_file())
+fn startup_board(app: tauri::AppHandle) -> Option<String> {
+    let saved = app.path().data_dir().ok().and_then(|data| last_board::read(&data));
+    last_board::first(std::env::args().nth(1), saved)
 }
 
 #[tauri::command(async)]

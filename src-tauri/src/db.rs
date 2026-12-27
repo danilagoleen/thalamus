@@ -865,6 +865,9 @@ mod tests {
                 if n % 3 == 0 {
                     // Restarts the wal: the moment a careless pair of copies would tear.
                     let _ = writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+                } else {
+                    // Writes the main file and leaves the wal: a copy beside it is taken as whole.
+                    let _ = writer.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
                 }
             }
             n

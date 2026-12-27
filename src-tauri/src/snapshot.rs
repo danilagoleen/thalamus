@@ -12,6 +12,9 @@ use std::time::{Duration, SystemTime};
 
 const PREFIX: &str = "thalamus-snap-";
 const MAX_ATTEMPTS: u32 = 200;
+/// One attempt can stand still for long, for one when macOS asks whether the app may read the folder.
+/// So time alone never ends the reading.
+const MIN_ATTEMPTS: u32 = 20;
 const MAX_WAIT: Duration = Duration::from_secs(2);
 const MAX_PAUSE: Duration = Duration::from_millis(20);
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -34,15 +37,27 @@ pub fn beside(db: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// What must stay the same while the files are copied: the main file (only a checkpoint or
-/// a rollback-journal commit writes it) and the wal header, whose salts change when the wal
-/// starts over. Frames appended to the same wal do no harm.
-#[derive(PartialEq)]
+/// What the files looked like at one moment.
 struct Mark {
     len: u64,
     modified: Option<SystemTime>,
     wal_header: Vec<u8>,
     journal: bool,
+}
+
+impl Mark {
+    /// Do the copies made between the two marks give one whole state? With a wal only its header
+    /// counts: the salts change when the wal starts over. A checkpoint in between may tear the
+    /// copied main file, but it writes only pages that the same wal still holds, the wal is copied
+    /// after the main file, and SQLite reads those pages from the wal. Without a wal the main file
+    /// itself must stand still.
+    fn same_state(&self, after: &Mark) -> bool {
+        !self.journal
+            && !after.journal
+            && self.wal_header == after.wal_header
+            && (!self.wal_header.is_empty()
+                || (self.len == after.len && self.modified == after.modified))
+    }
 }
 
 fn mark(db: &Path) -> Result<Mark, String> {
@@ -93,7 +108,7 @@ fn copy_once(db: &Path, target: &Path) -> Result<bool, String> {
             return if beside(db, "-wal").exists() { Err(e) } else { Ok(false) };
         }
     }
-    Ok(mark(db)? == before)
+    Ok(before.same_state(&mark(db)?))
 }
 
 pub fn take(db: &Path) -> Result<Snapshot, String> {
@@ -104,17 +119,25 @@ pub fn take(db: &Path) -> Result<Snapshot, String> {
     ));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let snap = Snapshot { db: dir.join("board.db"), dir };
+    if !until_whole(MAX_WAIT, || copy_once(db, &snap.db))? {
+        return Err(format!("{} is being written all the time, try again", db.display()));
+    }
+    make_writable(&snap.db)?;
+    let wal_copy = beside(&snap.db, "-wal");
+    if wal_copy.exists() {
+        make_writable(&wal_copy)?;
+    }
+    Ok(snap)
+}
+
+/// Repeats the attempt until it gives a whole copy: Ok(false) after `wait` and enough attempts.
+fn until_whole(wait: Duration, mut once: impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
     let started = std::time::Instant::now();
     for attempt in 0..MAX_ATTEMPTS {
-        if copy_once(db, &snap.db)? {
-            make_writable(&snap.db)?;
-            let wal_copy = beside(&snap.db, "-wal");
-            if wal_copy.exists() {
-                make_writable(&wal_copy)?;
-            }
-            return Ok(snap);
+        if once()? {
+            return Ok(true);
         }
-        if started.elapsed() >= MAX_WAIT {
+        if attempt + 1 >= MIN_ATTEMPTS && started.elapsed() >= wait {
             break;
         }
         if attempt < 8 {
@@ -124,7 +147,7 @@ pub fn take(db: &Path) -> Result<Snapshot, String> {
             std::thread::sleep(Duration::from_millis(pause_ms));
         }
     }
-    Err(format!("{} is being written all the time, try again", db.display()))
+    Ok(false)
 }
 
 /// Copies left by a crash: older than a day, so a second running window keeps its own.
@@ -146,6 +169,45 @@ pub fn sweep() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_long_attempt_does_not_end_the_reading() {
+        // The first attempt waits for the user's answer to macOS longer than the whole limit.
+        let mut tries = 0;
+        let whole = until_whole(Duration::from_millis(5), || {
+            tries += 1;
+            if tries == 1 {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Ok(tries == 2)
+        });
+        assert_eq!((whole, tries), (Ok(true), 2));
+
+        // A board that never stands still is still given up in the end.
+        let mut tries = 0;
+        let whole = until_whole(Duration::from_millis(5), || {
+            tries += 1;
+            Ok(false)
+        });
+        assert_eq!(whole, Ok(false));
+        assert!((MIN_ATTEMPTS..MAX_ATTEMPTS).contains(&tries), "{tries}");
+    }
+
+    #[test]
+    fn a_checkpoint_beside_the_same_wal_does_no_harm() {
+        let mark = |len: u64, salt: &[u8], journal: bool| Mark {
+            len,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(len)),
+            wal_header: salt.to_vec(),
+            journal,
+        };
+        assert!(mark(1, b"salt", false).same_state(&mark(2, b"salt", false)), "checkpoint");
+        assert!(!mark(1, b"salt", false).same_state(&mark(1, b"other", false)), "wal started over");
+        assert!(!mark(1, b"salt", false).same_state(&mark(1, b"", false)), "wal cut");
+        assert!(!mark(1, b"", false).same_state(&mark(2, b"", false)), "no wal, the file changed");
+        assert!(mark(1, b"", false).same_state(&mark(1, b"", false)));
+        assert!(!mark(1, b"", false).same_state(&mark(1, b"", true)), "rollback commit began");
+    }
 
     #[test]
     fn retry_unlinks_stale_target_for_fresh_clone_and_respects_rollback_journal() {

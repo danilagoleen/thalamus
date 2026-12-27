@@ -254,9 +254,17 @@ one: `BoardReads` in the UI, `Ticket` in `db.rs`.
 
 `scripts/make_demo_db.py` builds `src-tauri/resources/task_board_demo.db` from
 the real schema with synthetic tasks, edges, pins, letters and debriefs. It is
-compiled into the binary (`include_bytes!`) and opened on first launch, so the
+compiled into the binary (`include_bytes!`) and opened when no board was ever chosen, so the
 friend sees the product immediately; it contains no VETKA rows. The friend can
 open his own board instead.
+
+**A chosen board is never replaced by the demo.** 1.2.5 did it on 27.12: it started at 12:58:49,
+gave the live board up as "being written all the time" at 13:02:20 and opened the demo with one small
+line about it. What took the time in between is not known; a macOS question about the folder was
+suspected, 1.2.6 got none. Now time alone never ends the reading (`until_whole`, at least 20 attempts), a checkpoint
+beside the same wal no longer spoils a copy (`Mark::same_state`), and a board that still cannot be
+read is named with the reason (`engine/startup.ts`). The path is kept in
+`~/Library/Application Support/THALAMUS/last-board.txt` for every build (`last_board.rs`).
 
 ## 5. Versions
 

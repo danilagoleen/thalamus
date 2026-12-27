@@ -40,6 +40,7 @@ import {
   type MaceLayout,
   type SelectedEdge,
 } from "./engine/maceLayout";
+import { startWith } from "./engine/startup";
 import type { TimeDirection } from "./engine/time";
 import { colorOf, priorityMeta } from "./status";
 import StatusMark from "./components/StatusMark";
@@ -52,7 +53,9 @@ import type {
   TaskNode,
 } from "./types";
 
+// Up to 1.2.5 the path was kept here, apart for every build; now the desktop side keeps it.
 const LAST_BOARD = "thalamus:last-board";
+const RETRY_MS = 5000;
 const LOG_MIN_ZOOM = Math.log(MIN_ZOOM);
 const LOG_MAX_ZOOM = Math.log(MAX_ZOOM);
 
@@ -76,6 +79,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [isDemo, setIsDemo] = useState(false);
+  // The board the window starts with, until something is shown; reason: why it could not be read.
+  const [starting, setStarting] = useState<{ path: string; reason: string } | null>(null);
   const [liveSyncPulse, setLiveSyncPulse] = useState(false);
   const lastRevRef = useRef<string>("");
   // The rows on the screen, the number of the opened board, and whether a re-read is under way
@@ -201,12 +206,12 @@ export default function App() {
         const board = await api.openBoard(path);
         await hydrateBoard(board, ticket);
         setIsDemo(false);
-        localStorage.setItem(LAST_BOARD, path);
-        return true;
+        setStarting(null);
+        return null;
       } catch (e) {
-        if (!readsRef.current.isCurrent(ticket)) return true; // the user has opened another one
+        if (!readsRef.current.isCurrent(ticket)) return null; // the user has opened another one
         setError(String(e));
-        return false;
+        return String(e);
       } finally {
         setLoading(false);
       }
@@ -221,6 +226,7 @@ export default function App() {
       const board = await api.openDemoBoard();
       await hydrateBoard(board, ticket);
       setIsDemo(api.isDesktopRuntime());
+      setStarting(null);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -232,10 +238,23 @@ export default function App() {
     void (async () => {
       const saved = api.isDesktopRuntime() ? localStorage.getItem(LAST_BOARD) : null;
       const first = (await api.startupBoard()) ?? saved;
-      // The board may have moved: the demo opens and the reason stays on screen.
-      if (!first || !(await loadBoard(first))) await loadDemo();
+      if (first) setStarting({ path: first, reason: "" });
+      const start = await startWith(first, loadBoard, loadDemo);
+      if (start.shown === "failure") setStarting({ path: start.path, reason: start.reason });
     })();
   }, [loadBoard, loadDemo]);
+
+  // A board that could not be read is tried again until it opens or the user chooses something else.
+  const retryPath = starting?.reason && !loading ? starting.path : null;
+  useEffect(() => {
+    if (!retryPath) return;
+    const timer = window.setTimeout(() => {
+      void loadBoard(retryPath).then((reason) => {
+        if (reason) setStarting((s) => (s?.path === retryPath ? { ...s, reason } : s));
+      });
+    }, RETRY_MS);
+    return () => window.clearTimeout(timer);
+  }, [retryPath, loadBoard]);
 
   // Live Read-Only SQLite Watcher (Tauri desktop): polls db + wal mtime/size every 3s without locking
   // One re-read at a time. The revision is taken before the read: a write during it is seen on the next tick.
@@ -1246,8 +1265,31 @@ export default function App() {
         </div>
       )}
 
+      {starting && !info && (
+        <div className="start-note" role={starting.reason ? "alert" : "status"}>
+          <b>{starting.reason ? "The board could not be opened" : "Opening the board…"}</b>
+          <code>{starting.path}</code>
+          {starting.reason ? (
+            <span>{starting.reason}</span>
+          ) : (
+            <span>If macOS asks for access to the folder, allow it: the board is only read.</span>
+          )}
+          {starting.reason && <span>The app tries again every {RETRY_MS / 1000} seconds.</span>}
+          <div className="start-actions">
+            <button className="demo-open" onClick={() => void pickBoard()}>
+              Open another board…
+            </button>
+            {starting.reason && (
+              <button className="start-demo" onClick={() => void loadDemo()}>
+                Look at the demo
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Subtle status pill ONLY when loading or error occurs */}
-      {(loading || error) && (
+      {(loading || error) && !(starting && !info) && (
         <div className="hud-status-pill">{loading ? "Loading board…" : error}</div>
       )}
 
