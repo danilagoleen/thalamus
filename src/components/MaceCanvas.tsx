@@ -44,6 +44,7 @@ import { placeNames } from "../engine/nameRail";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
 import { drawArrow, drawContour, drawMark, kindOf, kindWords, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
 import { peopleOf } from "../engine/people";
+import { pressMemory } from "../engine/pressMemory";
 import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
@@ -3641,10 +3642,15 @@ export default function MaceCanvas({
     return () => canvas.removeEventListener("wheel", handleWheel);
   }, [size.w, size.h, renderFrame]);
 
+  // The task the first click of a double click hit, and the framing its second press must not stop.
+  const [press] = useState(pressMemory);
+  const heldCamRef = useRef<typeof targetCamRef.current>(null);
+
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+    heldCamRef.current = targetCamRef.current;
     targetCamRef.current = null;
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
@@ -3657,6 +3663,12 @@ export default function MaceCanvas({
     setCursorStyle(sx < RULER_W ? "ns-resize" : "grabbing");
   };
 
+  // Comes right after pointerdown and, unlike it, carries the click count.
+  const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    press.press(e.detail);
+    if (press.repeats()) targetCamRef.current = heldCamRef.current;
+  };
+
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -3666,7 +3678,11 @@ export default function MaceCanvas({
     if (d) {
       const dx = sx - d.startX;
       const dy = sy - d.startY;
-      if (Math.hypot(dx, dy) > 3) d.moved = true;
+      if (!d.moved && Math.hypot(dx, dy) > 3) {
+        d.moved = true;
+        press.drag();
+        targetCamRef.current = null;
+      }
       if (d.moved) {
         if (d.kind === "ruler") {
           const factor = Math.exp(dy * 0.007);
@@ -3817,7 +3833,9 @@ export default function MaceCanvas({
     }
 
     if (d && !d.moved && d.kind === "pan") {
+      if (press.repeats()) return;
       const hitNode = hitTestNode(sx, sy);
+      press.hit(hitNode);
       if (hitNode) {
         const ln = layout.byId.get(hitNode);
         onSelectEdge(null);
@@ -3868,15 +3886,12 @@ export default function MaceCanvas({
     }
   };
 
-  const onDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    const hit = hitTestNode(sx, sy);
-    if (hit) {
+  const onDoubleClick = () => {
+    const id = press.opens();
+    if (id) {
       onSelectEdge(null);
-      onSelectNode(hit);
-      onOpenWindow(hit);
+      onSelectNode(id);
+      onOpenWindow(id);
     }
   };
 
@@ -3891,6 +3906,7 @@ export default function MaceCanvas({
         className="mace-canvas"
         style={{ width: size.w, height: size.h, cursor: cursorStyle }}
         onPointerDown={onPointerDown}
+        onMouseDown={onMouseDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerLeave={() => {
