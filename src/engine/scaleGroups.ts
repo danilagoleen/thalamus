@@ -1,5 +1,5 @@
 import { metaOf } from "../status";
-import type { LayoutNode, MaceLayout } from "./maceLayout";
+import type { CountryRegion, LayoutNode, MaceLayout } from "./maceLayout";
 
 /**
  * The far view: a group is a project over a stretch of time. It is worked out from the tasks on
@@ -28,18 +28,8 @@ export const cellOf = (ms: number, step: StepDays): number => Math.floor((ms - F
 export const cellStart = (cell: number, step: StepDays): number => FIRST_MONDAY + cell * step * DAY_MS;
 
 export type Group = { cell: number; ids: string[]; counts: Counts };
-export type Column = {
-  key: string;
-  /** more than one only in the shared column of small projects */
-  projects: string[];
-  counts: Counts;
-  groups: Map<number, Group>;
-};
+export type Column = { key: string; counts: Counts; groups: Map<number, Group> };
 export type FarMap = { step: StepDays; columns: Column[]; cells: number[] };
-
-/** Smaller projects share one column */
-export const SMALL_PROJECT = 10;
-export const SMALL_KEY = "\u0000small";
 
 function put(col: Column, cell: number, ln: LayoutNode) {
   let g = col.groups.get(cell);
@@ -50,29 +40,18 @@ function put(col: Column, cell: number, ln: LayoutNode) {
   col.counts[s]++;
 }
 
-/** Projects keep the order they have on the map. `only`: the small projects, each in its own column. */
+/** One column to a project, in the order of the map. */
 export function buildFarMap(
   layout: MaceLayout,
   step: StepDays,
   shown: (ln: LayoutNode) => boolean = () => true,
-  only: "all" | "small" = "all",
 ): FarMap {
-  // Small by all its tasks: a filter must not move a project to another column
-  const isSmall = new Map(layout.countries.map((c) => [c.project, c.count < SMALL_PROJECT]));
-  const smallCount = [...isSmall.values()].filter(Boolean).length;
-  const byKey = new Map<string, Column>();
-  const add = (key: string, projects: string[]) => byKey.set(key, { key, projects, counts: noCounts(), groups: new Map() });
-  const share = only === "all" && smallCount > 1;
-  for (const c of layout.countries) {
-    if (only === "small" && !isSmall.get(c.project)) continue;
-    if (!(share && isSmall.get(c.project))) add(c.project, [c.project]);
-  }
-  if (share) add(SMALL_KEY, layout.countries.filter((c) => isSmall.get(c.project)).map((c) => c.project));
-
+  const byKey = new Map<string, Column>(
+    layout.countries.map((c) => [c.project, { key: c.project, counts: noCounts(), groups: new Map() }]),
+  );
   const cells = new Set<number>();
   for (const ln of layout.nodes) {
-    if (!shown(ln)) continue;
-    const col = byKey.get(share && isSmall.get(ln.groupKey) ? SMALL_KEY : ln.groupKey);
+    const col = shown(ln) ? byKey.get(ln.groupKey) : undefined;
     if (!col) continue;
     const cell = cellOf(ln.createdMs, step);
     cells.add(cell);
@@ -85,26 +64,22 @@ export function buildFarMap(
   };
 }
 
-/** Below this a row has no room for its figures */
-export const ROW_MIN = 19;
+export type Band = { country: CountryRegion; x0: number; x1: number };
+
+/** The strips of the projects in world X, each up to the middle of the gap to its neighbour. The map and the far view share them. */
+export function territoryBands(countries: CountryRegion[], chosen: Set<string> | null): Band[] {
+  const seen = countries.filter((c) => (!chosen || chosen.size === 0 || chosen.has(c.project)) && c.count > 0);
+  return seen.map((country, i) => ({
+    country,
+    x0: i > 0 ? (seen[i - 1].x1 + country.x0) * 0.5 : country.x0 - 68,
+    x1: i < seen.length - 1 ? (country.x1 + seen[i + 1].x0) * 0.5 : country.x1 + 68,
+  }));
+}
+
+/** Below this a row has no room for three lines of figures */
+export const ROW_MIN = 42;
 /** Weeks when every week with tasks gets a row high enough, otherwise four weeks. */
 export const stepFor = (weeks: number, height: number): StepDays => (weeks * ROW_MIN <= height ? 7 : 28);
-
-export const COLUMN_MIN = 44;
-
-/** By the square root of the tasks, but every column has room for its figures. */
-export function columnWidths(sizes: number[], width: number): number[] {
-  const min = Math.min(COLUMN_MIN, width / Math.max(1, sizes.length));
-  const roots = sizes.map((n) => Math.sqrt(n));
-  const narrow = new Set<number>();
-  for (;;) {
-    const sum = roots.reduce((a, r, i) => (narrow.has(i) ? a : a + r), 0) || 1;
-    const perRoot = (width - min * narrow.size) / sum;
-    const more = roots.findIndex((r, i) => !narrow.has(i) && r * perRoot < min - 1e-9);
-    if (more < 0) return roots.map((r, i) => (narrow.has(i) ? min : r * perRoot));
-    narrow.add(more);
-  }
-}
 
 /** `count` null: only the mark is drawn, the number is in the hint */
 export type Figure = { state: State; count: number | null };
@@ -114,17 +89,42 @@ const FIGURE_GAP = 3;
 export const figureWidth = (f: Figure): number =>
   MARK_W + (f.count === null ? 0 : 2 + String(f.count).length * DIGIT_W) + FIGURE_GAP;
 
+export const LINE_H = 12;
+const widthOf = (fs: Figure[]): number => fs.reduce((a, f) => a + figureWidth(f), -FIGURE_GAP);
+
+/** Figures in lines no wider than `width`; a figure wider than that stands alone. */
+function wrap(fs: Figure[], width: number): Figure[][] {
+  const lines: Figure[][] = [];
+  for (const f of fs) {
+    const last = lines[lines.length - 1];
+    if (last && widthOf([...last, f]) <= width) last.push(f);
+    else lines.push([f]);
+  }
+  return lines;
+}
+
 /**
- * What a group says in the given room. The number of the finished goes first, then numbers of the
- * lesser states; the mark of a state with unfinished work never goes.
+ * What a group says in the given room, line under line where the column is narrow. The number of the
+ * finished goes first, then its mark, then numbers of the lesser states; the mark of a state with
+ * unfinished work never goes.
  */
-export function figuresFor(c: Counts, room: number): Figure[] {
+export function figureLines(c: Counts, width: number, height: number): Figure[][] {
   const open: Figure[] = UNFINISHED.filter((s) => c[s] > 0).map((state) => ({ state, count: c[state] }));
   const finished = c.done + c.closed;
-  const all: Figure[] = finished ? [...open, { state: "done", count: finished }] : open;
-  const fits = (fs: Figure[]) => fs.reduce((a, f) => a + figureWidth(f), -FIGURE_GAP) <= room;
-  if (fits(all) || !open.length) return all;
-  const out = open.map((f) => ({ ...f }));
-  for (let i = out.length - 1; i >= 0 && !fits(out); i--) out[i].count = null;
-  return out;
+  const tries: Figure[][] = [];
+  if (finished) {
+    tries.push([...open, { state: "done", count: finished }]);
+    if (open.length) tries.push([...open, { state: "done", count: null }]);
+  }
+  for (let keep = open.length; keep >= 0; keep--) {
+    if (open.length) tries.push(open.map((f, i) => (i < keep ? f : { ...f, count: null })));
+  }
+  if (!open.length && finished) tries.push([{ state: "done", count: null }]);
+  let lines: Figure[][] = [];
+  for (const t of tries) {
+    lines = wrap(t, width);
+    if (lines.length * LINE_H <= height && lines.every((l) => widthOf(l) <= width)) return lines;
+  }
+  return lines;
 }
+export const linesWidth = (lines: Figure[][]): number => Math.max(0, ...lines.map(widthOf));

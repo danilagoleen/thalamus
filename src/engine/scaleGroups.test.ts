@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskNode } from "../types";
 import { buildMaceLayout } from "./maceLayout";
 import {
-  buildFarMap, cellOf, COLUMN_MIN, columnWidths, figuresFor, figureWidth, noCounts, ROW_MIN, SMALL_KEY, stateOf, stepFor, totalOf,
+  buildFarMap, cellOf, figureLines, LINE_H, linesWidth, noCounts, ROW_MIN, stateOf, stepFor, territoryBands, totalOf,
 } from "./scaleGroups";
 
 const DAY = 86_400_000;
@@ -47,15 +47,23 @@ describe("far view: groups of a project over a stretch of time", () => {
     }
   });
 
-  it("keeps the order of the projects, shares one column among small ones and opens it", () => {
+  it("gives every project its own column in the order of the map", () => {
     const far = buildFarMap(layout, 28);
-    const small = far.columns.find((c) => c.key === SMALL_KEY)!;
-    expect(small.projects.length).toBeGreaterThan(1);
-    const big = far.columns.filter((c) => c.key !== SMALL_KEY).map((c) => c.key);
-    expect(big).toEqual(layout.countries.map((c) => c.project).filter((p) => big.includes(p)));
-    const opened = buildFarMap(layout, 28, undefined, "small");
-    expect(opened.columns.map((c) => c.key).sort()).toEqual([...small.projects].sort());
-    expect(opened.columns.reduce((a, c) => a + totalOf(c.counts), 0)).toBe(totalOf(small.counts));
+    expect(far.columns.map((c) => c.key)).toEqual(layout.countries.map((c) => c.project));
+  });
+
+  it("puts the strips side by side in the order of the map, every task of a project inside its own", () => {
+    for (const chosen of [null, new Set(["BIG", "tiny4"])]) {
+      const bands = territoryBands(layout.countries, chosen);
+      expect(bands.length).toBe(chosen ? 2 : layout.countries.length);
+      bands.slice(1).forEach((b, i) => expect(b.x0).toBe(bands[i].x1));
+      for (const b of bands) {
+        for (const ln of layout.nodes.filter((n) => n.groupKey === b.country.project)) {
+          expect(ln.x).toBeGreaterThan(b.x0);
+          expect(ln.x).toBeLessThan(b.x1);
+        }
+      }
+    }
   });
 
   it("leaves out empty columns under a filter and does not move a project to another column", () => {
@@ -70,33 +78,31 @@ describe("far view: groups of a project over a stretch of time", () => {
 });
 
 describe("far view: figures", () => {
-  const width = (fs: ReturnType<typeof figuresFor>) => fs.reduce((a, f) => a + figureWidth(f), -3);
+  const all = { hand: 2, work: 3, open: 25, waits: 4, done: 60, closed: 5 };
+  const flat = (w: number, h: number, c = all) => figureLines(c, w, h).flat();
 
-  it("shows one unfinished among 99 finished in the narrowest column", () => {
+  it("shows every number in one line when there is room, under each other when it is narrow", () => {
+    expect(figureLines(all, 300, 12)).toHaveLength(1);
+    const narrow = figureLines(all, 26, 5 * LINE_H);
+    expect(narrow).toHaveLength(5);
+    expect(narrow.flat()).toEqual(figureLines(all, 300, 12).flat());
+    expect(linesWidth(narrow)).toBeLessThanOrEqual(26);
+  });
+
+  it("shows one unfinished among 99 finished in a narrow column", () => {
     for (const s of ["hand", "work", "open", "waits"] as const) {
-      const fs = figuresFor({ ...noCounts(), done: 99, [s]: 1 }, COLUMN_MIN - 6);
-      expect(fs).toContainEqual({ state: s, count: 1 });
+      expect(flat(18, LINE_H, { ...noCounts(), done: 99, [s]: 1 })).toContainEqual({ state: s, count: 1 });
     }
   });
 
   it("drops the finished first and never the mark of unfinished work", () => {
-    const c = { hand: 2, work: 3, open: 25, waits: 4, done: 60, closed: 5 };
-    expect(figuresFor(c, 300).slice(-1)[0]).toEqual({ state: "done", count: 65 });
-    const tight = figuresFor(c, 34);
-    expect(tight.map((f) => f.state)).toEqual(["hand", "work", "open", "waits"]);
-    expect(figuresFor(c, 60).map((f) => f.count)).toEqual([2, null, null, null]);
-  });
-
-  it("keeps up to two states inside the narrowest body", () => {
-    expect(width(figuresFor({ ...noCounts(), open: 24, waits: 1, done: 9 }, COLUMN_MIN - 6))).toBeLessThanOrEqual(COLUMN_MIN - 6);
-  });
-
-  it("gives every column its least width and fills the screen", () => {
-    const w = columnWidths([1933, 1596, 12, 10, 124], 1200);
-    expect(Math.min(...w)).toBeGreaterThanOrEqual(COLUMN_MIN);
-    expect(w.reduce((a, b) => a + b, 0)).toBeCloseTo(1200);
-    expect(w[0]).toBeGreaterThan(w[1]);
-    expect(columnWidths(Array(100).fill(5), 1000).reduce((a, b) => a + b, 0)).toBeCloseTo(1000);
+    expect(flat(300, 12).slice(-1)[0]).toEqual({ state: "done", count: 65 });
+    for (const w of [4, 11, 20, 40, 60]) {
+      for (const h of [8, 12, 24, 40]) {
+        expect(flat(w, h).slice(0, 4).map((f) => f.state)).toEqual(["hand", "work", "open", "waits"]);
+      }
+    }
+    expect(flat(60, 12).map((f) => f.count)).toEqual([2, null, null, null]);
   });
 
   it("takes weeks only when every row has room", () => {

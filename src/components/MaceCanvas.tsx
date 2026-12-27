@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createLabelHysteresisState,
   runLabelChampionship,
@@ -41,6 +41,7 @@ import {
 } from "../engine/time";
 import { anchorOf, carryOver, sameMap, settleBloom } from "../engine/liveMap";
 import { placeNames } from "../engine/nameRail";
+import { territoryBands } from "../engine/scaleGroups";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
 import { drawArrow, drawContour, drawMark, kindOf, kindWords, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
 import { peopleOf } from "../engine/people";
@@ -73,8 +74,10 @@ type Props = {
   orderView: boolean;
   /** Another view lies over the map: it stays as it is, but is not drawn. */
   covered?: boolean;
-  /** Show the place of these tasks, choosing none of them. */
-  areaRequest?: { ids: string[]; seq: number } | null;
+  /** Show the place of a project, or of its tasks in a stretch of time, choosing none of them. */
+  areaRequest?: AreaRequest | null;
+  /** Where the map stands sideways, for the view that lies over it. */
+  sideways?: MutableRefObject<Sideways>;
   unfoldedIds: Set<string>;
   foldedIds: Set<string>;
   onSelectNode: (id: string | null) => void;
@@ -136,7 +139,12 @@ type GapHit = {
   yMid: number;
 };
 
-const RULER_W = 64;
+export const RULER_W = 64;
+/** `from`, `to`: the stretch of time; without them the whole project is shown. */
+export type AreaRequest = { project: string; ids: string[]; from?: number; to?: number; seq: number };
+export type Sideways = { x: number; zoom: number; pan: (px: number) => void; onChange: (() => void) | null };
+/** How long the frame around the place stays after the camera has come */
+const AREA_MARK_MS = 5200;
 export const MIN_ZOOM = 0.04;
 export const MAX_ZOOM = 5.0;
 const MIN_YSTRETCH = 0.18;
@@ -369,6 +377,7 @@ export default function MaceCanvas({
   orderView,
   covered = false,
   areaRequest,
+  sideways,
   unfoldedIds,
   foldedIds,
   onSelectNode,
@@ -859,17 +868,13 @@ export default function MaceCanvas({
   );
 
   // Helper to smoothly frame or glide to a project territory from the Horizon Rail (2× click or off-screen arrow click)
-  const areaSeqRef = useRef(areaRequest?.seq ?? 0);
-  useEffect(() => {
-    if (!areaRequest || areaRequest.seq === areaSeqRef.current) return;
-    areaSeqRef.current = areaRequest.seq;
-    frameIds(areaRequest.ids, 0.92);
-  }, [areaRequest, frameIds]);
-
+  // The animation loop sleeps when nothing moves: a glide asked for by a name wakes it
+  const [glideSeq, setGlideSeq] = useState(0);
   const frameCountry = useCallback(
     (project: string, preserveZoom = false) => {
       const reg = layout.countryByProject.get(project);
       if (!reg) return;
+      setGlideSeq((n) => n + 1);
       if (preserveZoom) {
         const cur = camRef.current;
         targetCamRef.current = {
@@ -887,6 +892,39 @@ export default function MaceCanvas({
     },
     [layout, frameBounds],
   );
+
+  // The place of a group: the strip of its project between its two dates, framed for a few seconds
+  const areaSeqRef = useRef(areaRequest?.seq ?? 0);
+  const areaMarkRef = useRef<{ x0: number; x1: number; from: number; to: number; at: number } | null>(null);
+  useEffect(() => {
+    if (!areaRequest || areaRequest.seq === areaSeqRef.current) return;
+    areaSeqRef.current = areaRequest.seq;
+    areaMarkRef.current = null;
+    const { project, ids, from, to } = areaRequest;
+    const band = territoryBands(layout.countries, visibleProjects).find((b) => b.country.project === project);
+    if (!band) return;
+    const whole = from === undefined || to === undefined;
+    const xs = ids.map((id) => layout.byId.get(id)?.x).filter((x): x is number => x !== undefined);
+    const minX = whole || !xs.length ? band.country.x0 : Math.min(...xs);
+    const maxX = whole || !xs.length ? band.country.x1 : Math.max(...xs);
+    const y0 = whole ? band.country.yMin : layout.timeScale.timeToY(from);
+    const y1 = whole ? band.country.yMax : layout.timeScale.timeToY(to);
+    const spanY = Math.max(40, Math.abs(y1 - y0));
+    const usableH = Math.max(200, size.h - 190);
+    const fitX = Math.min(0.92, (size.w - RULER_W - 140) / Math.max(320, maxX - minX + 120));
+    // A stretch: not below the zoom at which the map draws single tasks. A whole project: all its dates in the window.
+    const zoom = whole
+      ? Math.max(MIN_ZOOM, Math.min(fitX, Math.pow(usableH / (spanY * MIN_YSTRETCH), 1 / Y_ZOOM_EXP)))
+      : Math.max(0.5, fitX);
+    const yStretch = usableH / (spanY * Math.pow(zoom, Y_ZOOM_EXP));
+    targetCamRef.current = {
+      x: (minX + maxX) / 2,
+      y: (y0 + y1) / 2,
+      zoom,
+      yStretch: Math.max(MIN_YSTRETCH, Math.min(whole ? 3.8 : MAX_YSTRETCH, yStretch)),
+    };
+    if (!whole) areaMarkRef.current = { x0: band.x0, x1: band.x1, from, to, at: performance.now() };
+  }, [areaRequest, layout, visibleProjects, size.w, size.h]);
 
   // Sync the single-line Territory Horizon Rail at 60/120fps via refs (zero React re-renders during pan/zoom!)
   const syncHorizonRail = useCallback(
@@ -995,12 +1033,21 @@ export default function MaceCanvas({
 
   const renderFrame = useCallback(() => {
     const canvas = canvasRef.current;
+    const cam = camRef.current;
+    const { w, h } = size;
+    if (sideways) {
+      const s = sideways.current;
+      const moved = s.x !== cam.x || s.zoom !== cam.zoom;
+      s.x = cam.x;
+      s.zoom = cam.zoom;
+      if (moved) s.onChange?.();
+    }
+    // Under another view only the row of names lives on: it is the same row in both
+    if (covered) syncHorizonRail(cam, w);
     if (!canvas || covered) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const cam = camRef.current;
-    const { w, h } = size;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
@@ -1064,15 +1111,10 @@ export default function MaceCanvas({
     ctx.clip();
 
     // 2a. Quiet alternating vertical graphite territory bands & hairline X dividers (zero extra HUD bars!)
-    const visibleCountries = layout.countries.filter(
-      (c) => (!visibleProjects || visibleProjects.size === 0 || visibleProjects.has(c.project)) && c.count > 0,
-    );
-    for (let i = 0; i < visibleCountries.length; i++) {
-      const c = visibleCountries[i];
-      const prevC = i > 0 ? visibleCountries[i - 1] : null;
-      const nextC = i < visibleCountries.length - 1 ? visibleCountries[i + 1] : null;
-      const bandWorldX0 = prevC ? (prevC.x1 + c.x0) * 0.5 : c.x0 - 68;
-      const bandWorldX1 = nextC ? (c.x1 + nextC.x0) * 0.5 : c.x1 + 68;
+    const bands = territoryBands(layout.countries, visibleProjects);
+    const visibleCountries = bands.map((b) => b.country);
+    for (let i = 0; i < bands.length; i++) {
+      const { country: c, x0: bandWorldX0, x1: bandWorldX1 } = bands[i];
       const bx0 = Math.max(RULER_W, toScreenX(bandWorldX0, cam, w));
       const bx1 = Math.min(w, toScreenX(bandWorldX1, cam, w));
       if (bx1 <= bx0) continue;
@@ -1091,7 +1133,7 @@ export default function MaceCanvas({
       }
 
       // Delicate vertical hairline territory border between adjacent projects
-      if (prevC) {
+      if (i > 0) {
         const divX = Math.round(toScreenX(bandWorldX0, cam, w)) + 0.5;
         if (divX > RULER_W + 4 && divX < w - 4) {
           ctx.save();
@@ -3123,6 +3165,21 @@ export default function MaceCanvas({
     ctx.textAlign = "center";
     ctx.fillText("↕ Y / ▶", RULER_W / 2, h - 15);
 
+    // The frame of the place the far view led to
+    const mark = areaMarkRef.current;
+    if (mark) {
+      const age = performance.now() - mark.at;
+      if (age >= AREA_MARK_MS || hasFocus) areaMarkRef.current = null;
+      else {
+        const ys = [mark.from, mark.to].map((ms) => toScreenY(layout.timeScale.timeToY(ms), cam, h)).sort((a, b) => a - b);
+        const mx0 = Math.max(RULER_W + 3, toScreenX(mark.x0, cam, w));
+        const mx1 = Math.min(w - 3, toScreenX(mark.x1, cam, w));
+        ctx.strokeStyle = `rgba(232, 235, 244, ${(0.6 * Math.min(1, (AREA_MARK_MS - age) / 1200)).toFixed(3)})`;
+        ctx.lineWidth = 1.2;
+        if (mx1 > mx0) ctx.strokeRect(mx0, ys[0], mx1 - mx0, ys[1] - ys[0]);
+      }
+    }
+
     // Sync single-line Territory Horizon Rail positions & off-screen game-HUD edge arrows at 60fps
     syncHorizonRail(cam, w);
   }, [
@@ -3285,7 +3342,7 @@ export default function MaceCanvas({
 
       renderFrame();
       // Keep gently alive while active agents breathe with white pulse (or while motion settles)
-      if (needsMore || (layout.activeAgents.length > 0 && !covered)) {
+      if (needsMore || (areaMarkRef.current && !covered) || (layout.activeAgents.length > 0 && !covered)) {
         rafRef.current = requestAnimationFrame(loop);
       }
     };
@@ -3294,7 +3351,16 @@ export default function MaceCanvas({
       alive = false;
       cancelAnimationFrame(rafRef.current);
     };
-  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq, areaRequest, covered]);
+  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq, areaRequest, covered, glideSeq]);
+
+  useEffect(() => {
+    if (!sideways) return;
+    sideways.current.pan = (px) => {
+      targetCamRef.current = null;
+      camRef.current = { ...camRef.current, x: camRef.current.x - px / camRef.current.zoom };
+      renderFrame();
+    };
+  }, [sideways, renderFrame]);
 
   // Expose lightweight inspection hooks on window
   useEffect(() => {
@@ -3426,6 +3492,7 @@ export default function MaceCanvas({
           ? { id: cap.id, title: cap.node.title, reveal_at: cap.node.capsule?.reveal_at }
           : null;
       },
+      getCamera: () => ({ ...camRef.current, gliding: targetCamRef.current !== null }),
       setCamera: (patch: Partial<Camera>) => {
         targetCamRef.current = null;
         camRef.current = { ...camRef.current, ...patch };

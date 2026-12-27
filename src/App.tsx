@@ -27,7 +27,7 @@ import {
   ThalamusLogo,
 } from "./components/Icons";
 import FarView from "./components/FarView";
-import MaceCanvas, { MAX_ZOOM, MIN_ZOOM } from "./components/MaceCanvas";
+import MaceCanvas, { type AreaRequest, MAX_ZOOM, MIN_ZOOM, type Sideways } from "./components/MaceCanvas";
 import PulseWindow from "./components/PulseWindow";
 import TableView from "./components/TableView";
 import TaskWindow, { type OpenWindowState } from "./components/TaskWindow";
@@ -106,7 +106,8 @@ export default function App() {
   const [treesOnly, setTreesOnly] = useState(false);
   const [orderView, setOrderView] = useState(false); // prototype, off by default
   const [farView, setFarView] = useState(false); // prototype, off by default
-  const [areaReq, setAreaReq] = useState<{ ids: string[]; seq: number } | null>(null);
+  const [areaReq, setAreaReq] = useState<AreaRequest | null>(null);
+  const sidewaysRef = useRef<Sideways>({ x: 0, zoom: 1, pan: () => {}, onChange: null });
   const [zoomVal, setZoomVal] = useState(0.35);
   const [resetSeq, setResetSeq] = useState(0);
   const [zoomReq, setZoomReq] = useState<{ zoom: number; seq: number } | null>(null);
@@ -404,7 +405,6 @@ export default function App() {
   // Logo Home action: clears focus, filters, branch isolation & returns to full map overview
   const handleHomeReset = useCallback(() => {
     setViewMode("map");
-    setFarView(false);
     setSelectedId(null);
     setSelectedEdge(null);
     setIsolatedBranchRootId(null);
@@ -793,11 +793,13 @@ export default function App() {
           layout={layout}
           shown={farFilter}
           searchMatches={searchMatches}
-          onOpenGroup={(ids) => {
+          chosen={visibleGroups}
+          sideways={sidewaysRef}
+          onOpenGroup={(area) => {
             setFarView(false);
             setSelectedEdge(null);
             setSelectedId(null);
-            setAreaReq((r) => ({ ids, seq: (r?.seq ?? 0) + 1 }));
+            setAreaReq((r) => ({ ...area, seq: (r?.seq ?? 0) + 1 }));
           }}
         />
       )}
@@ -805,6 +807,7 @@ export default function App() {
         <MaceCanvas
           covered={farShown}
           areaRequest={areaReq}
+          sideways={sidewaysRef}
           layout={layout}
           viewKey={viewKey}
           selectedId={selectedId}
@@ -1093,12 +1096,12 @@ export default function App() {
             <button
               className={"hud-btn hud-svg-btn tip-wrap" + (farView ? " on" : "")}
               onClick={() => setFarView((v) => !v)}
-              aria-label="Far view"
+              aria-label="Statistics view"
               aria-pressed={farView}
             >
               <IconFar size={15} />
               <span className="hud-tip">
-                <span>Far View (groups: a project over a stretch of time)</span>
+                <span>Statistics (tasks of a project over a stretch of time)</span>
                 <kbd>S</kbd>
               </span>
             </button>

@@ -64,15 +64,16 @@ From far away and in tight places the marks are small: there the second ring is 
 Lines at a distance around a task repeat its form: a thin grey one means that it has children (the more children, the wider), a faint dashed one outside it that there are grandchildren, a dashed one around a task from elsewhere that a side relation brought it here, a breathing one that work goes on. Priority is `▲` in the title, not brightness.
 A search gives light to what it found and dims the rest, but never hides open work: in an open tree it stays fully lit and only finished tasks step back. A search that found only the picked task dims nothing in its tree.
 
-### Far view (prototype, off by default)
+### Statistics (an additional view, off by default)
 
-Press `S`, or the last button of the arrows group. `S` or `Esc` brings the map back as you left it. It only counts the tasks; the board stays as it is.
+Press `S`, or the last button of the arrows group. `S` or `Esc` brings the map back as you left it. It counts the tasks and does not replace the map; the board stays as it is.
 
-- A body is a group: the tasks of one project created in one stretch of time, a week or four weeks, whichever fits the window. The height is the date, as on the map; stretches without tasks are folded, the seam is dashed.
-- Each group says apart: needs a hand (terracotta), in work, open, waits, finished. The more tasks, the wider the body, though never narrower than its figures; the line at its bottom the share of finished ones. In a narrow column the finished number goes first, the marks of unfinished work always stay. The hint has all the numbers.
-- The foot shows the totals of each project. Projects with fewer than 10 tasks share the last column; a click opens them one by one.
-- A click on a group goes to its place on the map, a click on a name to the whole project. The wheel stretches the time, dragging moves it.
-- Search lights up the groups with what it found. The filters by project, status and branch count here too; links are not drawn.
+- The columns, their borders and the row of names are those of the map, where it stands at the moment: pressing `S` moves none of them. Drag sideways to go to other projects, press `0` to see all of them.
+- A body is the tasks of one project created in one stretch of time, a week or four weeks, whichever fits the window. The height is the date, as on the map; stretches without tasks are folded, the seam is dashed. The more tasks, the wider the body, though never narrower than its figures.
+- Each body says apart: needs a hand (terracotta), in work, open, waits, finished. In a narrow column the figures stand under each other; where there is no room for the numbers, the finished go first and the marks of unfinished work always stay. The hint has all the numbers. The line at the bottom of a body is the share of finished ones.
+- Above the names are the totals of each project.
+- A click on a body leads to the same project and the same dates on the map; a frame shows the place for a few seconds. A click on the totals leads to the whole project. The wheel stretches the time, dragging moves it.
+- Search lights up the bodies with what it found. The filters by project, status and branch count here too; links are not drawn.
 
 ### Order view (prototype, off by default)
 

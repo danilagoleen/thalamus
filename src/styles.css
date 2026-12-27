@@ -46,7 +46,7 @@ body,
   display: block;
 }
 
-/* Far view: lies over the map and its row of names, under the controls and windows */
+/* Far view: lies over the map; the row of project names of the map stays above it */
 .far-view {
   position: absolute;
   inset: 0;
@@ -54,26 +54,8 @@ body,
   user-select: none;
 }
 
-/* The far view names its own columns */
-.far-view ~ .mace-wrap .horizon-rail {
-  display: none;
-}
-
 .far-view canvas {
   display: block;
-}
-
-.far-back {
-  position: absolute;
-  top: 62px;
-  left: 72px;
-  padding: 4px 10px;
-  border: 1px solid #363a44;
-  border-radius: 6px;
-  background: #12141a;
-  color: #d5d8e0;
-  font-size: 11px;
-  cursor: pointer;
 }
 
 .far-hint {

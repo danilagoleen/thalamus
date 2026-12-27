@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LayoutNode, MaceLayout } from "../engine/maceLayout";
 import { drawMark, markLayers } from "../engine/nodeMark";
 import {
-  buildFarMap, cellStart, columnWidths, figuresFor, figureWidth, SMALL_KEY, stepFor, totalOf, UNFINISHED,
+  buildFarMap, cellStart, figureLines, figureWidth, LINE_H, linesWidth, stepFor, territoryBands, totalOf, UNFINISHED,
   type Column, type Figure, type Group, type State,
 } from "../engine/scaleGroups";
 import { ALERT } from "../status";
+import { type AreaRequest, RULER_W as RULER, type Sideways } from "./MaceCanvas";
 import StatusMark from "./StatusMark";
 
-const RULER = 72;
 const TOP = 62;
-const BOTTOM = 92;
-const RIGHT = 14;
+/** The row of names, the same as on the map */
+const NAMES = 40;
+/** The totals above the names: up to five lines */
+const TOTALS = 5 * LINE_H + 8;
+const BOTTOM = NAMES + TOTALS;
 const DAY_MS = 86_400_000;
 const MAX_STRETCH = 4;
 
@@ -28,25 +31,44 @@ const TONE: Record<State, string> = {
 
 const day = (ms: number) =>
   new Date(ms).toLocaleDateString("en", { month: "short", day: "2-digit", timeZone: "UTC" });
-const nameOf = (c: Column) => (c.key === SMALL_KEY ? `${c.projects.length} small` : c.key);
 
 type Props = {
   layout: MaceLayout;
   shown: (ln: LayoutNode) => boolean;
   searchMatches: Set<string> | null;
-  /** Leave the far view for the place of these tasks on the map. */
-  onOpenGroup: (ids: string[]) => void;
+  /** Projects chosen in the row of names; null: all */
+  chosen: Set<string> | null;
+  /** Where the map stands sideways: the columns stand under the same names. */
+  sideways: MutableRefObject<Sideways>;
+  /** Leave for the place of this group on the map; without dates: of the whole project. */
+  onOpenGroup: (area: Omit<AreaRequest, "seq">) => void;
 };
 type Hit = { col: Column; group: Group | null };
 
-/** Prototype: the whole board as groups, a project over a stretch of time. The height is the date of creation. */
-export default function FarView({ layout, shown, searchMatches, onOpenGroup }: Props) {
+/**
+ * Statistics over the map: how many tasks of each project were created in each stretch of time.
+ * The columns are the strips of the map, where it stands now; the height is the date of creation.
+ */
+export default function FarView({ layout, shown, searchMatches, chosen, sideways, onOpenGroup }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight });
-  const [small, setSmall] = useState(false);
+  const [at, setAt] = useState({ x: sideways.current.x, zoom: sideways.current.zoom });
   const [view, setView] = useState({ stretch: 1, scroll: 0 });
   const [hover, setHover] = useState<{ hit: Hit; x: number; y: number } | null>(null);
-  const dragRef = useRef<{ y: number; scroll: number; moved: boolean } | null>(null);
+  const dragRef = useRef<{ x: number; y: number; scroll: number; moved: boolean } | null>(null);
+
+  useEffect(() => {
+    const s = sideways.current;
+    const read = () => {
+      setAt({ x: s.x, zoom: s.zoom });
+      setHover(null);
+    };
+    s.onChange = read;
+    read();
+    return () => {
+      s.onChange = null;
+    };
+  }, [sideways]);
 
   useEffect(() => {
     const onResize = () => setSize({ w: window.innerWidth, h: window.innerHeight });
@@ -56,26 +78,29 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
 
   const room = Math.max(80, size.h - TOP - BOTTOM);
   const height = room * view.stretch;
-  const only = small ? "small" : "all";
-  const weeks = useMemo(() => buildFarMap(layout, 7, shown, only), [layout, shown, only]);
+  const weeks = useMemo(() => buildFarMap(layout, 7, shown), [layout, shown]);
   const step = stepFor(weeks.cells.length, height);
   const far = useMemo(
-    () => (step === 7 ? weeks : buildFarMap(layout, step, shown, only)),
-    [weeks, step, layout, shown, only],
+    () => (step === 7 ? weeks : buildFarMap(layout, step, shown)),
+    [weeks, step, layout, shown],
   );
 
+  const bands = useMemo(() => territoryBands(layout.countries, chosen), [layout, chosen]);
   const place = useMemo(() => {
-    const widths = columnWidths(far.columns.map((c) => totalOf(c.counts)), Math.max(100, size.w - RULER - RIGHT));
-    let x = RULER;
-    const cols = far.columns.map((col, i) => {
-      const at = { col, x, w: widths[i] };
-      x += widths[i];
-      return at;
+    const toX = (wx: number) => (wx - at.x) * at.zoom + (size.w + RULER) / 2;
+    const byKey = new Map(far.columns.map((c) => [c.key, c]));
+    // One scale of width for all bodies: the fullest one of every strip still fits into it
+    let perRoot = Infinity;
+    const cols = bands.map((b, i) => {
+      const x = toX(b.x0);
+      const w = toX(b.x1) - x;
+      const col = byKey.get(b.country.project) ?? null;
+      const most = col ? Math.max(...[...col.groups.values()].map((g) => g.ids.length)) : 0;
+      if (most) perRoot = Math.min(perRoot, Math.max(2, w - 6) / Math.sqrt(most));
+      return { col, x, w, even: i % 2 === 0 };
     });
-    let most = 1;
-    for (const c of far.columns) for (const g of c.groups.values()) most = Math.max(most, g.ids.length);
-    return { cols, row: height / Math.max(1, far.cells.length), most };
-  }, [far, size.w, height]);
+    return { cols: cols.filter((c) => c.x + c.w > RULER && c.x < size.w), row: height / Math.max(1, far.cells.length), perRoot };
+  }, [far, bands, at, size.w, height]);
 
   const up = layout.timeScale.direction === "up";
   const scroll = Math.max(0, Math.min(height - room, view.scroll));
@@ -85,13 +110,14 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
   );
 
   const hitAt = (x: number, y: number): Hit | null => {
-    const at = place.cols.find((c) => x >= c.x && x < c.x + c.w);
-    if (!at) return null;
-    if (y > size.h - BOTTOM) return { col: at.col, group: null };
+    if (x < RULER) return null;
+    const col = place.cols.find((c) => x >= c.x && x < c.x + c.w)?.col;
+    if (!col) return null;
+    if (y > size.h - BOTTOM) return { col, group: null };
     if (y < TOP) return null;
     const i = far.cells.findIndex((_, k) => Math.abs(rowMid(k) - y) <= place.row / 2);
-    const group = i < 0 ? undefined : at.col.groups.get(far.cells[i]);
-    return group ? { col: at.col, group } : null;
+    const group = i < 0 ? undefined : col.groups.get(far.cells[i]);
+    return group ? { col, group } : null;
   };
 
   useEffect(() => {
@@ -115,15 +141,38 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
       ctx.textAlign = align;
       ctx.fillText(s, x, y);
     };
-    const widthOf = (fs: Figure[]) => fs.reduce((a, f) => a + figureWidth(f), -3);
-    const figures = (fs: Figure[], cx: number, cy: number) => {
-      let x = cx - widthOf(fs) / 2;
-      for (const f of fs) {
-        drawMark(ctx, x + 4, cy, markLayers("code", MARK_OF[f.state], false, 4));
-        if (f.count !== null) text(String(f.count), x + 11, cy + 0.5, TONE[f.state], f.state === "done" ? "10px" : "600 10px");
-        x += figureWidth(f);
-      }
+    const figures = (lines: Figure[][], cx: number, cy: number) => {
+      lines.forEach((fs, i) => {
+        const y = cy + (i - (lines.length - 1) / 2) * LINE_H;
+        let x = cx - linesWidth([fs]) / 2;
+        for (const f of fs) {
+          drawMark(ctx, x + 4, y, markLayers("code", MARK_OF[f.state], false, 4));
+          if (f.count !== null) text(String(f.count), x + 11, y + 0.5, TONE[f.state], f.state === "done" ? "10px" : "600 10px");
+          x += figureWidth(f);
+        }
+      });
     };
+
+    // The same strips and borders as on the map
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(RULER, 0, w - RULER, h);
+    ctx.clip();
+    for (const { x, w: cw, even } of place.cols) {
+      if (even) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.017)";
+        ctx.fillRect(x, 0, cw, h);
+      }
+      ctx.strokeStyle = "rgba(210, 212, 218, 0.13)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 6]);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(x) + 0.5, 46);
+      ctx.lineTo(Math.round(x) + 0.5, h - 38);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
 
     ctx.save();
     ctx.beginPath();
@@ -132,7 +181,7 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
     far.cells.forEach((cell, i) => {
       const y = rowMid(i);
       if (y < TOP - place.row || y > h - BOTTOM + place.row) return;
-      text(day(cellStart(cell, far.step)), RULER - 12, y, "#7b7f8a", "10px", "right");
+      text(day(cellStart(cell, far.step)), RULER - 11, y, "#7b7f8a", "10px", "right");
       const next = far.cells[i + 1];
       const edge = y + (up ? -1 : 1) * place.row / 2;
       // Stretches without a single task are folded: the seam is dashed
@@ -142,24 +191,26 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
       ctx.setLineDash(gap ? [2, 5] : []);
       ctx.beginPath();
       ctx.moveTo(RULER, edge);
-      ctx.lineTo(w - RIGHT, edge);
+      ctx.lineTo(w, edge);
       ctx.stroke();
       ctx.setLineDash([]);
     });
 
-    const bodyH = Math.min(24, place.row - 3);
     const searching = Boolean(searchMatches && searchMatches.size > 0);
+    ctx.beginPath();
+    ctx.rect(RULER, 0, w - RULER, h);
+    ctx.clip();
     for (const { col, x, w: cw } of place.cols) {
+      if (!col) continue;
       const cx = x + cw / 2;
-      const max = cw - 6;
       for (const [cell, g] of col.groups) {
         const y = rowMid(far.cells.indexOf(cell));
-        if (y < TOP - bodyH || y > h - BOTTOM + bodyH) continue;
+        if (y < TOP - place.row || y > h - BOTTOM + place.row) continue;
         const found = searching && g.ids.some((id) => searchMatches!.has(id));
         const isHover = hover?.hit.group === g;
-        const fs = figuresFor(g.counts, max - 6);
-        // One scale of width for all columns; never wider than its column or narrower than its figures
-        const bw = Math.max(widthOf(fs) + 8, Math.min(max, 170 * Math.sqrt(g.ids.length / place.most)));
+        const lines = figureLines(g.counts, cw - 6, place.row - 10);
+        const bw = Math.min(cw - 2, Math.max(linesWidth(lines) + 6, place.perRoot * Math.sqrt(g.ids.length)));
+        const bodyH = Math.min(place.row - 3, lines.length * LINE_H + 8);
         ctx.globalAlpha = searching && !found ? 0.32 : 1;
         ctx.beginPath();
         ctx.roundRect(cx - bw / 2, y - bodyH / 2, bw, bodyH, 3);
@@ -169,36 +220,29 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
         ctx.lineWidth = found ? 1.6 : 1;
         ctx.stroke();
         ctx.fillStyle = "#5b606b";
-        ctx.fillRect(cx - bw / 2 + 2, y + bodyH / 2 - 2.5, ((bw - 4) * (g.counts.done + g.counts.closed)) / g.ids.length, 1.5);
-        figures(fs, cx, y - 0.5);
+        ctx.fillRect(cx - bw / 2 + 2, y + bodyH / 2 - 2.5, (Math.max(0, bw - 4) * (g.counts.done + g.counts.closed)) / g.ids.length, 1.5);
+        figures(lines, cx, y - 0.5);
         ctx.globalAlpha = 1;
       }
     }
     ctx.restore();
 
-    // The foot: totals and names
-    const foot = h - BOTTOM + 14;
+    // The foot: totals over all the time; the names below belong to the map
     ctx.strokeStyle = "rgba(255,255,255,0.14)";
     ctx.beginPath();
     ctx.moveTo(RULER, h - BOTTOM + 2);
-    ctx.lineTo(w - RIGHT, h - BOTTOM + 2);
+    ctx.lineTo(w, h - BOTTOM + 2);
     ctx.stroke();
-    text("all", RULER - 12, foot, "#7b7f8a", "10px", "right");
+    const foot = h - NAMES - TOTALS / 2;
+    text("all", RULER - 11, foot, "#7b7f8a", "10px", "right");
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(RULER, h - BOTTOM, w - RULER, BOTTOM);
+    ctx.clip();
     for (const { col, x, w: cw } of place.cols) {
-      const cx = x + cw / 2;
-      figures(figuresFor(col.counts, cw - 6), cx, foot);
-      const name = nameOf(col);
-      const on = hover?.hit.col === col;
-      if (name.length * 6.7 <= cw - 4) {
-        text(name, cx, foot + 20, on ? "#ffffff" : "#d5d8e0", "600 11px", "center");
-      } else {
-        ctx.save();
-        ctx.translate(cx + 5, foot + 13);
-        ctx.rotate(-0.72);
-        text(name.length > 13 ? `${name.slice(0, 12)}…` : name, 0, 0, on ? "#ffffff" : "#a9adb8", "10px", "right");
-        ctx.restore();
-      }
+      if (col) figures(figureLines(col.counts, cw - 4, TOTALS - 6), x + cw / 2, foot);
     }
+    ctx.restore();
   }, [size, far, place, rowMid, up, hover, searchMatches]);
 
   // React listens to the wheel passively, so preventDefault needs a listener of its own
@@ -208,56 +252,49 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       setHover(null);
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        sideways.current.pan(-e.deltaX);
+        return;
+      }
       setView((v) => {
         const stretch = Math.max(1, Math.min(MAX_STRETCH, v.stretch * Math.exp(-e.deltaY * 0.0022)));
         const from = Math.max(0, Math.min(room * v.stretch - room, v.scroll));
-        const at = (from + e.clientY - TOP) / v.stretch;
-        return { stretch, scroll: Math.max(0, Math.min(room * stretch - room, at * stretch - (e.clientY - TOP))) };
+        const under = (from + e.clientY - TOP) / v.stretch;
+        return { stretch, scroll: Math.max(0, Math.min(room * stretch - room, under * stretch - (e.clientY - TOP))) };
       });
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
-  }, [room]);
+  }, [room, sideways]);
 
   const open = ({ col, group }: Hit) => {
-    if (col.key === SMALL_KEY) {
-      setHover(null);
-      setSmall(true);
-      setView({ stretch: 1, scroll: 0 });
-      return;
-    }
-    onOpenGroup(group ? group.ids : [...col.groups.values()].flatMap((g) => g.ids));
+    onOpenGroup(
+      group
+        ? { project: col.key, ids: group.ids, from: cellStart(group.cell, far.step), to: cellStart(group.cell + 1, far.step) }
+        : { project: col.key, ids: [] },
+    );
   };
 
   const hit = hover?.hit;
   const counts = hit ? (hit.group ?? hit.col).counts : null;
-  const inside = useMemo(() => {
-    if (!hit || hit.col.key !== SMALL_KEY) return [];
-    const n = new Map<string, number>();
-    const ids = hit.group ? hit.group.ids : [...hit.col.groups.values()].flatMap((g) => g.ids);
-    for (const id of ids) {
-      const key = layout.byId.get(id)?.groupKey ?? "";
-      n.set(key, (n.get(key) ?? 0) + 1);
-    }
-    return [...n].sort((a, b) => b[1] - a[1]);
-  }, [hit, layout]);
-
   return (
     <div className="far-view">
       <canvas
         ref={canvasRef}
-        style={{ width: size.w, height: size.h, cursor: hit ? "pointer" : view.stretch > 1 ? "grab" : "default" }}
+        style={{ width: size.w, height: size.h, cursor: hit ? "pointer" : "grab" }}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
-          dragRef.current = { y: e.clientY, scroll, moved: false };
+          dragRef.current = { x: e.clientX, y: e.clientY, scroll, moved: false };
         }}
         onPointerMove={(e) => {
           const d = dragRef.current;
           if (d) {
-            if (Math.abs(e.clientY - d.y) > 3) d.moved = true;
+            if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 3) d.moved = true;
             if (d.moved) {
               setHover(null);
               setView((v) => ({ ...v, scroll: d.scroll - (e.clientY - d.y) }));
+              sideways.current.pan(e.clientX - d.x);
+              d.x = e.clientX;
             }
             return;
           }
@@ -267,23 +304,18 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
         onPointerUp={(e) => {
           const d = dragRef.current;
           dragRef.current = null;
-          const at = d && !d.moved ? hitAt(e.clientX, e.clientY) : null;
-          if (at) open(at);
+          const target = d && !d.moved ? hitAt(e.clientX, e.clientY) : null;
+          if (target) open(target);
         }}
         onPointerCancel={() => (dragRef.current = null)}
         onPointerLeave={() => setHover(null)}
       />
-      {small && (
-        <button className="far-back" onClick={() => setSmall(false)}>
-          ← all projects
-        </button>
-      )}
       {hit && counts && hover && (
         <div
           className="far-hint"
           style={{ left: Math.min(hover.x + 14, size.w - 250), top: Math.max(TOP, Math.min(hover.y + 14, size.h - 210)) }}
         >
-          <b>{nameOf(hit.col)}{hit.col.key === SMALL_KEY ? " projects" : ""}</b>
+          <b>{hit.col.key}</b>
           <span>
             {hit.group
               ? `${day(cellStart(hit.group.cell, far.step))} – ${day(cellStart(hit.group.cell + 1, far.step) - DAY_MS)}`
@@ -297,11 +329,7 @@ export default function FarView({ layout, shown, searchMatches, onOpenGroup }: P
               </span>
             ) : null,
           )}
-          {inside.slice(0, 5).map(([p, n]) => (
-            <span key={p}>{p} · {n}</span>
-          ))}
-          {inside.length > 5 && <span>and {inside.length - 5} more</span>}
-          <i>{hit.col.key === SMALL_KEY ? "click: these projects one by one" : "click: this place on the map"}</i>
+          <i>{hit.group ? "click: these dates of the project on the map" : "click: the project on the map"}</i>
         </div>
       )}
     </div>
