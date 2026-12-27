@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { kindAndWhy } from "../engine/nodeMark";
+import { kindWords } from "../engine/nodeMark";
+import { peopleOf } from "../engine/people";
 import type { MaceLayout } from "../engine/maceLayout";
 import { formatDateTime, formatDuration, parseTaskTime } from "../engine/time";
 import { colorOf } from "../status";
@@ -70,9 +71,11 @@ export default function TaskWindow({
   const status = String(t.status ?? ln?.node.status ?? "unknown");
   const title = String(t.title ?? ln?.node.title ?? win.id);
   const project = String(t.project_id ?? ln?.project ?? "");
-  const agent = String(t.assigned_to ?? ln?.node.assigned_to ?? "");
+  const people = peopleOf({
+    created_by: (t.created_by ?? ln?.node.created_by) as string | null | undefined,
+    assigned_to: (t.assigned_to ?? ln?.node.assigned_to) as string | null | undefined,
+  });
   const priority = t.priority ?? ln?.node.priority;
-  const kind = ln ? kindAndWhy(ln.node) : null;
   const resultClass = String(extra.result_class ?? ln?.node.result_class ?? "");
 
   const createdMs = parseTaskTime(String(t.created_at ?? ""), win.id) ?? ln?.createdMs ?? null;
@@ -178,9 +181,17 @@ export default function TaskWindow({
                 <span className="pill muted">P{String(priority)}</span>
               )}
               {project && <span className="pill">{project}</span>}
-              {agent && <span className="pill">{agent}</span>}
-              {kind?.why && <span className="pill muted">{kind.kind}, {kind.why}</span>}
+              {ln && <span className="pill muted">{kindWords(ln.node)}</span>}
               {resultClass && <span className="pill muted">{resultClass}</span>}
+            </div>
+
+            <div className="people">
+              <span>author</span>
+              <b>{people.author}</b>
+              <span>{createdMs ? `created ${formatDateTime(createdMs)}` : ""}</span>
+              <span>executor</span>
+              <b>{people.executor}</b>
+              <span />
             </div>
 
             {createdMs && (

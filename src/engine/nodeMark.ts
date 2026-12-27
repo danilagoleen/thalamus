@@ -46,15 +46,34 @@ export function searchIsOpen(hits: ReadonlySet<string> | null | undefined, focus
  */
 export type Kind = "media" | "code" | "life";
 
-type KindInput = Pick<TaskNode, "domain" | "tags" | "task_origin" | "source_files">;
+type KindInput = Pick<TaskNode, "domain" | "tags" | "task_origin" | "source_files" | "work_kind" | "work_kind_source">;
 
-/** `why` is null where the board says nothing and the common form stands. */
+const CHOSEN = "chosen by the author";
+const KINDS: readonly string[] = ["media", "code", "life"];
+
+/** The kind the author chose. The board also stored its own guesses for a while; those are not a choice. */
+function chosenKind(node: KindInput): Kind | null {
+  if (String(node.work_kind_source ?? "").trim().toLowerCase() !== "explicit") return null;
+  const kind = String(node.work_kind ?? "").trim().toLowerCase();
+  return KINDS.includes(kind) ? (kind as Kind) : null;
+}
+
+/** The author's choice, else derived here; `why` is null where the board says nothing and the common form stands. */
 export function kindAndWhy(node: KindInput): { kind: Kind; why: string | null } {
+  const chosen = chosenKind(node);
+  if (chosen) return { kind: chosen, why: CHOSEN };
   if ((node.tags ?? []).some((t) => String(t).trim().toLowerCase() === "life")) return { kind: "life", why: "by its tag" };
   if (node.task_origin === "media_profile") return { kind: "media", why: "by the task's profile" };
   if ((node.domain ?? "").trim().toLowerCase() !== "media") return { kind: "code", why: null };
   if (node.source_files) return { kind: "code", why: `by the files ${node.source_files}` };
   return { kind: "media", why: "by the board's subject" };
+}
+
+/** The kind in words: chosen by the author, or worked out by the app and from what. */
+export function kindWords(node: KindInput): string {
+  const { kind, why } = kindAndWhy(node);
+  if (why === CHOSEN) return `${kind}, ${why}`;
+  return `${kind}, derived ${why ?? "by default, the board says nothing"}`;
 }
 
 export const kindOf = (node: KindInput): Kind => kindAndWhy(node).kind;

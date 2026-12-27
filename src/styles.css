@@ -1124,6 +1124,26 @@ body,
   color: #c8d4df;
 }
 
+/* Who made the task and who does it: two lines, never one name without its word */
+.people {
+  display: grid;
+  grid-template-columns: max-content max-content 1fr;
+  gap: 2px 8px;
+  margin: 4px 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.people b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.float-body .people {
+  margin-bottom: 10px;
+}
+
 .life-strip {
   display: flex;
   align-items: center;

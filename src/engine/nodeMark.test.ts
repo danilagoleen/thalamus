@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import mapSource from "../components/MaceCanvas.tsx?raw";
 import { ALERT, STATUS_META } from "../status";
 import type { TaskNode } from "../types";
-import { drawArrow, drawContour, formPath, kindAndWhy, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pinPath, pointBefore, RINGS_FROM, roomAround, searchIsOpen, wearsPin, type Kind, type LightInput } from "./nodeMark";
+import { drawArrow, drawContour, formPath, kindAndWhy, kindOf, kindWords, markLayers, markRadius, nodeLight, PIN_TIP, pinPath, pointBefore, RINGS_FROM, roomAround, searchIsOpen, wearsPin, type Kind, type LightInput } from "./nodeMark";
 
 const base: LightInput = {
   isPicked: false, isHovered: false, hasFocus: false, inGroup: false,
@@ -66,6 +66,21 @@ describe("mark of a task", () => {
     expect(kindOf(edit)).toBe("media");
     expect(kindAndWhy({ domain: "harness", source_files: "changed" })).toEqual({ kind: "code", why: null });
     expect(new Set(kinds.map((k) => formPath(k, 6))).size).toBe(3);
+  });
+
+  it("the author's choice outranks every sign, a guess the board stored does not count", () => {
+    const signs = { domain: "media", tags: ["life"], task_origin: "media_profile", source_files: "changed" as const };
+    for (const kind of kinds) {
+      const chosen = { ...signs, work_kind: kind, work_kind_source: "explicit" };
+      expect(kindAndWhy(chosen)).toEqual({ kind, why: "chosen by the author" });
+      expect(kindWords(chosen)).toBe(`${kind}, chosen by the author`);
+    }
+    const old = { domain: "media", source_files: null };
+    for (const work_kind_source of ["evidence", "parent", null, undefined])
+      expect(kindAndWhy({ ...old, work_kind: "code", work_kind_source })).toEqual(kindAndWhy(old));
+    expect(kindAndWhy({ ...old, work_kind: "music", work_kind_source: "explicit" })).toEqual(kindAndWhy(old));
+    expect(kindWords(old)).toBe("media, derived by the board's subject");
+    expect(kindWords({ domain: "harness" })).toBe("code, derived by default, the board says nothing");
   });
 
   it("every step adds a ring and main is filled, in every form and at the size of the map", () => {

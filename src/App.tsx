@@ -935,7 +935,7 @@ export default function App() {
             >
               <IconRole size={15} />
               <span className="hud-tip">
-                <span>Group by Agent Role</span>
+                <span>Group by executor; where none is named, by author</span>
               </span>
             </button>
             <button

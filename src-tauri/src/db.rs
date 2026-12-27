@@ -373,8 +373,10 @@ pub fn tree(board: &Board) -> Result<Value, String> {
                 "result_class".to_string(),
                 result_class.map(Value::String).unwrap_or(Value::Null),
             );
-            let task_origin = parsed_extra.as_ref().and_then(|v| v.get("task_origin")).cloned();
-            row.insert("task_origin".to_string(), task_origin.unwrap_or(Value::Null));
+            for key in ["task_origin", "work_kind", "work_kind_source"] {
+                let value = parsed_extra.as_ref().and_then(|v| v.get(key)).cloned();
+                row.insert(key.to_string(), value.unwrap_or(Value::Null));
+            }
             row.insert("source_files".to_string(), source_evidence(parsed_extra.as_ref()));
             let capsule = extract_capsule(parsed_extra.as_ref());
             row.insert("tags".to_string(), Value::Array(tags));
@@ -945,7 +947,7 @@ mod tests {
         Connection::open(&path)
             .unwrap()
             .execute_batch(
-                "UPDATE tasks SET extra = '{\"task_origin\": \"media_profile\", \"allowed_paths\": [\"a.py\"]}' WHERE id = 'a';",
+                "UPDATE tasks SET extra = '{\"task_origin\": \"media_profile\", \"allowed_paths\": [\"a.py\"], \"work_kind\": \"life\", \"work_kind_source\": \"explicit\"}' WHERE id = 'a';",
             )
             .unwrap();
         let answer = tree(&open(path.to_str().unwrap()).unwrap()).unwrap();
@@ -953,8 +955,10 @@ mod tests {
         let root = nodes.iter().find(|n| n["id"] == "a").unwrap();
         assert_eq!(root["task_origin"], "media_profile");
         assert_eq!(root["source_files"], "named");
+        assert_eq!((&root["work_kind"], &root["work_kind_source"]), (&"life".into(), &"explicit".into()));
         let child = nodes.iter().find(|n| n["id"] == "b").unwrap();
         assert_eq!(child["source_files"], Value::Null);
+        assert_eq!((&child["work_kind"], &child["work_kind_source"]), (&Value::Null, &Value::Null));
     }
 
     #[test]

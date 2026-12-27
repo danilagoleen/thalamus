@@ -26,6 +26,9 @@ export type TaskNode = {
   task_origin?: string | null;
   /** program source among the files the work changed, or, when none are recorded, among those it was given */
   source_files?: "changed" | "named" | null;
+  work_kind?: string | null;
+  /** only "explicit" is the author's choice */
+  work_kind_source?: string | null;
   tags?: string[];
   has_pin?: boolean;
   preview?: string | null;

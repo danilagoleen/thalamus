@@ -42,7 +42,8 @@ import {
 import { anchorOf, carryOver, sameMap, settleBloom } from "../engine/liveMap";
 import { placeNames } from "../engine/nameRail";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
-import { drawArrow, drawContour, drawMark, kindAndWhy, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
+import { drawArrow, drawContour, drawMark, kindOf, kindWords, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
+import { peopleOf } from "../engine/people";
 import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
@@ -3881,7 +3882,7 @@ export default function MaceCanvas({
 
   const railClickTimerRef = useRef<number | null>(null);
   const hoveredNode = hoverId ? layout.byId.get(hoverId) ?? null : null;
-  const hoveredKind = hoveredNode ? kindAndWhy(hoveredNode.node) : null;
+  const hoveredPeople = hoveredNode ? peopleOf(hoveredNode.node) : null;
 
   return (
     <div className="mace-wrap" ref={wrapRef}>
@@ -4041,7 +4042,7 @@ export default function MaceCanvas({
           className="hover-hud"
           style={{
             left: Math.min(window.innerWidth - 316, hoverPos.x + 16),
-            top: Math.max(58, Math.min(window.innerHeight - 120, hoverPos.y - 12)),
+            top: Math.max(58, Math.min(window.innerHeight - 170, hoverPos.y - 12)),
           }}
         >
           <div className="hover-title">{titleOf(hoveredNode)}</div>
@@ -4052,10 +4053,16 @@ export default function MaceCanvas({
             <span style={{ color: colorOf(hoveredNode.node.status) }}>
               <StatusMark status={hoveredNode.node.status} node={hoveredNode.node} /> {hoveredNode.node.status}
             </span>
-            {hoveredKind?.why && <span>· {hoveredKind.kind}, {hoveredKind.why}</span>}
             <span>· {hoveredNode.project}</span>
-            {hoveredNode.node.assigned_to && <span>· {hoveredNode.node.assigned_to}</span>}
-            <span>· {formatDateTime(hoveredNode.createdMs)}</span>
+            <span>· {kindWords(hoveredNode.node)}</span>
+          </div>
+          <div className="people">
+            <span>author</span>
+            <b>{hoveredPeople?.author}</b>
+            <span>created {formatDateTime(hoveredNode.createdMs)}</span>
+            <span>executor</span>
+            <b>{hoveredPeople?.executor}</b>
+            <span />
           </div>
           {hoveredNode.node.preview && (
             <div className="hover-preview">{clipLabel(hoveredNode.node.preview, 110)}</div>

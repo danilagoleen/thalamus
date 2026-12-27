@@ -40,9 +40,9 @@ The form says what the task is about, the inside says how far it is.
 
 | Form | Task |
 |---|---|
-| circle | media: made with the media profile, or domain `media` and no program source among its files |
-| diagonal almond | life: the task carries the tag `life` |
-| square | code, also a tool for media (its files are program source), and everything the board does not mark |
+| circle | media: the author chose it, or, with nothing chosen, made with the media profile, or domain `media` and no program source among its files |
+| diagonal almond | life: the author chose it, or the task carries the tag `life` |
+| square | code: the author chose it; also a tool for media (its files are program source), and everything the board does not mark |
 
 | Inside | State |
 |---|---|
@@ -54,7 +54,9 @@ The form says what the task is about, the inside says how far it is.
 | empty, dashed outline | waits for a time, a condition or a word (`hold`, `blocked`) |
 | cross | closed without work, the same for all forms |
 
-Whether the work was closed with a commit does not matter: edits and renders are kept in Git too. The files are those the work changed; when none are recorded, those it was given. The preview and the task window say what the kind was read from: "media, by the board's subject" is the weakest sign, there no file was found that says more.
+Whether the work was closed with a commit does not matter: edits and renders are kept in Git too. The files are those the work changed; when none are recorded, those it was given. The preview and the task window say where the kind comes from: "chosen by the author" is a word on the board and outranks everything else, "derived ..." was worked out by the app from what is named after it. "Derived by the board's subject" is the weakest sign, there no file was found that says more. A kind the board once guessed by itself does not count as chosen.
+
+The preview and the task window name the author of a task with the time of its creation, and the executor on a line of its own. An author the board does not know is "unknown" and is never guessed.
 
 A form drawn out into a point below, like a mark on a map, means that the task is pinned; from far away it is a long triangle pointing down. The lines around a pinned task run down into a point too, and the line of its children is stronger. Open arrowheads belong to the lines of order. Four corners stand around the task you picked.
 From far away and in tight places the marks are small: there the second ring is one thick ring and the third one leaves only a dot of ground in the middle. The lists, cards and windows use the same marks; a status without a task is drawn as a square.
