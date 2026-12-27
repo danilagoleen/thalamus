@@ -39,7 +39,8 @@ import {
   formatShortDate,
   HOUR_MS,
 } from "../engine/time";
-import { anchorOf, carryOver, settleBloom } from "../engine/liveMap";
+import { anchorOf, carryOver, sameMap, settleBloom } from "../engine/liveMap";
+import { placeNames } from "../engine/nameRail";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
 import { drawArrow, drawContour, drawMark, kindAndWhy, kindOf, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
 import StatusMark from "./StatusMark";
@@ -604,18 +605,18 @@ export default function MaceCanvas({
     const last = settledRef.current;
     settledRef.current = { layout, viewKey };
     if (last?.layout === layout) return;
+    const pickedId = selectedEdge
+      ? selectedEdge.kind === "parent"
+        ? selectedEdge.parentId
+        : selectedEdge.edge.source_id
+      : selectedId;
     if (last && last.viewKey === viewKey) {
       const cam = camRef.current;
-      const picked = selectedEdge
-        ? selectedEdge.kind === "parent"
-          ? selectedEdge.parentId
-          : selectedEdge.edge.source_id
-        : selectedId;
       const shift = carryOver(
         last.layout,
         layout,
         displayPosRef.current,
-        anchorOf(last.layout, layout, picked, cam),
+        anchorOf(last.layout, layout, pickedId, cam),
       );
       if (shift.x || shift.y) {
         camRef.current = { ...cam, x: cam.x + shift.x, y: cam.y + shift.y };
@@ -623,6 +624,13 @@ export default function MaceCanvas({
         if (target) targetCamRef.current = { ...target, x: target.x + shift.x, y: target.y + shift.y };
       }
       return;
+    }
+    // Same board, grouping and direction (a time fold or one branch opened or closed): the map is laid
+    // out anew and may be narrower or wider, so the camera goes along with the task under the eye.
+    if (last && sameMap(last.viewKey, viewKey)) {
+      const cam = camRef.current;
+      const shift = carryOver(last.layout, layout, new Map(), anchorOf(last.layout, layout, pickedId, cam));
+      camRef.current = { ...cam, x: cam.x + shift.x, y: cam.y + shift.y };
     }
     displayPosRef.current.clear();
     hysteresisRef.current = createLabelHysteresisState();
@@ -900,119 +908,64 @@ export default function MaceCanvas({
         else inView.push(entry);
       }
 
-      // Pack up to 2 highest-signal off-screen left markers cleanly at left edge with directional ‹ arrows
-      let leftEdgeEnd = leftReserve;
-      const maxEdge = w < 1340 ? 2 : 3;
-      const shownLeftSet = new Set(
-        [...offLeft]
-          .sort((a, b) => b.count - a.count)
-          .slice(0, maxEdge)
-          .map((e) => e.project),
+      const put = (e: RailEntry, x: number | undefined) => {
+        e.el.style.opacity = x === undefined ? "0" : "";
+        e.el.style.pointerEvents = x === undefined ? "none" : "auto";
+        if (x !== undefined) e.el.style.transform = `translate3d(${Math.round(x)}px, 0, 0)`;
+        // The notch on the name stands exactly under its trunk.
+        if (x !== undefined) e.el.style.setProperty("--trunk", `${Math.round(e.scx) - Math.round(x)}px`);
+      };
+
+      // Trees on the screen come first: each name covers the tick of its own trunk or is left out.
+      const places = placeNames(
+        inView.map((e) => ({
+          key: e.project,
+          count: e.count,
+          trunk: e.scx,
+          width: e.btnW,
+          picked: visibleProjects?.has(e.project),
+        })),
+        leftReserve + 4,
+        railW - 4,
       );
-      const shownLeft = offLeft.filter((e) => shownLeftSet.has(e.project));
-      for (const e of offLeft) {
-        railEdgeMapRef.current.set(e.project, "left");
-        if (!shownLeftSet.has(e.project)) {
-          e.el.style.opacity = "0";
-          e.el.style.pointerEvents = "none";
-        }
-      }
-      for (const e of shownLeft) {
-        e.el.style.transform = `translate3d(${Math.round(leftEdgeEnd)}px, 0, 0)`;
-        e.el.style.opacity = "";
-        e.el.style.pointerEvents = "auto";
-        leftEdgeEnd += e.btnW + 6;
-      }
-
-      // Pack up to 2-3 highest-signal off-screen right markers cleanly at right edge with directional › arrows
-      let rightEdgeStart = railW;
-      const shownRightSet = new Set(
-        [...offRight]
-          .sort((a, b) => b.count - a.count)
-          .slice(0, maxEdge)
-          .map((e) => e.project),
-      );
-      const shownRight = offRight.filter((e) => shownRightSet.has(e.project));
-      for (const e of offRight) {
-        railEdgeMapRef.current.set(e.project, "right");
-        if (!shownRightSet.has(e.project)) {
-          e.el.style.opacity = "0";
-          e.el.style.pointerEvents = "none";
-        }
-      }
-      for (let i = shownRight.length - 1; i >= 0; i--) {
-        const e = shownRight[i];
-        rightEdgeStart -= e.btnW;
-        e.el.style.transform = `translate3d(${Math.round(rightEdgeStart)}px, 0, 0)`;
-        e.el.style.opacity = "";
-        e.el.style.pointerEvents = "auto";
-        rightEdgeStart -= 6;
-      }
-
-      // Position in-view territories on one crisp straight line centered on each column's trunkX.
-      // If the inner zone is tighter than all in-view pills combined, drop smallest-count 1-2 task territories first
-      // so major projects NEVER collide or clip!
-      const zoneL = leftEdgeEnd + (leftEdgeEnd > 0 ? 8 : 4);
-      const zoneR = rightEdgeStart - (rightEdgeStart < railW ? 8 : 4);
-      const gap = 6;
-      const availW = Math.max(0, zoneR - zoneL);
-
-      const keptInView = [...inView];
-      const totalWidthOf = (arr: RailEntry[]) =>
-        arr.reduce((sum, e) => sum + e.btnW, 0) + Math.max(0, arr.length - 1) * gap;
-
-      const droppedInView = new Set<string>();
-      while (keptInView.length > 1 && totalWidthOf(keptInView) > availW) {
-        // Drop lowest-count territory (preserving active filter targets!)
-        let dropIdx = -1;
-        let minScore = Infinity;
-        for (let i = 0; i < keptInView.length; i++) {
-          const item = keptInView[i];
-          const isPinnedActive = visibleProjects?.has(item.project) ? 10_000 : 0;
-          const score = item.count + isPinnedActive;
-          if (score < minScore) {
-            minScore = score;
-            dropIdx = i;
-          }
-        }
-        if (dropIdx < 0) break;
-        droppedInView.add(keptInView[dropIdx].project);
-        keptInView.splice(dropIdx, 1);
-      }
-
+      let firstX = railW;
+      let lastX = leftReserve;
       for (const e of inView) {
         railEdgeMapRef.current.set(e.project, "in");
-        if (droppedInView.has(e.project)) {
-          e.el.style.opacity = "0";
-          e.el.style.pointerEvents = "none";
-        }
+        const x = places.get(e.project);
+        put(e, x);
+        if (x === undefined) continue;
+        firstX = Math.min(firstX, x);
+        lastX = Math.max(lastX, x + e.btnW);
       }
 
-      if (keptInView.length > 0) {
-        const xs = keptInView.map((e) => Math.max(zoneL, Math.min(zoneR - e.btnW, e.scx - e.btnW * 0.5)));
-        for (let i = 1; i < keptInView.length; i++) {
-          const minX = xs[i - 1] + keptInView[i - 1].btnW + gap;
-          if (xs[i] < minX) xs[i] = minX;
+      // Up to 2-3 of the largest projects off the screen take what is left at the ends, with ‹ › arrows.
+      const maxEdge = w < 1340 ? 2 : 3;
+      const fitEdge = (off: RailEntry[], room: number): Set<string> => {
+        const shown = new Set<string>();
+        for (const e of [...off].sort((a, b) => b.count - a.count).slice(0, maxEdge)) {
+          if (e.btnW + 6 > room) break;
+          room -= e.btnW + 6;
+          shown.add(e.project);
         }
-        const last = keptInView.length - 1;
-        if (xs[last] + keptInView[last].btnW > zoneR) {
-          xs[last] = zoneR - keptInView[last].btnW;
-          for (let i = last - 1; i >= 0; i--) {
-            const maxX = xs[i + 1] - keptInView[i].btnW - gap;
-            if (xs[i] > maxX) xs[i] = maxX;
-          }
-        }
-        for (let i = 0; i < keptInView.length; i++) {
-          const e = keptInView[i];
-          if (xs[i] < zoneL - 1 || xs[i] + e.btnW > zoneR + 1) {
-            e.el.style.opacity = "0";
-            e.el.style.pointerEvents = "none";
-          } else {
-            e.el.style.transform = `translate3d(${Math.round(xs[i])}px, 0, 0)`;
-            e.el.style.opacity = "";
-            e.el.style.pointerEvents = "auto";
-          }
-        }
+        return shown;
+      };
+      const shownLeft = fitEdge(offLeft, firstX - leftReserve);
+      let x = leftReserve;
+      for (const e of offLeft) {
+        railEdgeMapRef.current.set(e.project, "left");
+        const shown = shownLeft.has(e.project);
+        put(e, shown ? x : undefined);
+        if (shown) x += e.btnW + 6;
+      }
+      const shownRight = fitEdge(offRight, railW - Math.max(lastX, x));
+      x = railW;
+      for (const e of [...offRight].reverse()) {
+        railEdgeMapRef.current.set(e.project, "right");
+        const shown = shownRight.has(e.project);
+        if (shown) x -= e.btnW;
+        put(e, shown ? x : undefined);
+        if (shown) x -= 6;
       }
     },
     [layout, visibleProjects],

@@ -25,7 +25,9 @@ one. The writers of the board never wait for it.
   whole record, with people, dates, commit, pin, letters and debrief.
 - **Click the time ruler**: everything that happened around that moment.
 - **Click a zigzag**: a gap without tasks unfolds or folds.
-- The project names above filter (click) and focus (double click).
+- The project names at the bottom filter (click) and focus (double click). A name stands
+  under its own tree, and the notch on it points to the trunk. Far out, where the names do
+  not all fit, the smallest projects go without one; come closer and they get theirs.
 - While agents write to the board, the map stands still: a new task appears at its
   parent, the others keep their places.
 - `?` lists the keys.

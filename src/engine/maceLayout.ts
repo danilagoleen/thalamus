@@ -634,7 +634,7 @@ export function buildMaceLayout(
     groupBy?: GroupMode;
     nowMs?: number;
     semanticPairs?: SemanticPair[];
-    /** The layout on the screen: territories keep their order and place on a live re-read. */
+    /** The layout on the screen: territories keep their order, on a live re-read also their place. */
     previous?: MaceLayout;
     /** The time axis is the same too, so every task that kept its parent keeps its X. */
     sameView?: boolean;
@@ -1351,8 +1351,11 @@ export function buildMaceLayout(
       if (rx + 24 > maxRelX) maxRelX = rx + 24;
     }
 
-    // A trunk stays put while its territory still fits; only a real collision pushes it to the right.
+    // On a live re-read a trunk stays put while its territory still fits; only a real collision pushes
+    // it to the right. Another view is laid out anew: a view that needs more width (a time fold around
+    // a task, one branch alone) would otherwise leave its gaps on the map for good.
     const fits =
+      opts.sameView &&
       oldRegion &&
       (countryRegions.length === 0 ||
         oldRegion.trunkX + minRelX >= countryRegions[countryRegions.length - 1].x1 + COUNTRY_GAP / 4);

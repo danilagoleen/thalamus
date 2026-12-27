@@ -624,6 +624,19 @@ body,
   z-index: 16;
 }
 
+/* A notch at the trunk of the project: says whose tree the name belongs to when names stand close. */
+.hz-item[data-edge="in"]::before {
+  content: "";
+  position: absolute;
+  left: clamp(3px, var(--trunk, 50%), calc(100% - 3px));
+  top: -5px;
+  width: 1px;
+  height: 7px;
+  margin-left: -0.5px;
+  background: rgba(238, 242, 252, 0.85);
+  pointer-events: none;
+}
+
 .horizon-rail::before {
   content: "";
   position: absolute;

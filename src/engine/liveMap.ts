@@ -87,6 +87,12 @@ export function needsPairs(prev: TaskNode[], next: TaskNode[]): boolean {
 
 export type Point = { x: number; y: number };
 
+/** Two view keys of one board that differ only in folds: grouping and time direction are the same. */
+export function sameMap(a: string, b: string): boolean {
+  const [x, y] = [JSON.parse(a), JSON.parse(b)];
+  return [0, 1, 2].every((i) => x[i] === y[i]);
+}
+
 /** The task that has to stay where the eye is: the picked one, else the one nearest to the centre. */
 export function anchorOf(
   prev: MaceLayout,

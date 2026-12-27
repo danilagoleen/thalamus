@@ -234,7 +234,18 @@ A new territory joins at the right end.
 
 **A full new layout** is made only when a board is opened or X-grouping changes. Changing the time
 view (direction, folds, focus fold, an isolated branch) keeps the order of the territories and
-seats the tasks anew. So after a day of live work the map can differ from the one a fresh start gives.
+seats tasks and trunks anew; the camera goes along with the picked task, else with the one nearest
+to the middle. So after a day of live work the map can differ from the one a fresh start gives.
+
+Until 1.2.4 a trunk also kept its place over a change of view. A focus fold needs more width, so
+opening and closing one branch left its gaps on the map: 29 990 units became 62 469 on the live board
+of 27.12, CUT to HARNESS 1 692 became 11 256, and the projects no longer fitted the screen.
+
+**Names in the bottom strip** (`engine/nameRail.ts`): a name covers the tick of its own trunk or is
+left out, larger projects first. Until 1.2.4 a full strip pushed the names in a chain, and HARNESS
+stood hundreds of pixels away from its tree. Names of projects off the screen get what is left at the ends.
+
+Open point of the marks: life (almond) with a pin reads as an unclear figure, left for later polish.
 
 Commands that read the board run beside the main thread. An older answer never replaces a newer
 one: `BoardReads` in the UI, `Ticket` in `db.rs`.

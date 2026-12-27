@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Edge, TaskNode } from "../types";
-import { anchorOf, BoardReads, carryOver, edgeKey, mergeRows, needsPairs, nodeKey, settleBloom, type Point } from "./liveMap";
+import { anchorOf, BoardReads, carryOver, edgeKey, mergeRows, needsPairs, nodeKey, sameMap, settleBloom, type Point } from "./liveMap";
 import { buildMaceLayout, computeFocusBloomTargets, type MaceLayout } from "./maceLayout";
 
 const T0 = Date.parse("2026-11-01T00:00:00Z");
@@ -202,6 +202,26 @@ describe("a real change moves only what it concerns", () => {
     const b = buildMaceLayout(list, edges, { direction: "up", foldGaps: false, nowMs: NOW, previous: a, sameView: false });
     expect(b.countries.map((c) => c.project)).toEqual(a.countries.map((c) => c.project));
   });
+
+  it("a wide view leaves no gaps behind: closed again, the map is as compact as before", () => {
+    const view = (previous: MaceLayout, focusFoldTimestampsMs?: number[]) =>
+      buildMaceLayout(nodes, edges, { direction: "up", foldGaps: true, nowMs: NOW, previous, sameView: false, focusFoldTimestampsMs });
+    const born = a.nodes.slice(0, 2).map((n) => n.createdMs);
+    const open = view(a, born);
+    const width = (l: MaceLayout) => l.countries[l.countries.length - 1].x1 - l.countries[0].x0;
+    expect(width(open)).toBeGreaterThan(width(a) + 200);
+    const closed = view(open);
+    expect(closed.countries.map((c) => [c.project, c.trunkX])).toEqual(a.countries.map((c) => [c.project, c.trunkX]));
+  });
+});
+
+it("folds keep the map, another board, grouping or time direction does not", () => {
+  const key = (seq: number, by: string, dir: string, fold: boolean) => JSON.stringify([seq, by, dir, fold, [], null, null]);
+  const k = key(1, "project", "up", true);
+  expect(sameMap(k, key(1, "project", "up", false))).toBe(true);
+  for (const other of [key(2, "project", "up", true), key(1, "role", "up", true), key(1, "project", "down", true)]) {
+    expect(sameMap(k, other)).toBe(false);
+  }
 });
 
 describe("the picture stays under the eye", () => {
