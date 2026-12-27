@@ -64,9 +64,19 @@ From far away and in tight places the marks are small: there the second ring is 
 Lines at a distance around a task repeat its form: a thin grey one means that it has children (the more children, the wider), a faint dashed one outside it that there are grandchildren, a dashed one around a task from elsewhere that a side relation brought it here, a breathing one that work goes on. Priority is `▲` in the title, not brightness.
 A search gives light to what it found and dims the rest, but never hides open work: in an open tree it stays fully lit and only finished tasks step back. A search that found only the picked task dims nothing in its tree.
 
+### Far view (prototype, off by default)
+
+Press `S`, or the last button of the arrows group. `S` or `Esc` brings the map back as you left it. It only counts the tasks; the board stays as it is.
+
+- A body is a group: the tasks of one project created in one stretch of time, a week or four weeks, whichever fits the window. The height is the date, as on the map; stretches without tasks are folded, the seam is dashed.
+- Each group says apart: needs a hand (terracotta), in work, open, waits, finished. The more tasks, the wider the body, though never narrower than its figures; the line at its bottom the share of finished ones. In a narrow column the finished number goes first, the marks of unfinished work always stay. The hint has all the numbers.
+- The foot shows the totals of each project. Projects with fewer than 10 tasks share the last column; a click opens them one by one.
+- A click on a group goes to its place on the map, a click on a name to the whole project. The wheel stretches the time, dragging moves it.
+- Search lights up the groups with what it found. The filters by project, status and branch count here too; links are not drawn.
+
 ### Order view (prototype, off by default)
 
-Press `O`, or the last button of the arrows group. It changes only the picture; the board and the main map stay as they are.
+Press `O`, or the button before the last in the arrows group. It changes only the picture; the board and the main map stay as they are.
 
 - With a task in focus, height means order and not date: what must come first stands below. The solid arrows go up, from the earlier task to the one that waits for it.
 - Order comes only from `depends_on` and `next_after`, never from a status. The board writes them in opposite directions: `A depends_on B` puts B below, `A next_after B` puts A below.

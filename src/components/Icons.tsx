@@ -255,6 +255,17 @@ export function IconOrder({ size = 15, className }: IconProps) {
   );
 }
 
+/** Far view: bodies of different width over each other */
+export function IconFar({ size = 15, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="4.5" y="2.4" width="7" height="2.6" rx="0.8" />
+      <rect x="2" y="6.7" width="12" height="2.6" rx="0.8" />
+      <rect x="5.6" y="11" width="4.8" height="2.6" rx="0.8" />
+    </svg>
+  );
+}
+
 /** Quiet Help / Canvas Gestures icon (?) */
 export function IconHelp({ size = 14, className }: IconProps) {
   return (

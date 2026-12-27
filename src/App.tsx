@@ -13,6 +13,7 @@ import {
   IconFolder,
   IconHelp,
   IconMap,
+  IconFar,
   IconOrder,
   IconPins,
   IconProject,
@@ -25,6 +26,7 @@ import {
   IconTrees,
   ThalamusLogo,
 } from "./components/Icons";
+import FarView from "./components/FarView";
 import MaceCanvas, { MAX_ZOOM, MIN_ZOOM } from "./components/MaceCanvas";
 import PulseWindow from "./components/PulseWindow";
 import TableView from "./components/TableView";
@@ -37,6 +39,7 @@ import {
   collectLineageTimestamps,
   getNodeSiblings,
   type GroupMode,
+  type LayoutNode,
   type MaceLayout,
   type SelectedEdge,
 } from "./engine/maceLayout";
@@ -102,6 +105,8 @@ export default function App() {
   const [showEdges, setShowEdges] = useState(true);
   const [treesOnly, setTreesOnly] = useState(false);
   const [orderView, setOrderView] = useState(false); // prototype, off by default
+  const [farView, setFarView] = useState(false); // prototype, off by default
+  const [areaReq, setAreaReq] = useState<{ ids: string[]; seq: number } | null>(null);
   const [zoomVal, setZoomVal] = useState(0.35);
   const [resetSeq, setResetSeq] = useState(0);
   const [zoomReq, setZoomReq] = useState<{ zoom: number; seq: number } | null>(null);
@@ -399,6 +404,7 @@ export default function App() {
   // Logo Home action: clears focus, filters, branch isolation & returns to full map overview
   const handleHomeReset = useCallback(() => {
     setViewMode("map");
+    setFarView(false);
     setSelectedId(null);
     setSelectedEdge(null);
     setIsolatedBranchRootId(null);
@@ -425,6 +431,7 @@ export default function App() {
     setSelectedEdge(null);
     setSelectedId(rootId);
     setViewMode("map");
+    setFarView(false);
     setUnfoldedIds((prev) => new Set(prev).add(rootId));
     setFitBranchReq((r) => ({ rootId, seq: (r?.seq ?? 0) + 1 }));
   }, []);
@@ -438,6 +445,7 @@ export default function App() {
       }
       setSelectedId(rootId);
       setViewMode("map");
+      setFarView(false);
       setFitBranchReq((r) => ({ rootId, seq: (r?.seq ?? 0) + 1 }));
       return rootId;
     });
@@ -492,6 +500,12 @@ export default function App() {
     });
   }, []);
 
+  // A request for a zoom is a request for the map
+  const zoomTo = useCallback((zoom: number) => {
+    setFarView(false);
+    setZoomReq((r) => ({ zoom, seq: (r?.seq ?? 0) + 1 }));
+  }, []);
+
   // Jump camera to a node and record trail
   const jumpToNode = useCallback(
     (id: string) => {
@@ -501,6 +515,7 @@ export default function App() {
       setSelectedEdge(null);
       setSelectedId(id);
       setViewMode("map");
+      setFarView(false);
       setFocusReq((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
     },
     [selectedId],
@@ -519,6 +534,7 @@ export default function App() {
       const target = prev[prev.length - 1];
       setSelectedEdge(null);
       setSelectedId(target);
+      setFarView(false);
       setFocusReq((r) => ({ id: target, seq: (r?.seq ?? 0) + 1 }));
       return prev.slice(0, -1);
     });
@@ -573,6 +589,15 @@ export default function App() {
     }
   }, []);
 
+  const farShown = farView && viewMode === "map";
+  const farFilter = useCallback(
+    (ln: LayoutNode) =>
+      (!visibleGroups || visibleGroups.has(ln.groupKey)) &&
+      (!statusFilter || ln.node.status === statusFilter) &&
+      (!isolatedBranchRootId || ln.rootId === isolatedBranchRootId),
+    [visibleGroups, statusFilter, isolatedBranchRootId],
+  );
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -617,6 +642,10 @@ export default function App() {
           setPulseOpen(false);
           return;
         }
+        if (farShown) {
+          setFarView(false);
+          return;
+        }
         if (isolatedBranchRootId) {
           setIsolatedBranchRootId(null);
           setResetSeq((s) => s + 1);
@@ -632,11 +661,11 @@ export default function App() {
       if (e.key === "0") {
         handleHomeReset();
       } else if (e.key === "1") {
-        setZoomReq((r) => ({ zoom: 0.25, seq: (r?.seq ?? 0) + 1 }));
+        zoomTo(0.25);
       } else if (e.key === "2") {
-        setZoomReq((r) => ({ zoom: 0.78, seq: (r?.seq ?? 0) + 1 }));
+        zoomTo(0.78);
       } else if (e.key === "3") {
-        setZoomReq((r) => ({ zoom: 1.65, seq: (r?.seq ?? 0) + 1 }));
+        zoomTo(1.65);
       } else if (e.key.toLowerCase() === "g") {
         handleToggleAllGaps();
       } else if (e.key.toLowerCase() === "t") {
@@ -647,6 +676,8 @@ export default function App() {
         setTreesOnly((v) => !v);
       } else if (e.key.toLowerCase() === "o") {
         setOrderView((v) => !v);
+      } else if (e.key.toLowerCase() === "s" && viewMode === "map") {
+        setFarView((v) => !v);
       } else if (e.key.toLowerCase() === "a") {
         cycleActiveAgent();
       } else if (e.key.toLowerCase() === "p") {
@@ -724,6 +755,8 @@ export default function App() {
     handleHomeReset,
     handleToggleAllGaps,
     cycleActiveAgent,
+    farShown,
+    viewMode,
   ]);
 
   const toggleGroupChip = (key: string) => {
@@ -749,14 +782,29 @@ export default function App() {
   const handleSliderChange = (raw: number) => {
     const z = sliderToZoom(raw);
     setZoomVal(z);
-    setZoomReq((r) => ({ zoom: z, seq: (r?.seq ?? 0) + 1 }));
+    zoomTo(z);
   };
 
   return (
     <div className="app-root">
       {/* Full-bleed 100% Canvas or Table */}
+      {farShown && (
+        <FarView
+          layout={layout}
+          shown={farFilter}
+          searchMatches={searchMatches}
+          onOpenGroup={(ids) => {
+            setFarView(false);
+            setSelectedEdge(null);
+            setSelectedId(null);
+            setAreaReq((r) => ({ ids, seq: (r?.seq ?? 0) + 1 }));
+          }}
+        />
+      )}
       {viewMode === "map" ? (
         <MaceCanvas
+          covered={farShown}
+          areaRequest={areaReq}
           layout={layout}
           viewKey={viewKey}
           selectedId={selectedId}
@@ -1040,6 +1088,18 @@ export default function App() {
               <span className="hud-tip">
                 <span>Order View (in focus, height is order, not date)</span>
                 <kbd>O</kbd>
+              </span>
+            </button>
+            <button
+              className={"hud-btn hud-svg-btn tip-wrap" + (farView ? " on" : "")}
+              onClick={() => setFarView((v) => !v)}
+              aria-label="Far view"
+              aria-pressed={farView}
+            >
+              <IconFar size={15} />
+              <span className="hud-tip">
+                <span>Far View (groups: a project over a stretch of time)</span>
+                <kbd>S</kbd>
               </span>
             </button>
           </div>

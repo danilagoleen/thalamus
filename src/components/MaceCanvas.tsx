@@ -71,6 +71,10 @@ type Props = {
   isolatedBranchRootId: string | null;
   showEdges: boolean;
   orderView: boolean;
+  /** Another view lies over the map: it stays as it is, but is not drawn. */
+  covered?: boolean;
+  /** Show the place of these tasks, choosing none of them. */
+  areaRequest?: { ids: string[]; seq: number } | null;
   unfoldedIds: Set<string>;
   foldedIds: Set<string>;
   onSelectNode: (id: string | null) => void;
@@ -363,6 +367,8 @@ export default function MaceCanvas({
   isolatedBranchRootId,
   showEdges,
   orderView,
+  covered = false,
+  areaRequest,
   unfoldedIds,
   foldedIds,
   onSelectNode,
@@ -853,6 +859,13 @@ export default function MaceCanvas({
   );
 
   // Helper to smoothly frame or glide to a project territory from the Horizon Rail (2× click or off-screen arrow click)
+  const areaSeqRef = useRef(areaRequest?.seq ?? 0);
+  useEffect(() => {
+    if (!areaRequest || areaRequest.seq === areaSeqRef.current) return;
+    areaSeqRef.current = areaRequest.seq;
+    frameIds(areaRequest.ids, 0.92);
+  }, [areaRequest, frameIds]);
+
   const frameCountry = useCallback(
     (project: string, preserveZoom = false) => {
       const reg = layout.countryByProject.get(project);
@@ -982,7 +995,7 @@ export default function MaceCanvas({
 
   const renderFrame = useCallback(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || covered) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -3130,6 +3143,7 @@ export default function MaceCanvas({
     focusBloom,
     orderBloom,
     orderView,
+    covered,
     titleOf,
     activeFocusId,
     activeEdge,
@@ -3271,7 +3285,7 @@ export default function MaceCanvas({
 
       renderFrame();
       // Keep gently alive while active agents breathe with white pulse (or while motion settles)
-      if (needsMore || layout.activeAgents.length > 0) {
+      if (needsMore || (layout.activeAgents.length > 0 && !covered)) {
         rafRef.current = requestAnimationFrame(loop);
       }
     };
@@ -3280,7 +3294,7 @@ export default function MaceCanvas({
       alive = false;
       cancelAnimationFrame(rafRef.current);
     };
-  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq]);
+  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq, areaRequest, covered]);
 
   // Expose lightweight inspection hooks on window
   useEffect(() => {

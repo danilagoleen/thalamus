@@ -46,6 +46,60 @@ body,
   display: block;
 }
 
+/* Far view: lies over the map and its row of names, under the controls and windows */
+.far-view {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  user-select: none;
+}
+
+/* The far view names its own columns */
+.far-view ~ .mace-wrap .horizon-rail {
+  display: none;
+}
+
+.far-view canvas {
+  display: block;
+}
+
+.far-back {
+  position: absolute;
+  top: 62px;
+  left: 72px;
+  padding: 4px 10px;
+  border: 1px solid #363a44;
+  border-radius: 6px;
+  background: #12141a;
+  color: #d5d8e0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.far-hint {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 236px;
+  padding: 8px 11px;
+  border: 1px solid #363a44;
+  border-radius: 7px;
+  background: rgba(14, 16, 21, 0.96);
+  color: #a9adb8;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.far-hint b {
+  color: #f1f2f6;
+}
+
+.far-hint i {
+  color: #7f838d;
+  font-style: normal;
+}
+
 /* Minimal Single-Row Floating Translucent Glass HUD */
 .hud-top {
   position: fixed;
