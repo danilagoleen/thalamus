@@ -122,6 +122,7 @@ export default function App() {
   const [domainFilter, setDomainFilter] = useState("");
   const [phaseFilter, setPhaseFilter] = useState("");
   const [visibleGroups, setVisibleGroups] = useState<Set<string> | null>(null);
+  const [openedProject, setOpenedProject] = useState<string | null>(null);
   const [isolatedBranchRootId, setIsolatedBranchRootId] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -196,6 +197,7 @@ export default function App() {
       setUnfoldedGapKeys(new Set());
       setFoldGaps(true);
       setVisibleGroups(null);
+      setOpenedProject(null);
       setResetSeq((s) => s + 1);
     } else {
       setLiveSyncPulse(true);
@@ -410,6 +412,7 @@ export default function App() {
     setIsolatedBranchRootId(null);
     setFocusFold(false);
     setVisibleGroups(null);
+    setOpenedProject(null);
     setStatusFilter("");
     setDomainFilter("");
     setPhaseFilter("");
@@ -424,6 +427,7 @@ export default function App() {
   const switchGroupBy = (next: GroupMode) => {
     setGroupBy(next);
     setVisibleGroups(null);
+    setOpenedProject(null);
     setIsolatedBranchRootId(null);
   };
 
@@ -651,9 +655,16 @@ export default function App() {
           setResetSeq((s) => s + 1);
           return;
         }
-        setFocusFold(false);
-        setSelectedId(null);
-        setSelectedEdge(null);
+        if (selectedId || selectedEdge) {
+          setFocusFold(false);
+          setSelectedId(null);
+          setSelectedEdge(null);
+          return;
+        }
+        if (openedProject) {
+          setOpenedProject(null);
+          return;
+        }
         return;
       }
       if (inInput) return;
@@ -744,6 +755,8 @@ export default function App() {
     pulseOpen,
     isolatedBranchRootId,
     selectedId,
+    selectedEdge,
+    openedProject,
     layout,
     closeWindow,
     stepBackTrail,
@@ -760,6 +773,7 @@ export default function App() {
   ]);
 
   const toggleGroupChip = (key: string) => {
+    setOpenedProject(null);
     setVisibleGroups((prev) => {
       if (!prev) return new Set([key]);
       const next = new Set(prev);
@@ -768,6 +782,14 @@ export default function App() {
       return next.size === 0 ? null : next;
     });
   };
+
+  const handleToggleOpenedProject = useCallback((project: string | null) => {
+    setSelectedId(null);
+    setSelectedEdge(null);
+    setIsolatedBranchRootId(null);
+    setVisibleGroups(null);
+    setOpenedProject((prev) => (project === null || prev === project ? null : project));
+  }, []);
 
   // Top territories for TableView filter chips
   const topGroups = useMemo(
@@ -814,6 +836,7 @@ export default function App() {
           selectedEdge={selectedEdge}
           searchMatches={searchMatches}
           visibleProjects={visibleGroups}
+          openedProject={openedProject}
           statusFilter={statusFilter}
           domainFilter={domainFilter}
           phaseFilter={phaseFilter}
@@ -835,7 +858,11 @@ export default function App() {
           onFoldAllGaps={handleFoldAllGaps}
           hasExpandedGaps={hasExpandedGaps}
           onToggleProject={toggleGroupChip}
-          onClearProjects={() => setVisibleGroups(null)}
+          onToggleOpenedProject={handleToggleOpenedProject}
+          onClearProjects={() => {
+            setVisibleGroups(null);
+            setOpenedProject(null);
+          }}
           playheadMs={playheadMs}
           playheadProject={playheadProject}
           playheadWindowHours={playheadWindowHours}

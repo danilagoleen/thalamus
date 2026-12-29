@@ -42,6 +42,12 @@ import {
 import { anchorOf, carryOver, sameMap, settleBloom } from "../engine/liveMap";
 import { placeNames } from "../engine/nameRail";
 import { territoryBands } from "../engine/scaleGroups";
+import {
+  buildCanopyPlan,
+  canopyEase,
+  makeMaceEdgeBezier,
+  type CanopyPlan,
+} from "../engine/canopyUnfold";
 import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
 import { drawArrow, drawContour, drawMark, kindOf, kindWords, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
 import { peopleOf } from "../engine/people";
@@ -65,6 +71,7 @@ type Props = {
   selectedEdge: SelectedEdge | null;
   searchMatches: Set<string> | null;
   visibleProjects: Set<string> | null;
+  openedProject?: string | null;
   statusFilter: string;
   domainFilter: string;
   phaseFilter: string;
@@ -90,6 +97,7 @@ type Props = {
   onFoldAllGaps?: () => void;
   hasExpandedGaps?: boolean;
   onToggleProject?: (project: string) => void;
+  onToggleOpenedProject?: (project: string | null) => void;
   onClearProjects?: () => void;
   playheadMs?: number | null;
   playheadProject?: string | null;
@@ -368,6 +376,7 @@ export default function MaceCanvas({
   selectedEdge,
   searchMatches,
   visibleProjects,
+  openedProject = null,
   statusFilter,
   domainFilter,
   phaseFilter,
@@ -390,6 +399,7 @@ export default function MaceCanvas({
   onFoldAllGaps,
   hasExpandedGaps = false,
   onToggleProject,
+  onToggleOpenedProject,
   onClearProjects,
   playheadMs = null,
   playheadProject = null,
@@ -615,6 +625,79 @@ export default function MaceCanvas({
   const railEdgeMapRef = useRef<Map<string, "left" | "in" | "right">>(new Map());
   const hoverRailProjectRef = useRef<string | null>(null);
 
+  // THALAMUS 1.5.0 Far-View Canopy Opening animation + live-reread stable plan cache
+  const canopyAnimRef = useRef<{ renderedProject: string | null; rawT: number }>({
+    renderedProject: null,
+    rawT: 0,
+  });
+  const canopyCacheRef = useRef<{
+    layout: MaceLayout | null;
+    viewKey: string;
+    wBucket: number;
+    hBucket: number;
+    plans: Map<string, CanopyPlan>;
+    prevByProject: Map<string, CanopyPlan>;
+  }>({
+    layout: null,
+    viewKey: "",
+    wBucket: 0,
+    hBucket: 0,
+    plans: new Map(),
+    prevByProject: new Map(),
+  });
+  const originHitsRef = useRef<{ project: string; sx: number; sy: number }[]>([]);
+
+  const getCanopyPlan = useCallback(
+    (project: string): CanopyPlan | null => {
+      const cache = canopyCacheRef.current;
+      const wBucket = Math.max(640, Math.round(size.w / 32) * 32);
+      const hBucket = Math.max(480, Math.round(size.h / 32) * 32);
+      if (cache.layout !== layout || cache.wBucket !== wBucket || cache.hBucket !== hBucket) {
+        const carryMemory = Boolean(cache.layout && sameMap(cache.viewKey, viewKey));
+        if (carryMemory) {
+          for (const [k, p] of cache.plans) cache.prevByProject.set(k, p);
+        } else {
+          cache.prevByProject.clear();
+        }
+        cache.plans.clear();
+        cache.layout = layout;
+        cache.viewKey = viewKey;
+        cache.wBucket = wBucket;
+        cache.hBucket = hBucket;
+      }
+      const hit = cache.plans.get(project);
+      if (hit) return hit;
+      const plan = buildCanopyPlan(layout, project, {
+        viewportW: size.w,
+        viewportH: size.h,
+        previous: cache.prevByProject.get(project) ?? null,
+      });
+      if (plan) cache.plans.set(project, plan);
+      return plan;
+    },
+    [layout, viewKey, size.w, size.h],
+  );
+
+  // When opening a project canopy from a deeply zoomed-in view (or when the project sits off-screen),
+  // glide smoothly back to the full overview frame so the living map and folding neighbors stay in sight.
+  const prevOpenedProjRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (openedProject && openedProject !== prevOpenedProjRef.current) {
+      const overview = fitCameraToLayout(layout, size.w, size.h);
+      const cur = camRef.current;
+      const plan = getCanopyPlan(openedProject);
+      const [cL, cR] = plan ? plan.corridorAt(1) : [layout.bounds.minX, layout.bounds.maxX];
+      const scL = (cL - cur.x) * cur.zoom + (size.w + RULER_W) / 2;
+      const scR = (cR - cur.x) * cur.zoom + (size.w + RULER_W) / 2;
+      const zoomedIn = cur.zoom > overview.zoom * 1.28;
+      const clipped = scL < RULER_W + 4 || scR > size.w - 4;
+      if (zoomedIn || clipped) {
+        targetCamRef.current = overview;
+      }
+    }
+    prevOpenedProjRef.current = openedProject;
+  }, [openedProject, layout, size.w, size.h, getCanopyPlan]);
+
   // Another view starts from its own places. A live re-read of the same view continues from what
   // is shown: the picked task (or the one in the middle) stays under the eye, changed ones glide.
   const settledRef = useRef<{ layout: MaceLayout; viewKey: string } | null>(null);
@@ -806,12 +889,13 @@ export default function MaceCanvas({
   const toWorldY = (sy: number, cam: Camera, h: number) =>
     (sy - h / 2) / yScaleOf(cam) + cam.y;
 
-  // Visibility resolver across zoom tiers, Focus Bloom & Matryoshka state
+  // Visibility resolver across zoom tiers, Focus Bloom, Opened Project Canopy & Matryoshka state
   const buildVisibility = useCallback(
-    (cam: Camera) => {
+    (cam: Camera, canopyProject: string | null = null, canopyT = 0) => {
       const tier = tierOf(cam.zoom);
       const visible = new Set<string>();
       const foldedHubs = new Set<string>();
+      const canopyOpen = Boolean(canopyProject && canopyT > 0.02);
 
       for (const ln of layout.nodes) {
         if (!isNodeFilteredIn(ln)) continue;
@@ -836,6 +920,13 @@ export default function MaceCanvas({
           curP = layout.byId.get(curP)?.parentId ?? null;
         }
         if (hiddenByFold && !inLineage && !isSearchHit) continue;
+
+        // When a project canopy unfolds in far view, reveal its real parent->child hierarchy directly
+        // instead of collapsing hubs behind +N fan badges.
+        if (canopyOpen && ln.groupKey === canopyProject) {
+          visible.add(ln.id);
+          continue;
+        }
 
         if (inLineage || isSearchHit || parentUnfolded || ln.isActiveAgent || ln.capsuleIsFuture) {
           visible.add(ln.id);
@@ -928,9 +1019,9 @@ export default function MaceCanvas({
 
   // Sync the single-line Territory Horizon Rail at 60/120fps via refs (zero React re-renders during pan/zoom!)
   const syncHorizonRail = useCallback(
-    (cam: Camera, w: number) => {
+    (cam: Camera, w: number, canopy: { plan: CanopyPlan; t: number } | null = null) => {
       const railW = Math.max(200, w - RULER_W - 64);
-      const leftReserve = visibleProjects !== null ? 52 : 0;
+      const leftReserve = visibleProjects !== null || openedProject !== null ? 52 : 0;
       const countries = layout.countries;
 
       type RailEntry = {
@@ -948,9 +1039,24 @@ export default function MaceCanvas({
       for (const c of countries) {
         const el = railBtnRefs.current.get(c.project);
         if (!el) continue;
-        const sx0 = toScreenX(c.x0, cam, w) - RULER_W;
-        const sx1 = toScreenX(c.x1, cam, w) - RULER_W;
-        const scx = toScreenX(c.trunkX, cam, w) - RULER_W;
+        let wx0 = c.x0;
+        let wx1 = c.x1;
+        let wTrunk = c.trunkX;
+        if (canopy && canopy.t > 0) {
+          if (c.project === canopy.plan.project) {
+            const [cL, cR] = canopy.plan.corridorAt(canopy.t);
+            wx0 = cL;
+            wx1 = cR;
+            wTrunk = canopy.plan.spineXAt(canopy.t);
+          } else {
+            wx0 = canopy.plan.place1D(c.x0, canopy.t);
+            wx1 = canopy.plan.place1D(c.x1, canopy.t);
+            wTrunk = canopy.plan.place1D(c.trunkX, canopy.t);
+          }
+        }
+        const sx0 = toScreenX(wx0, cam, w) - RULER_W;
+        const sx1 = toScreenX(wx1, cam, w) - RULER_W;
+        const scx = toScreenX(wTrunk, cam, w) - RULER_W;
         const edge: "left" | "in" | "right" = sx1 < 14 ? "left" : sx0 > railW - 14 ? "right" : "in";
         // Apply edge attribute BEFORE measuring offsetWidth so ‹ / › chevron width is included!
         if (el.dataset.edge !== edge) el.dataset.edge = edge;
@@ -976,7 +1082,7 @@ export default function MaceCanvas({
           count: e.count,
           trunk: e.scx,
           width: e.btnW,
-          picked: visibleProjects?.has(e.project),
+          picked: visibleProjects?.has(e.project) || openedProject === e.project,
         })),
         leftReserve + 4,
         railW - 4,
@@ -1021,7 +1127,7 @@ export default function MaceCanvas({
         if (shown) x -= 6;
       }
     },
-    [layout, visibleProjects],
+    [layout, visibleProjects, openedProject],
   );
 
   // Hit tables rebuilt every frame
@@ -1042,8 +1148,18 @@ export default function MaceCanvas({
       s.zoom = cam.zoom;
       if (moved) s.onChange?.();
     }
+    // Active THALAMUS 1.5.0 Far-View Canopy state (exact 0.00 px baseline when closed or in Order View)
+    const animCanopy = canopyAnimRef.current;
+    const rawCanopyT = animCanopy.renderedProject ? animCanopy.rawT : 0;
+    const canopyEasedT = rawCanopyT > 0.0005 ? canopyEase(rawCanopyT) : 0;
+    const canopyPlanObj =
+      !orderBloom && !visibleProjects && !isolatedBranchRootId && animCanopy.renderedProject && canopyEasedT > 0
+        ? getCanopyPlan(animCanopy.renderedProject)
+        : null;
+    const canopy = canopyPlanObj ? { plan: canopyPlanObj, t: canopyEasedT } : null;
+
     // Under another view only the row of names lives on: it is the same row in both
-    if (covered) syncHorizonRail(cam, w);
+    if (covered) syncHorizonRail(cam, w, canopy);
     if (!canvas || covered) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -1070,12 +1186,16 @@ export default function MaceCanvas({
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, w, h);
 
-    // Live spring-interpolated world position helper (exact Y = time always preserved)
-    const worldPosOf = (ln: LayoutNode): { x: number; y: number } =>
-      displayPosRef.current.get(ln.id) ?? { x: ln.x, y: ln.y };
+    // Live spring-interpolated world position helper (exact Y = time always preserved; 0.00 px diff when t = 0)
+    const worldPosOf = (ln: LayoutNode): { x: number; y: number } => {
+      const bloomPos = displayPosRef.current.get(ln.id);
+      if (bloomPos) return bloomPos;
+      if (canopy) return { x: canopy.plan.nodeWorldXAt(ln, canopy.t), y: ln.y };
+      return { x: ln.x, y: ln.y };
+    };
 
     const effectivePxPerDay = layout.timeScale.basePxPerDay * yScaleOf(cam);
-    const { tier, visible, foldedHubs } = buildVisibility(cam);
+    const { tier, visible, foldedHubs } = buildVisibility(cam, canopy?.plan.project ?? null, canopy?.t ?? 0);
 
     const camSig = `${tier}:${cam.zoom.toFixed(2)}:${Math.round(effectivePxPerDay)}`;
     if (onCameraChange && camSig !== lastCamReportRef.current) {
@@ -1114,19 +1234,31 @@ export default function MaceCanvas({
     const bands = territoryBands(layout.countries, visibleProjects);
     const visibleCountries = bands.map((b) => b.country);
     for (let i = 0; i < bands.length; i++) {
-      const { country: c, x0: bandWorldX0, x1: bandWorldX1 } = bands[i];
+      const { country: c, x0: rawBandX0, x1: rawBandX1 } = bands[i];
+      let bandWorldX0 = rawBandX0;
+      let bandWorldX1 = rawBandX1;
+      if (canopy) {
+        if (c.project === canopy.plan.project) {
+          [bandWorldX0, bandWorldX1] = canopy.plan.corridorAt(canopy.t);
+        } else {
+          bandWorldX0 = canopy.plan.place1D(rawBandX0, canopy.t);
+          bandWorldX1 = canopy.plan.place1D(rawBandX1, canopy.t);
+        }
+      }
       const bx0 = Math.max(RULER_W, toScreenX(bandWorldX0, cam, w));
       const bx1 = Math.min(w, toScreenX(bandWorldX1, cam, w));
       if (bx1 <= bx0) continue;
 
-      const isFocusedProj = focusedProject === c.project;
+      const isFocusedProj = focusedProject === c.project || canopy?.plan.project === c.project;
       const bandFill = hasFocus
         ? isFocusedProj
           ? "rgba(255, 255, 255, 0.022)"
           : "rgba(0, 0, 0, 0.14)"
-        : i % 2 === 0
-          ? "rgba(255, 255, 255, 0.017)"
-          : "rgba(0, 0, 0, 0)";
+        : canopy && c.project === canopy.plan.project
+          ? "rgba(0, 0, 0, 0)"
+          : i % 2 === 0
+            ? "rgba(255, 255, 255, 0.017)"
+            : "rgba(0, 0, 0, 0)";
       if (bandFill !== "rgba(0, 0, 0, 0)") {
         ctx.fillStyle = bandFill;
         ctx.fillRect(bx0, 0, bx1 - bx0, h);
@@ -1139,7 +1271,9 @@ export default function MaceCanvas({
           ctx.save();
           ctx.strokeStyle = hasFocus
             ? "rgba(210, 212, 218, 0.045)"
-            : "rgba(210, 212, 218, 0.085)";
+            : canopy
+              ? `rgba(210, 212, 218, ${0.085 * (1 - 0.35 * canopy.t)})`
+              : "rgba(210, 212, 218, 0.085)";
           ctx.lineWidth = 1;
           ctx.setLineDash([2, 6]);
           ctx.beginPath();
@@ -1149,6 +1283,62 @@ export default function MaceCanvas({
           ctx.setLineDash([]);
           ctx.restore();
         }
+      }
+    }
+
+    // 2a-ii. Concept 3 Optical Aperture Corridor — frames the unfolded canopy & feathers cleanly below birth date!
+    if (canopy && canopy.t > 0.01) {
+      const [cLWorld, cRWorld] = canopy.plan.corridorAt(canopy.t);
+      const cL = toScreenX(cLWorld, cam, w);
+      const cR = toScreenX(cRWorld, cam, w);
+      const sY0 = toScreenY(canopy.plan.yMin, cam, h);
+      const sY1 = toScreenY(canopy.plan.yMax, cam, h);
+      const topBand = Math.max(46, Math.min(sY0, sY1) - 24);
+      const botBand = Math.min(h - 38, Math.max(sY0, sY1) + 38);
+      const padX = 20;
+      if (cR + padX > RULER_W && cL - padX < w && botBand > topBand) {
+        ctx.save();
+        const hGrad = ctx.createLinearGradient(cL - padX, 0, cR + padX, 0);
+        hGrad.addColorStop(0, "rgba(21, 27, 40, 0)");
+        hGrad.addColorStop(0.11, `rgba(21, 27, 40, ${(0.44 * canopy.t).toFixed(3)})`);
+        hGrad.addColorStop(0.5, `rgba(26, 33, 50, ${(0.58 * canopy.t).toFixed(3)})`);
+        hGrad.addColorStop(0.89, `rgba(21, 27, 40, ${(0.44 * canopy.t).toFixed(3)})`);
+        hGrad.addColorStop(1, "rgba(21, 27, 40, 0)");
+        ctx.fillStyle = hGrad;
+        ctx.fillRect(cL - padX, topBand, cR - cL + padX * 2, botBand - topBand);
+
+        // Feather smoothly below project birth date so younger projects never cast an empty dark shaft
+        const dirUp = layout.timeScale.direction === "up";
+        if (dirUp && botBand < h - 46) {
+          const fH = Math.min(64, botBand - topBand);
+          const vFade = ctx.createLinearGradient(0, botBand - fH, 0, botBand);
+          vFade.addColorStop(0, "rgba(7, 8, 11, 0)");
+          vFade.addColorStop(1, "rgba(7, 8, 11, 1)");
+          ctx.fillStyle = vFade;
+          ctx.fillRect(cL - padX, botBand - fH, cR - cL + padX * 2, fH + 2);
+        } else if (!dirUp && topBand > 56) {
+          const fH = Math.min(64, botBand - topBand);
+          const vFade = ctx.createLinearGradient(0, topBand, 0, topBand + fH);
+          vFade.addColorStop(0, "rgba(7, 8, 11, 1)");
+          vFade.addColorStop(1, "rgba(7, 8, 11, 0)");
+          ctx.fillStyle = vFade;
+          ctx.fillRect(cL - padX, topBand - 2, cR - cL + padX * 2, fH + 2);
+        }
+
+        // Ultra-subtle aperture bracket ticks right above the bottom Horizon Rail
+        ctx.strokeStyle = `rgba(155, 168, 198, ${(0.28 * canopy.t).toFixed(3)})`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (cL >= RULER_W && cL <= w) {
+          ctx.moveTo(Math.round(cL) + 0.5, h - 46);
+          ctx.lineTo(Math.round(cL) + 0.5, h - 37);
+        }
+        if (cR >= RULER_W && cR <= w) {
+          ctx.moveTo(Math.round(cR) + 0.5, h - 46);
+          ctx.lineTo(Math.round(cR) + 0.5, h - 37);
+        }
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -1462,6 +1652,7 @@ export default function MaceCanvas({
     const textBoxes: [number, number, number, number][] = [];
     const placedBeaconBadges: { role: string; sx: number; sy: number }[] = [];
     const spineHits: SpineHit[] = [];
+    const originHits: { project: string; sx: number; sy: number }[] = [];
     const deferredSpineDates: {
       sx: number;
       sy: number;
@@ -1473,28 +1664,46 @@ export default function MaceCanvas({
     const hoveredRailProj = hoverRailProjectRef.current;
 
     for (const c of visibleCountries) {
-      const sx0 = toScreenX(c.x0, cam, w);
-      const sx1 = toScreenX(c.x1, cam, w);
+      const isCanopyProj = canopy?.plan.project === c.project;
+      const neighborDimMul = canopy && !isCanopyProj ? 1 - 0.36 * canopy.t : 1;
+      let cWorldX0 = c.x0;
+      let cWorldX1 = c.x1;
+      let cWorldTrunkX = c.trunkX;
+      if (canopy) {
+        if (isCanopyProj) {
+          [cWorldX0, cWorldX1] = canopy.plan.corridorAt(canopy.t);
+          cWorldTrunkX = canopy.plan.spineXAt(canopy.t);
+        } else {
+          cWorldX0 = canopy.plan.place1D(c.x0, canopy.t);
+          cWorldX1 = canopy.plan.place1D(c.x1, canopy.t);
+          cWorldTrunkX = canopy.plan.place1D(c.trunkX, canopy.t);
+        }
+      }
+      const sx0 = toScreenX(cWorldX0, cam, w);
+      const sx1 = toScreenX(cWorldX1, cam, w);
       if (sx1 < RULER_W - 140 || sx0 > w + 140) continue;
 
       const isMultiEpic = c.epicIds.length >= 2;
       const originNode = !isMultiEpic && c.originTaskId ? layout.byId.get(c.originTaskId) : undefined;
-      const originPos = originNode ? worldPosOf(originNode) : { x: c.originX, y: c.originY };
+      const originPos = originNode
+        ? worldPosOf(originNode)
+        : {
+            x: canopy ? canopy.plan.trunkWorldXAt(c.project, c.originX, canopy.t) : c.originX,
+            y: c.originY,
+          };
       const sOriginX = toScreenX(originPos.x, cam, w);
       const sOriginY = toScreenY(originPos.y, cam, h);
-      const scx = toScreenX(c.trunkX, cam, w);
+      const scx = toScreenX(cWorldTrunkX, cam, w);
       const sLatestY = toScreenY(c.latestY, cam, h);
-      const isFocusedProj = focusedProject === c.project || hoveredRailProj === c.project;
+      const isFocusedProj = focusedProject === c.project || hoveredRailProj === c.project || isCanopyProj;
       const isSpineHovered = hoveredSpine?.project === c.project || hoveredRailProj === c.project;
       const isPlayheadProj = playheadMs !== null && playheadProject === c.project;
 
       // v0.9 CALIBRATED 1px PER-PROJECT TIMELINE SPINE + TUFTE RUG-PLOT:
-      // - Strictly on multi-epic projects (>= 2 independent roots): replaces the fake glowing trunk
-      //   column with an authentic, interactive Per-Project Timeline Axis displaying ONLY THIS
-      //   project's own task timestamps (rug-plot micro-ticks) and honest horizontal birth leaders!
-      // - Single-epic projects like THALAMUS-BETA stay 100% clean (zero vertical pipe!).
+      // - Strictly on multi-epic projects (>= 2 independent roots), OR on the currently unfolded project
+      //   in 1.5.0 Far-View Canopy Opening (Concept 3 optical spine + disciplined Concept 2 density ticks).
       const trunkSpan = Math.abs(sLatestY - sOriginY);
-      if (isMultiEpic && trunkSpan > 8 && !orderBloom) {
+      if ((isMultiEpic || isCanopyProj) && trunkSpan > 8 && !orderBloom) {
         const yTop = Math.min(sOriginY, sLatestY);
         const yBot = Math.max(sOriginY, sLatestY);
         const spineX = Math.round(scx) + 0.5;
@@ -1511,26 +1720,31 @@ export default function MaceCanvas({
           });
         }
 
-        const baseAxisAlpha = isSpineHovered || isPlayheadProj
-          ? 0.66
-          : tier === "streets"
-            ? 0.24
-            : 0.30;
+        const baseAxisAlpha = isCanopyProj
+          ? 0.30 + 0.34 * canopy.t
+          : isSpineHovered || isPlayheadProj
+            ? 0.66
+            : tier === "streets"
+              ? 0.24
+              : 0.30;
         const axisAlpha =
-          baseAxisAlpha * (1 - focusDim) +
-          (isFocusedProj || isSpineHovered || isPlayheadProj ? 0.52 : 0.08) * focusDim;
+          (baseAxisAlpha * (1 - focusDim) +
+            (isFocusedProj || isSpineHovered || isPlayheadProj ? 0.52 : 0.08) * focusDim) *
+          neighborDimMul;
 
         ctx.save();
-        // 1px architectural timeline hairline
-        ctx.strokeStyle = `rgba(218, 222, 234, ${axisAlpha})`;
-        ctx.lineWidth = isSpineHovered || isPlayheadProj ? 1.25 : 0.9;
+        // 1px architectural timeline hairline (Concept 3 crisp optical spine when unfolded)
+        ctx.strokeStyle = isCanopyProj
+          ? `rgba(148, 160, 188, ${Math.min(0.88, axisAlpha + 0.14)})`
+          : `rgba(218, 222, 234, ${axisAlpha})`;
+        ctx.lineWidth = isCanopyProj ? 1.0 + 0.35 * canopy.t : isSpineHovered || isPlayheadProj ? 1.25 : 0.9;
         ctx.beginPath();
-        ctx.moveTo(spineX, yTop);
-        ctx.lineTo(spineX, yBot);
+        ctx.moveTo(spineX, yTop - (isCanopyProj ? 6 * canopy.t : 0));
+        ctx.lineTo(spineX, yBot + (isCanopyProj ? 6 * canopy.t : 0));
         ctx.stroke();
 
         // Calibrated end-caps (reads unmistakably as a precision ruler/timeline, never a tree pole!)
-        const capW = isSpineHovered || isPlayheadProj ? 5 : 3.5;
+        const capW = isCanopyProj ? 4.5 : isSpineHovered || isPlayheadProj ? 5 : 3.5;
         ctx.strokeStyle = `rgba(224, 228, 240, ${Math.min(0.85, axisAlpha * 1.45)})`;
         ctx.lineWidth = 0.95;
         ctx.beginPath();
@@ -1540,6 +1754,47 @@ export default function MaceCanvas({
         ctx.lineTo(spineX + capW, Math.round(sLatestY) + 0.5);
         ctx.stroke();
 
+        // Disciplined Concept 2 Spine Density Ticks (±2..9px calibrated Tufte rug-plot for lone finished volume)
+        if (isCanopyProj && canopy && canopy.t > 0.04) {
+          ctx.strokeStyle = `rgba(136, 144, 164, ${(0.48 * canopy.t * (1 - focusDim * 0.6)).toFixed(3)})`;
+          ctx.lineWidth = 1;
+          for (const tk of canopy.plan.spineTicks) {
+            const sy = toScreenY(tk.y, cam, h);
+            if (sy < 46 || sy > h - 40) continue;
+            const yCrisp = Math.round(sy) + 0.5;
+            ctx.beginPath();
+            ctx.moveTo(spineX - tk.halfLenPx, yCrisp);
+            ctx.lineTo(spineX + tk.halfLenPx, yCrisp);
+            ctx.stroke();
+          }
+          // Subtle architectural calibration notches along the optical spine (Concept 3)
+          ctx.strokeStyle = `rgba(155, 164, 184, ${(0.28 * canopy.t * (1 - focusDim * 0.6)).toFixed(3)})`;
+          ctx.lineWidth = 0.8;
+          for (let ty = Math.min(h - 42, yBot); ty >= Math.max(48, yTop); ty -= 28) {
+            const yCrisp = Math.round(ty) + 0.5;
+            ctx.beginPath();
+            ctx.moveTo(spineX - 3, yCrisp);
+            ctx.lineTo(spineX + 3, yCrisp);
+            ctx.stroke();
+          }
+          // Delicate birth ticks for unfinished lone tasks beside the optical spine
+          if (canopy.t > 0.08) {
+            ctx.strokeStyle = `rgba(130, 138, 158, ${(0.34 * canopy.t * (1 - focusDim * 0.7)).toFixed(3)})`;
+            ctx.lineWidth = 0.6;
+            for (const item of canopy.plan.loneLive) {
+              if (!visible.has(item.node.id)) continue;
+              const lp = worldPosOf(item.node);
+              const mx = toScreenX(lp.x, cam, w);
+              const my = toScreenY(lp.y, cam, h);
+              if (my < 44 || my > h - 38) continue;
+              ctx.beginPath();
+              ctx.moveTo(spineX, my);
+              ctx.lineTo(mx, my);
+              ctx.stroke();
+            }
+          }
+        }
+
         // Edward Tufte (1983) Rug-Plot Micro-Ticks — strictly THIS project's own task timestamps!
         let lastTickScreenY = -1e9;
         let lastDateStampY = -1e9;
@@ -1547,101 +1802,152 @@ export default function MaceCanvas({
           dir === "up"
             ? [...c.eventTicks].sort((a, b) => toScreenY(a.y, cam, h) - toScreenY(b.y, cam, h))
             : c.eventTicks;
-        for (const tk of sortedTicks) {
-          const sy = toScreenY(tk.y, cam, h);
-          if (sy < 46 || sy > h - 40) continue;
-          const isImportant = tk.epicBirthCount > 0 || tk.hasActive || tk.hasAlert || tk.count >= 3;
-          if (!isImportant && Math.abs(sy - lastTickScreenY) < 2.2) continue;
-          lastTickScreenY = sy;
+        if (!isCanopyProj || (canopy && canopy.t < 0.75)) {
+          const restTickFade = isCanopyProj && canopy ? 1 - canopy.t : 1;
+          for (const tk of sortedTicks) {
+            const sy = toScreenY(tk.y, cam, h);
+            if (sy < 46 || sy > h - 40) continue;
+            const isImportant = tk.epicBirthCount > 0 || tk.hasActive || tk.hasAlert || tk.count >= 3;
+            if (!isImportant && Math.abs(sy - lastTickScreenY) < 2.2) continue;
+            lastTickScreenY = sy;
 
-          const baseLen = tk.epicBirthCount > 0
-            ? 4.8
-            : Math.min(4.2, 2.0 + Math.sqrt(tk.count) * 0.72);
-          const leftLen = tk.dominantSide === 1 ? baseLen * 0.55 : baseLen;
-          const rightLen = tk.dominantSide === -1 ? baseLen * 0.55 : baseLen;
-          const strength = Math.min(1, 0.30 + Math.sqrt(tk.count) * 0.14 + (tk.epicBirthCount > 0 ? 0.24 : 0));
-          const tickAlpha =
-            strength * (isSpineHovered || isPlayheadProj ? 0.95 : 0.78) * (1 - focusDim) +
-            (isFocusedProj || isSpineHovered || isPlayheadProj ? strength * 0.85 : 0.08) * focusDim;
+            const baseLen = tk.epicBirthCount > 0
+              ? 4.8
+              : Math.min(4.2, 2.0 + Math.sqrt(tk.count) * 0.72);
+            const leftLen = tk.dominantSide === 1 ? baseLen * 0.55 : baseLen;
+            const rightLen = tk.dominantSide === -1 ? baseLen * 0.55 : baseLen;
+            const strength = Math.min(1, 0.30 + Math.sqrt(tk.count) * 0.14 + (tk.epicBirthCount > 0 ? 0.24 : 0));
+            const tickAlpha =
+              (strength * (isSpineHovered || isPlayheadProj ? 0.95 : 0.78) * (1 - focusDim) +
+                (isFocusedProj || isSpineHovered || isPlayheadProj ? strength * 0.85 : 0.08) * focusDim) *
+              neighborDimMul *
+              restTickFade;
 
-          const yCrisp = Math.round(sy) + 0.5;
-          ctx.strokeStyle = tk.hasActive
-            ? `rgba(248, 250, 255, ${Math.min(0.95, tickAlpha + 0.2)})`
-            : tk.hasAlert
-              ? `rgba(200, 116, 120, ${Math.min(0.88, tickAlpha + 0.14)})`
-              : `rgba(222, 226, 238, ${tickAlpha})`;
-          ctx.lineWidth = tk.epicBirthCount > 0 || tk.hasActive ? 1.05 : 0.85;
-          ctx.beginPath();
-          ctx.moveTo(spineX - leftLen, yCrisp);
-          ctx.lineTo(spineX + rightLen, yCrisp);
-          ctx.stroke();
+            const yCrisp = Math.round(sy) + 0.5;
+            ctx.strokeStyle = tk.hasActive
+              ? `rgba(248, 250, 255, ${Math.min(0.95, tickAlpha + 0.2)})`
+              : tk.hasAlert
+                ? `rgba(200, 116, 120, ${Math.min(0.88, tickAlpha + 0.14)})`
+                : `rgba(222, 226, 238, ${tickAlpha})`;
+            ctx.lineWidth = tk.epicBirthCount > 0 || tk.hasActive ? 1.05 : 0.85;
+            ctx.beginPath();
+            ctx.moveTo(spineX - leftLen, yCrisp);
+            ctx.lineTo(spineX + rightLen, yCrisp);
+            ctx.stroke();
 
-          // Whisper-quiet per-project burst date stamps in Cities/Streets (collision-checked later against textBoxes!)
-          if (
-            tier !== "countries" &&
-            (tk.epicBirthCount > 0 || tk.count >= 4) &&
-            Math.abs(sy - lastDateStampY) >= 96 &&
-            sy >= 68 &&
-            sy <= h - 64 &&
-            (!hasFocus || isFocusedProj)
-          ) {
-            lastDateStampY = sy;
-            deferredSpineDates.push({
-              sx: spineX,
-              sy,
-              label: formatShortDate(tk.ms),
-              alpha: isSpineHovered || isPlayheadProj ? 0.72 : tier === "streets" ? 0.42 : 0.48,
-            });
+            // Whisper-quiet per-project burst date stamps in Cities/Streets (collision-checked later against textBoxes!)
+            if (
+              tier !== "countries" &&
+              (tk.epicBirthCount > 0 || tk.count >= 4) &&
+              Math.abs(sy - lastDateStampY) >= 96 &&
+              sy >= 68 &&
+              sy <= h - 64 &&
+              (!hasFocus || isFocusedProj)
+            ) {
+              lastDateStampY = sy;
+              deferredSpineDates.push({
+                sx: spineX,
+                sy,
+                label: formatShortDate(tk.ms),
+                alpha: (isSpineHovered || isPlayheadProj ? 0.72 : tier === "streets" ? 0.42 : 0.48) * neighborDimMul,
+              });
+            }
           }
         }
 
-        // Semantically Honest Horizontal Birth Leaders for `parent_id = NULL` Epic Roots:
-        // Connects each independent epic directly to its exact `created_at` height `ey` on the project's
-        // timeline spine (ZERO fake downward parent-child sweep!).
-        const baseLeader = tier === "countries" ? 0.20 : 0.16;
-        for (const eid of c.epicIds) {
-          const en = layout.byId.get(eid);
-          if (!en || !visible.has(eid)) continue;
-          const ep = worldPosOf(en);
-          const ex = toScreenX(ep.x, cam, w);
-          const ey = toScreenY(ep.y, cam, h);
-          if (ey < 40 || ey > h - 32) continue;
+        // Honest Trunk-to-Root Birth Leaders:
+        // - When unfolded in Far-View Canopy mode: tapered organic MACE Bezier birth leaders visibly grow every
+        //   real branch directly out of the Concept 3 timeline spine!
+        // - At rest: horizontal birth leaders anchor independent epic roots onto their project's timeline axis.
+        if (isCanopyProj && canopy && canopy.t > 0.02) {
+          const birthShiftSign = dir === "up" ? 1 : -1;
+          for (const br of canopy.plan.branches) {
+            const rNode = layout.byId.get(br.rootId);
+            if (!rNode || !visible.has(rNode.id)) continue;
+            const rp = worldPosOf(rNode);
+            const rx = toScreenX(rp.x, cam, w);
+            const ry = toScreenY(rp.y, cam, h);
+            if (ry < 36 || ry > h - 28 || Math.abs(rx - spineX) < 1.5) continue;
+            const startY = Math.max(yTop, Math.min(yBot, ry + birthShiftSign * 10 * canopy.t));
+            const bez = makeMaceEdgeBezier(spineX, startY, rx, ry, true);
+            const wRoot = Math.min(3.1, 0.75 + Math.sqrt(br.members.length) * 0.3);
+            const inLin = lineage?.allHighlighted.has(rNode.id) ?? false;
+            const alBase = !br.isLive
+              ? 0.36 * canopy.t
+              : br.isMajor
+                ? (0.48 + 0.44 * br.doi) * Math.min(1, canopy.t * 1.3)
+                : 0.42 * canopy.t;
+            const al = alBase * (inLin ? 1 : 1 - focusDim * 0.75);
+            const rgb = !br.isLive
+              ? "73, 79, 94"
+              : br.handCount > 0
+                ? "207, 184, 168"
+                : br.isMajor
+                  ? "173, 182, 204"
+                  : "124, 133, 153";
+            drawTaperedBezier(
+              ctx,
+              bez.x0,
+              bez.y0,
+              bez.c1x,
+              bez.c1y,
+              bez.c2x,
+              bez.c2y,
+              bez.x1,
+              bez.y1,
+              wRoot,
+              Math.max(0.55, wRoot * 0.75),
+              `rgba(${rgb}, ${al.toFixed(3)})`,
+              10,
+            );
+          }
+        } else {
+          const baseLeader = tier === "countries" ? 0.20 : 0.16;
+          for (const eid of c.epicIds) {
+            const en = layout.byId.get(eid);
+            if (!en || !visible.has(eid)) continue;
+            const ep = worldPosOf(en);
+            const ex = toScreenX(ep.x, cam, w);
+            const ey = toScreenY(ep.y, cam, h);
+            if (ey < 40 || ey > h - 32) continue;
 
-          const inLin = lineage?.allHighlighted.has(eid) ?? false;
-          const isHov = hoverAlpha > 0.02 && hGlow.ids.has(eid);
-          const lAlpha = inLin
-            ? baseLeader * (1 - focusDim) + 0.64 * focusDim
-            : isHov
-              ? baseLeader + hoverAlpha * 0.42
-              : isSpineHovered
-                ? baseLeader * 1.45
-                : baseLeader * (1 - focusDim) + 0.03 * focusDim;
+            const inLin = lineage?.allHighlighted.has(eid) ?? false;
+            const isHov = hoverAlpha > 0.02 && hGlow.ids.has(eid);
+            const lAlpha =
+              (inLin
+                ? baseLeader * (1 - focusDim) + 0.64 * focusDim
+                : isHov
+                  ? baseLeader + hoverAlpha * 0.42
+                  : isSpineHovered
+                    ? baseLeader * 1.45
+                    : baseLeader * (1 - focusDim) + 0.03 * focusDim) * neighborDimMul;
 
-          const yCrisp = Math.round(ey) + 0.5;
-          ctx.strokeStyle = `rgba(218, 222, 234, ${lAlpha})`;
-          ctx.lineWidth = inLin ? 1.15 : isHov ? 1.05 : 0.8;
-          ctx.beginPath();
-          ctx.moveTo(spineX, yCrisp);
-          ctx.lineTo(ex, yCrisp);
-          ctx.stroke();
+            const yCrisp = Math.round(ey) + 0.5;
+            ctx.strokeStyle = `rgba(218, 222, 234, ${lAlpha})`;
+            ctx.lineWidth = inLin ? 1.15 : isHov ? 1.05 : 0.8;
+            ctx.beginPath();
+            ctx.moveTo(spineX, yCrisp);
+            ctx.lineTo(ex, yCrisp);
+            ctx.stroke();
 
-          // Calibrated birth pip on the timeline axis right at this epic's birth date
-          ctx.fillStyle = `rgba(232, 236, 246, ${Math.min(0.92, lAlpha * 1.65)})`;
-          ctx.beginPath();
-          ctx.arc(spineX, yCrisp, inLin || isHov ? 2.1 : 1.45, 0, Math.PI * 2);
-          ctx.fill();
+            // Calibrated birth pip on the timeline axis right at this epic's birth date
+            ctx.fillStyle = `rgba(232, 236, 246, ${Math.min(0.92, lAlpha * 1.65)})`;
+            ctx.beginPath();
+            ctx.arc(spineX, yCrisp, inLin || isHov ? 2.1 : 1.45, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
         ctx.restore();
       }
 
       // Real Project Origin Root Anchor at the ACTUAL origin task (sOriginX, sOriginY)
-      // v0.10: Project names live on ONE unified bottom Territory Horizon Rail (zero duplicate floating crown/root boxes!).
-      // Keep only the honest Origin Diamond `◇` + whisper-quiet birth date stamp right at the root.
       const anchorVisible = sOriginY >= 46 && sOriginY <= h - 46;
-      const showMinor = tier !== "countries" || c.count >= 4 || sx1 - sx0 >= 56;
+      const showMinor = tier !== "countries" || c.count >= 4 || sx1 - sx0 >= 56 || isCanopyProj;
 
       if (anchorVisible && showMinor) {
-        const anchorAlpha = hasFocus ? (isFocusedProj ? 0.85 : 0.22) : tier === "countries" ? 0.88 : 0.64;
+        originHits.push({ project: c.project, sx: sOriginX, sy: sOriginY });
+        const anchorAlpha =
+          (hasFocus ? (isFocusedProj ? 0.85 : 0.22) : tier === "countries" ? 0.88 : 0.64) * neighborDimMul;
         ctx.save();
         ctx.fillStyle = `rgba(226, 228, 234, ${anchorAlpha * 0.78})`;
         ctx.strokeStyle = `rgba(236, 238, 244, ${anchorAlpha})`;
@@ -1671,7 +1977,7 @@ export default function MaceCanvas({
         ctx.save();
         ctx.strokeStyle = isFocusedProj
           ? "rgba(238, 242, 252, 0.58)"
-          : "rgba(206, 210, 222, 0.20)";
+          : `rgba(206, 210, 222, ${(0.20 * neighborDimMul).toFixed(3)})`;
         ctx.lineWidth = isFocusedProj ? 1.15 : 0.85;
         ctx.beginPath();
         ctx.moveTo(Math.round(scx) + 0.5, h - 43);
@@ -1681,6 +1987,7 @@ export default function MaceCanvas({
       }
     }
     spineHitsRef.current = spineHits;
+    originHitsRef.current = originHits;
 
     // 3b. Subtle Open Botanical Crown Arches (NO narrow glass test-tube boxes!)
     // Only wide genuinely branching crowns (`subtreeSize >= 6 && bw >= 36`) or the active bloomed branch get a whisper-light open arch.
@@ -1702,6 +2009,9 @@ export default function MaceCanvas({
       if (!isolatedBranchRootId && visibleProjects && visibleProjects.size > 0 && !visibleProjects.has(b.groupKey)) {
         return;
       }
+      // Inside an unfolded Far-View project canopy (without single-task focus), let the clean real MACE branches
+      // and calm corridor landmark labels carry the hierarchy without box-arch clutter.
+      if (canopy && canopy.t > 0.25 && b.groupKey === canopy.plan.project && !hasFocus) return;
       const isIsolated = b.rootId === isolatedBranchRootId;
       const isActiveBranch = isIsolated || b.rootId === selectedRootId;
       if (!isActiveBranch && b.subtreeSize < 6) return;
@@ -1897,14 +2207,10 @@ export default function MaceCanvas({
     // 5. Honest Leonardo da Vinci Tapered Braided Bezier Trunks (100% Real `parent -> child` Edges!):
     //    - Multiple children leaving the same parent naturally braid into a luminous, curving,
     //      area-preserving living trunk — zero decorative poles, zero synthetic geometry!
-    //    - Long-span edges softly braid along their epic's own winding axis (`beta <= 0.42`).
+    //    - Inside an unfolded Far-View Canopy, draw dormant/completed edges first and living/alert lineages on top
+    //      using tangent-departing MACE Beziers with Da Vinci tapering and Furnas DOI luminance.
     let braidedEdgesDrawn = 0;
-    for (const ln of layout.nodes) {
-      if (!ln.parentId || !visible.has(ln.id) || !visible.has(ln.parentId)) continue;
-      const parent = layout.byId.get(ln.parentId);
-      if (!parent) continue;
-      if (orderBloom?.coreSet.has(ln.id) && orderBloom.coreSet.has(parent.id)) continue; // drawn in 5c
-
+    const drawParentEdge = (parent: LayoutNode, ln: LayoutNode, canopyEdge?: { isLiveBranch: boolean; isLiveEdge: boolean; hasHand: boolean; doi: number }) => {
       const pp = worldPosOf(parent);
       const cp = worldPosOf(ln);
       const px = toScreenX(pp.x, cam, w);
@@ -1917,7 +2223,7 @@ export default function MaceCanvas({
         Math.max(py, cy) < -40 ||
         Math.min(py, cy) > h + 40
       ) {
-        continue;
+        return;
       }
 
       const selObj: SelectedEdge = { kind: "parent", parentId: parent.id, childId: ln.id };
@@ -1928,19 +2234,75 @@ export default function MaceCanvas({
         hoverAlpha > 0.02 && hGlow.edgeKeys.has(`p:${parent.id}|${ln.id}`);
 
       const isCrossProject = parent.groupKey !== ln.groupKey;
+      const inCanopy = Boolean(canopy && canopyEdge && canopy.t > 0.01);
+      const neighborMul = canopy && !inCanopy ? 1 - 0.36 * canopy.t : 1;
+
+      if (inCanopy && canopy && canopyEdge) {
+        const bez = makeMaceEdgeBezier(px, py, cx, cy, false);
+        const wStartBase = Math.min(2.8, 0.55 + Math.sqrt(Math.max(1, parent.subtreeSize)) * 0.24);
+        const wEndBase = Math.min(2.1, 0.45 + Math.sqrt(Math.max(1, ln.subtreeSize)) * 0.18);
+        const wStart = (0.7 + (wStartBase - 0.7) * canopy.t) * (isSelectedBranch ? 1.35 : isHoveredBranch ? 1.25 : 1);
+        const wEnd = (0.65 + (wEndBase - 0.65) * canopy.t) * (isSelectedBranch ? 1.35 : isHoveredBranch ? 1.25 : 1);
+
+        let rgb = "70, 76, 90";
+        let al = 0.45 + (0.34 - 0.45) * canopy.t;
+        if (canopyEdge.isLiveBranch) {
+          if (canopyEdge.hasHand) {
+            rgb = "207, 184, 168";
+            al = 0.55 + (0.82 - 0.55) * canopy.t;
+          } else if (canopyEdge.isLiveEdge) {
+            rgb = "159, 169, 192";
+            al = 0.5 + (0.5 + 0.38 * canopyEdge.doi - 0.5) * canopy.t;
+          } else {
+            rgb = "86, 93, 110";
+            al = 0.42 + (0.38 - 0.42) * canopy.t;
+          }
+        }
+        const finalAlpha = isSelectedBranch
+          ? 0.96
+          : isHoveredBranch
+            ? Math.min(0.92, al + hoverAlpha * 0.38)
+            : inLin
+              ? Math.max(al, 0.78 * focusDim)
+              : al * (1 - focusDim * 0.82);
+
+        drawTaperedBezier(
+          ctx,
+          bez.x0,
+          bez.y0,
+          bez.c1x,
+          bez.c1y,
+          bez.c2x,
+          bez.c2y,
+          bez.x1,
+          bez.y1,
+          wStart,
+          wEnd,
+          isSelectedBranch ? "#f4f5fa" : `rgba(${rgb}, ${finalAlpha.toFixed(3)})`,
+          11,
+        );
+        edgeHits.push({
+          sel: selObj,
+          pts: sampleCubic(bez.x0, bez.y0, bez.c1x, bez.c1y, bez.c2x, bez.c2y, bez.x1, bez.y1, 7),
+        });
+        return;
+      }
+
       const massLumBoost = Math.min(0.20, Math.sqrt(parent.subtreeSize) * 0.032);
       const restAlpha = isCrossProject
         ? 0.035
         : Math.min(0.46, (tier === "countries" ? 0.22 : 0.26) + massLumBoost);
-      const alpha = isSelectedBranch
-        ? 0.94
-        : hasSearch && !hasFocus
-          ? 0.10
-          : inLin
-            ? restAlpha * (1 - focusDim) + 0.78 * focusDim
-            : isHoveredBranch
-              ? Math.min(0.84, restAlpha + hoverAlpha * 0.44)
-              : restAlpha * (1 - focusDim) + (orderBloom ? 0.01 : isCrossProject ? 0.015 : 0.04) * focusDim;
+      const alpha =
+        (isSelectedBranch
+          ? 0.94
+          : hasSearch && !hasFocus
+            ? 0.10
+            : inLin
+              ? restAlpha * (1 - focusDim) + 0.78 * focusDim
+              : isHoveredBranch
+                ? Math.min(0.84, restAlpha + hoverAlpha * 0.44)
+                : restAlpha * (1 - focusDim) + (orderBloom ? 0.01 : isCrossProject ? 0.015 : 0.04) * focusDim) *
+        neighborMul;
 
       // Leonardo da Vinci area-preserving tapering: heavy real lineages naturally read as living trunks!
       const wStartRest = Math.min(3.4, 0.95 + Math.sqrt(parent.subtreeSize) * 0.34);
@@ -1983,6 +2345,33 @@ export default function MaceCanvas({
         sel: selObj,
         pts: sampleVascularPath(geom, 7),
       });
+    };
+
+    const deferredCanopyEdges: { parent: LayoutNode; child: LayoutNode; ce: NonNullable<ReturnType<CanopyPlan["edgeByKey"]["get"]>> }[] = [];
+    for (const ln of layout.nodes) {
+      if (!ln.parentId || !visible.has(ln.id) || !visible.has(ln.parentId)) continue;
+      const parent = layout.byId.get(ln.parentId);
+      if (!parent) continue;
+      if (orderBloom?.coreSet.has(ln.id) && orderBloom.coreSet.has(parent.id)) continue; // drawn in 5c
+      if (canopy && parent.groupKey === canopy.plan.project && ln.groupKey === canopy.plan.project) {
+        const ce = canopy.plan.edgeByKey.get(`${parent.id}|${ln.id}`);
+        if (ce) {
+          deferredCanopyEdges.push({ parent, child: ln, ce });
+          continue;
+        }
+      }
+      drawParentEdge(parent, ln);
+    }
+    if (deferredCanopyEdges.length > 0) {
+      deferredCanopyEdges.sort(
+        (a, b) =>
+          (a.ce.isLiveBranch ? 1 : 0) - (b.ce.isLiveBranch ? 1 : 0) ||
+          (a.ce.isLiveEdge ? 1 : 0) - (b.ce.isLiveEdge ? 1 : 0) ||
+          a.ce.doi - b.ce.doi,
+      );
+      for (const item of deferredCanopyEdges) {
+        drawParentEdge(item.parent, item.child, item.ce);
+      }
     }
     trunkHuggingRef.current = braidedEdgesDrawn;
 
@@ -2247,7 +2636,55 @@ export default function MaceCanvas({
     }
 
     // 6a. At rest: ZERO resting intra-project task_edges cobweb!
-    //     `task_edges` reveal cleanly on calm hover or 1-click Focus Bloom (Pass 6b below).
+    //     When a project canopy is open, surface cross-project order links (`depends_on` / `next_after` / `blocks`)
+    //     quietly as whisper-thin dashed arcs curving gently out of the corridor without slicing through branches.
+    if (canopy && canopy.t > 0.25 && showEdges && !orderBloom && canopy.plan.crossOrderEdges.length > 0) {
+      const crossAlpha = 0.14 * canopy.t * (1 - focusDim * 0.78);
+      if (crossAlpha > 0.015) {
+        const [cLWorld, cRWorld] = canopy.plan.corridorAt(canopy.t);
+        const cL = toScreenX(cLWorld, cam, w);
+        const cR = toScreenX(cRWorld, cam, w);
+        ctx.save();
+        ctx.lineWidth = 0.75;
+        ctx.setLineDash([3, 4]);
+        for (const item of canopy.plan.crossOrderEdges) {
+          const e = item.edge;
+          const k = `${e.source_id}|${e.target_id}|${e.predicate}`;
+          if (focusedEdgeKeys.has(k) || (hoverAlpha > 0.02 && hGlow.edgeKeys.has(`e:${k}`))) continue;
+          const a = layout.byId.get(e.source_id);
+          const b = layout.byId.get(e.target_id);
+          if (!a || !b) continue;
+          const pa = worldPosOf(a);
+          const pb = worldPosOf(b);
+          const ax = toScreenX(pa.x, cam, w);
+          const ay = toScreenY(pa.y, cam, h);
+          const bx = toScreenX(pb.x, cam, w);
+          const by = toScreenY(pb.y, cam, h);
+          if (Math.max(ax, bx) < RULER_W - 60 || Math.min(ax, bx) > w + 60) continue;
+          if (Math.max(ay, by) < -60 || Math.min(ay, by) > h + 60) continue;
+          // Guide the arc cleanly through the corridor's near wall so it never slashes through active clusters
+          const goingRight = bx >= ax;
+          const wallX = goingRight ? cR : cL;
+          const c1x = item.localIsSource ? wallX : ax + (bx - ax) * 0.35;
+          const c2x = item.localIsSource ? bx - (bx - wallX) * 0.45 : wallX;
+          const c1y = ay + (by - ay) * 0.22;
+          const c2y = ay + (by - ay) * 0.78;
+          ctx.strokeStyle = `rgba(186, 194, 214, ${crossAlpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
+          ctx.stroke();
+          const ang = Math.atan2(by - c2y, bx - c2x);
+          drawArrow(ctx, [bx - Math.cos(ang) * 7, by - Math.sin(ang) * 7], ang, 4.5, `rgba(186, 194, 214, ${(crossAlpha * 1.4).toFixed(3)})`);
+          edgeHits.push({
+            sel: { kind: "edge", edge: e },
+            pts: sampleCubic(ax, ay, c1x, c1y, c2x, c2y, bx, by, 7),
+          });
+        }
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
 
     // Hover-revealed trunk-bundled task_edges (full predicate texture & arrowheads on hover!)
     if (showEdges && hoverAlpha > 0.02) {
@@ -2367,8 +2804,30 @@ export default function MaceCanvas({
       const isHovered = ln.id === hoverId;
       const isHoverNeighbor = hoverAlpha > 0.02 && hGlow.ids.has(ln.id);
       const inScope = !hasScopeLens || matchesScopeLens(ln);
+
+      // Inside an unfolded Far-View Canopy, lone finished tasks dissolve cleanly into the Concept 2 Spine Density
+      // Ticks (±2..9px) unless hovered, focused, searched, or zoomed all the way into Streets cards.
+      let canopyNodeMul = 1;
+      if (canopy && canopy.t > 0.05) {
+        if (ln.groupKey === canopy.plan.project) {
+          if (
+            canopy.plan.loneDoneSet.has(ln.id) &&
+            !isFocus &&
+            !isSelected &&
+            !isHovered &&
+            !isHit &&
+            !isStreets
+          ) {
+            if (canopy.t >= 0.9) continue;
+            canopyNodeMul = (1 - canopy.t) * 0.78;
+          }
+        } else if (!hasFocus && !isHovered && !isHit) {
+          canopyNodeMul = 1 - 0.32 * canopy.t;
+        }
+      }
+
       // CRITICAL: dim NEVER triggers from hover! Only explicit click focus, search, or scope lens.
-      const { dim, alpha: light } = nodeLight({
+      const { dim, alpha: rawLight } = nodeLight({
         isPicked: isFocus || isSelected,
         isHovered,
         hasFocus,
@@ -2380,6 +2839,7 @@ export default function MaceCanvas({
         focusDim,
         rest: orderBloom ? 0.07 : 0.16,
       });
+      const light = rawLight * canopyNodeMul;
       const halo = haloOf(ln.node.status);
       const goesOn = ln.isActiveAgent && isGoingOn(ln.node.status, ln.node.updated_at, nowMs);
 
@@ -2756,6 +3216,58 @@ export default function MaceCanvas({
       }
       ctx.restore();
     }
+    // 7a-canopy-unfold. Calm corridor landmark labels strictly inside [cL, cR] for major living branches
+    if (canopy && canopy.t > 0.82 && !isStreets && !hasFocus) {
+      const [cLWorld, cRWorld] = canopy.plan.corridorAt(canopy.t);
+      const cL = Math.max(RULER_W + 6, toScreenX(cLWorld, cam, w));
+      const cR = Math.min(w - 8, toScreenX(cRWorld, cam, w));
+      const spineSX = toScreenX(canopy.plan.spineXAt(canopy.t), cam, w);
+      const labelFade = Math.min(1, (canopy.t - 0.82) / 0.18);
+      const majorCandidates = canopy.plan.branches
+        .filter((b) => b.isLive && b.isMajor)
+        .sort((a, b) => b.doi - a.doi || b.members.length - a.members.length);
+      let drawnCorridorLabels = 0;
+      ctx.save();
+      ctx.font = '500 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif';
+      for (const br of majorCandidates) {
+        if (drawnCorridorLabels >= 8) break;
+        const anchorNode = layout.byId.get(br.anchorNodeId) ?? layout.byId.get(br.rootId);
+        if (!anchorNode) continue;
+        const ap = worldPosOf(anchorNode);
+        const ax = toScreenX(ap.x, cam, w);
+        const ay = toScreenY(ap.y, cam, h);
+        if (ay < 54 || ay > h - 52 || ax < RULER_W || ax > w) continue;
+        const tw = ctx.measureText(br.label).width + 10;
+        const lx =
+          br.side < 0
+            ? Math.max(cL + 6, Math.min(spineSX - tw - 8, ax - tw * 0.35))
+            : Math.max(spineSX + 8, Math.min(cR - tw - 6, ax - tw * 0.65));
+        if (lx + tw > w - 8 || lx < RULER_W + 4) continue;
+        const ly = Math.max(54, Math.min(h - 52, ay - 10));
+        const bx0 = lx;
+        const by0 = ly - 7.5;
+        const bx1 = lx + tw;
+        const by1 = ly + 7.5;
+        if (textBoxes.some(([ox0, oy0, ox1, oy1]) => bx0 < ox1 + 5 && bx1 > ox0 - 5 && by0 < oy1 + 4 && by1 > oy0 - 4)) {
+          continue;
+        }
+        textBoxes.push([bx0 - 2, by0 - 2, bx1 + 2, by1 + 2]);
+        canopyHits.push({ rootId: br.rootId, x0: bx0, y0: by0, x1: bx1, y1: by1 });
+        ctx.globalAlpha = labelFade;
+        drawRoundedRect(ctx, bx0, by0, tw, 15, 3);
+        ctx.fillStyle = "rgba(7, 8, 11, 0.88)";
+        ctx.fill();
+        ctx.strokeStyle = br.handCount > 0 ? "rgba(207, 184, 168, 0.38)" : "rgba(182, 192, 214, 0.22)";
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+        ctx.fillStyle = "#d8dce6";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(br.label, bx0 + 5, ly + 0.2);
+        drawnCorridorLabels++;
+      }
+      ctx.restore();
+    }
     canopyHitsRef.current = canopyHits;
 
     // 7b. Time Capsules: dashed beam from created_at -> reveal_at + clickable Capsule Pill!
@@ -2832,6 +3344,11 @@ export default function MaceCanvas({
     });
     let drawnLabels = 0;
 
+    const [canopyGuardL, canopyGuardR] =
+      canopy && canopy.t > 0.5 && !hasFocus
+        ? canopy.plan.corridorAt(canopy.t).map((wx) => toScreenX(wx, cam, w))
+        : [Infinity, -Infinity];
+
     for (const win of champWinners) {
       const entry = nodeByChampId.get(win.id);
       if (!entry) continue;
@@ -2839,6 +3356,18 @@ export default function MaceCanvas({
       const isFocus = ln.id === activeFocusId || ln.id === selectedId || Boolean(lineage?.focusIds.has(ln.id));
       const isHovered = ln.id === hoverId;
       const isHub = ln.isHub;
+      // Keep neighbor project labels cleanly outside the opened project's optical corridor
+      if (
+        canopy &&
+        canopy.t > 0.5 &&
+        !hasFocus &&
+        !isHovered &&
+        ln.groupKey !== canopy.plan.project &&
+        sx + r + 90 > canopyGuardL &&
+        sx - r - 12 < canopyGuardR
+      ) {
+        continue;
+      }
       const pPrefix = ln.node.priority <= 1 ? `▲ ` : "";
       const pullPrefix = orderSteps?.next.has(ln.id) ? "next → " : focusBloom?.pulledSet.has(ln.id) ? `⇄ ` : "";
       const folded = orderBloom?.foldedSides.get(ln.id);
@@ -3181,11 +3710,13 @@ export default function MaceCanvas({
     }
 
     // Sync single-line Territory Horizon Rail positions & off-screen game-HUD edge arrows at 60fps
-    syncHorizonRail(cam, w);
+    syncHorizonRail(cam, w, canopy);
   }, [
     layout,
     size,
     buildVisibility,
+    getCanopyPlan,
+    openedProject,
     isNodeFilteredIn,
     matchesScopeLens,
     hasScopeLens,
@@ -3340,6 +3871,31 @@ export default function MaceCanvas({
         }
       }
 
+      // 5. THALAMUS 1.5.0 Far-View Canopy Opening animation (smooth breathing 0 <-> 1; fold-then-unfold on switch)
+      const targetCanopyProj =
+        focusBloom || orderBloom || visibleProjects || isolatedBranchRootId ? null : openedProject;
+      const cAnim = canopyAnimRef.current;
+      if (targetCanopyProj === cAnim.renderedProject) {
+        if (targetCanopyProj !== null && cAnim.rawT < 1) {
+          cAnim.rawT = Math.min(1, cAnim.rawT + dt * 1.55);
+          needsMore = true;
+        } else if (targetCanopyProj === null && cAnim.rawT > 0) {
+          cAnim.rawT = 0;
+        }
+      } else if (cAnim.renderedProject !== null && cAnim.rawT > 0.001) {
+        const foldSpeed = targetCanopyProj !== null ? 2.8 : 1.75;
+        cAnim.rawT = Math.max(0, cAnim.rawT - dt * foldSpeed);
+        if (cAnim.rawT <= 0.001) {
+          cAnim.rawT = 0;
+          cAnim.renderedProject = targetCanopyProj;
+        }
+        needsMore = true;
+      } else {
+        cAnim.renderedProject = targetCanopyProj;
+        cAnim.rawT = 0;
+        if (targetCanopyProj !== null) needsMore = true;
+      }
+
       renderFrame();
       // Keep gently alive while active agents breathe with white pulse (or while motion settles)
       if (needsMore || (areaMarkRef.current && !covered) || (layout.activeAgents.length > 0 && !covered)) {
@@ -3351,7 +3907,7 @@ export default function MaceCanvas({
       alive = false;
       cancelAnimationFrame(rafRef.current);
     };
-  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq, areaRequest, covered, glideSeq]);
+  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, openedProject, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq, areaRequest, covered, glideSeq]);
 
   useEffect(() => {
     if (!sideways) return;
@@ -3526,6 +4082,65 @@ export default function MaceCanvas({
         if (bloom) frameBounds(bloom.bloomBounds, 0.5, 1.45);
         return e;
       },
+      openProject: (project: string | null) => {
+        onToggleOpenedProject?.(project);
+      },
+      getCanopyState: () => {
+        const anim = canopyAnimRef.current;
+        const t = anim.renderedProject ? canopyEase(anim.rawT) : 0;
+        const plan = anim.renderedProject ? getCanopyPlan(anim.renderedProject) : null;
+        if (!plan) {
+          return {
+            openedProject,
+            renderedProject: anim.renderedProject,
+            canopyT: 0,
+            corridorWidthFrac: 0,
+            projectsOnScreen: layout.countries.length,
+            totalProjects: layout.countries.length,
+            orderBroken: 0,
+            maxNeighborBendPx: 0,
+            realEdgesDrawn: 0,
+            spineTickCount: 0,
+            crossOrderCount: 0,
+            closedDiffMaxPx: 0,
+          };
+        }
+        const cam = camRef.current;
+        const { w } = size;
+        const ordered = layout.countries
+          .map((c) => ({
+            base: c.trunkX,
+            now: plan.trunkWorldXAt(c.project, c.trunkX, t),
+          }))
+          .sort((a, b) => a.base - b.base);
+        let orderBroken = 0;
+        for (let i = 1; i < ordered.length; i++) {
+          if (ordered[i].now < ordered[i - 1].now - 1e-6) orderBroken++;
+        }
+        let projectsOnScreen = 0;
+        for (const c of layout.countries) {
+          const sx = toScreenX(plan.trunkWorldXAt(c.project, c.trunkX, t), cam, w);
+          if (sx >= RULER_W - 8 && sx <= w + 8) projectsOnScreen++;
+        }
+        let closedDiffMax = 0;
+        for (const n of layout.nodes) {
+          closedDiffMax = Math.max(closedDiffMax, Math.abs(plan.nodeWorldXAt(n, 0) - n.x));
+        }
+        return {
+          openedProject,
+          renderedProject: anim.renderedProject,
+          canopyT: +t.toFixed(3),
+          corridorWidthFrac: +plan.corridorWidthFrac.toFixed(3),
+          projectsOnScreen,
+          totalProjects: layout.countries.length,
+          orderBroken,
+          maxNeighborBendPx: 0,
+          realEdgesDrawn: plan.edges.length,
+          spineTickCount: plan.spineTicks.length,
+          crossOrderCount: plan.crossOrderEdges.length,
+          closedDiffMaxPx: +closedDiffMax.toFixed(4),
+        };
+      },
       openWindow: (id: string) => onOpenWindow(id),
       unfoldNode: (id: string) => onToggleMatryoshka(id),
       findBiggestHub: () => {
@@ -3597,6 +4212,10 @@ export default function MaceCanvas({
     onOpenWindow,
     onToggleMatryoshka,
     onSetPlayheadMs,
+    onToggleOpenedProject,
+    openedProject,
+    getCanopyPlan,
+    size,
   ]);
 
   // Node hit-testing (supports both Streets rect cards & circle nodes)
@@ -3962,8 +4581,19 @@ export default function MaceCanvas({
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
-      onSelectNode(null);
-      onSelectEdge(null);
+      // Single click on a project Origin Diamond `◇` unfolds/folds that project's Far-View canopy!
+      for (const oh of originHitsRef.current) {
+        if (Math.hypot(sx - oh.sx, sy - oh.sy) <= 12) {
+          onToggleOpenedProject?.(oh.project);
+          return;
+        }
+      }
+      if (selectedId || selectedEdge) {
+        onSelectNode(null);
+        onSelectEdge(null);
+      } else if (openedProject) {
+        onToggleOpenedProject?.(null);
+      }
     }
   };
 
@@ -4009,7 +4639,7 @@ export default function MaceCanvas({
       {/* Unified Single-Line Territory Horizon Rail (v0.10):
           Syncs 1:1 with project X columns on canvas + game-HUD ‹ / › off-screen directional arrows. */}
       <div className="horizon-rail" role="navigation" aria-label="Project territories">
-        {visibleProjects !== null && (
+        {(visibleProjects !== null || openedProject !== null) && (
           <button
             className="hz-all-btn tip-wrap tip-top tip-left"
             onClick={() => onClearProjects?.()}
@@ -4017,13 +4647,15 @@ export default function MaceCanvas({
           >
             All
             <span className="hud-tip">
-              <span>Show all territories</span>
+              <span>Fold canopy &amp; show all territories</span>
             </span>
           </button>
         )}
         {layout.countries.map((c) => {
           const isMuted = visibleProjects !== null && !visibleProjects.has(c.project);
-          const isActiveFilter = visibleProjects !== null && visibleProjects.has(c.project);
+          const isActiveFilter =
+            (visibleProjects !== null && visibleProjects.has(c.project)) ||
+            openedProject === c.project;
           const pct = c.count > 0 ? Math.round((c.doneCount / c.count) * 100) : 0;
           const poleInfo =
             !c.isOneSided && c.leftPoleLabel && c.rightPoleLabel
@@ -4055,12 +4687,19 @@ export default function MaceCanvas({
                   renderFrame();
                 }
               }}
-              onClick={() => {
+              onClick={(ev) => {
+                if (ev.shiftKey || ev.metaKey || ev.ctrlKey) {
+                  onToggleProject?.(c.project);
+                  return;
+                }
                 const edge = railEdgeMapRef.current.get(c.project) ?? "in";
                 if (edge === "left" || edge === "right") {
-                  // Off-screen game-HUD arrow: 1× click glides camera right to that territory!
-                  if (isMuted) onToggleProject?.(c.project);
-                  frameCountry(c.project, true);
+                  // Off-screen game-HUD arrow: 1× click opens canopy & frames full living map!
+                  if (onToggleOpenedProject) onToggleOpenedProject(c.project);
+                  else {
+                    if (isMuted) onToggleProject?.(c.project);
+                    frameCountry(c.project, true);
+                  }
                   return;
                 }
                 if (railClickTimerRef.current !== null) {
@@ -4069,7 +4708,8 @@ export default function MaceCanvas({
                 }
                 railClickTimerRef.current = window.setTimeout(() => {
                   railClickTimerRef.current = null;
-                  onToggleProject?.(c.project);
+                  if (onToggleOpenedProject) onToggleOpenedProject(c.project);
+                  else onToggleProject?.(c.project);
                 }, 185);
               }}
               onDoubleClick={(ev) => {
@@ -4095,7 +4735,7 @@ export default function MaceCanvas({
                 <span>
                   {c.project} · {c.count} ({pct}%){poleInfo}
                 </span>
-                <kbd>1× filter · 2× zoom</kbd>
+                <kbd>1× unfold · 2× zoom</kbd>
               </span>
             </button>
           );
