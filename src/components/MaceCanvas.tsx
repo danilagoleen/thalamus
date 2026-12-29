@@ -66,6 +66,8 @@ import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
 
 import {
+  canopyResumeZoom,
+  computeFocusCamera,
   computeFramedCamera,
   MAX_YSTRETCH,
   MAX_ZOOM,
@@ -73,6 +75,7 @@ import {
   MIN_ZOOM,
   RULER_W,
   stepCameraGlide,
+  stepWheelZoom,
   Y_ZOOM_EXP,
   yScaleOf,
   type Camera,
@@ -637,6 +640,13 @@ export default function MaceCanvas({
     renderedProject: null,
     rawT: 0,
   });
+  // While zoomed into a focused branch, keep `openedProject` persisted as user state but
+  // suspend re-unfolding the far-view canopy on empty-click until the user zooms back near overview.
+  const canopySuspendedRef = useRef<{ active: boolean; atZoom: number }>({
+    active: false,
+    atZoom: 0,
+  });
+  const canopyWakeCheckRef = useRef<() => void>(() => {});
   const canopyCacheRef = useRef<{
     layout: MaceLayout | null;
     viewKey: string;
@@ -690,6 +700,7 @@ export default function MaceCanvas({
   const prevOpenedProjRef = useRef<string | null>(null);
   useEffect(() => {
     if (openedProject && openedProject !== prevOpenedProjRef.current) {
+      canopySuspendedRef.current = { active: false, atZoom: 0 };
       const overview = fitCameraToLayout(layout, size.w, size.h);
       const cur = camRef.current;
       const plan = getCanopyPlan(openedProject);
@@ -701,6 +712,8 @@ export default function MaceCanvas({
       if (zoomedIn || clipped) {
         targetCamRef.current = overview;
       }
+    } else if (!openedProject) {
+      canopySuspendedRef.current = { active: false, atZoom: 0 };
     }
     prevOpenedProjRef.current = openedProject;
   }, [openedProject, layout, size.w, size.h, getCanopyPlan]);
@@ -803,6 +816,22 @@ export default function MaceCanvas({
     [size.w, size.h],
   );
 
+  // Adaptive focus framing for a clicked/focused branch bloom (readable Streets scale on small
+  // 1..5 node branches without card collisions, exact 1.5.1 framing on medium/large branches >= 9).
+  const frameBloom = useCallback(
+    (bloom: FocusBloomResult, minZoom = 0.36, baseLargeMaxZoom = 0.96) => {
+      targetCamRef.current = computeFocusCamera(
+        bloom.bloomBounds,
+        [...bloom.targets.values()],
+        size.w,
+        size.h,
+        minZoom,
+        baseLargeMaxZoom,
+      );
+    },
+    [size.w, size.h],
+  );
+
   // Helper to frame a set of node IDs into the viewport smoothly using sublinear Y-zoom
   const frameIds = useCallback(
     (ids: Iterable<string>, maxZoom = 1.55) => {
@@ -834,17 +863,17 @@ export default function MaceCanvas({
     if (seq === prevFitLineageSeqRef.current) return;
     prevFitLineageSeqRef.current = seq;
     if (focusBloom) {
-      frameBounds(focusBloom.bloomBounds, 0.45, 1.48);
+      frameBloom(focusBloom, 0.45, 1.48);
     } else if (lineage && lineage.allHighlighted.size > 0) {
       frameIds(lineage.allHighlighted, 1.45);
     }
-  }, [fitLineageSeq, focusBloom, lineage, frameBounds, frameIds]);
+  }, [fitLineageSeq, focusBloom, lineage, frameBloom, frameIds]);
 
   useEffect(() => {
     if (prevOrderViewRef.current === orderView) return;
     prevOrderViewRef.current = orderView;
-    if (focusBloom) frameBounds(focusBloom.bloomBounds, 0.36, 0.96);
-  }, [orderView, focusBloom, frameBounds]);
+    if (focusBloom) frameBloom(focusBloom, 0.36, 0.96);
+  }, [orderView, focusBloom, frameBloom]);
 
   // When a branch is flown to or isolated (fitBranchReq.seq increments), frame the bloomed CORE branch cleanly
   const prevFitBranchSeqRef = useRef(fitBranchReq?.seq ?? 0);
@@ -853,12 +882,12 @@ export default function MaceCanvas({
     if (!fitBranchReq || seq === prevFitBranchSeqRef.current) return;
     prevFitBranchSeqRef.current = seq;
     if (focusBloom) {
-      frameBounds(focusBloom.bloomBounds, 0.52, 1.5);
+      frameBloom(focusBloom, 0.52, 1.5);
     } else {
       const ids = collectBranchIds(layout, fitBranchReq.rootId, false);
       if (ids.size > 0) frameIds(ids, 1.48);
     }
-  }, [fitBranchReq, layout, focusBloom, frameBounds, frameIds]);
+  }, [fitBranchReq, layout, focusBloom, frameBloom, frameIds]);
 
   const hasScopeLens = Boolean(domainFilter || phaseFilter);
 
@@ -903,8 +932,6 @@ export default function MaceCanvas({
     (wx - cam.x) * cam.zoom + (w + RULER_W) / 2;
   const toScreenY = (wy: number, cam: Camera, h: number) =>
     (wy - cam.y) * yScaleOf(cam) + h / 2;
-  const toWorldX = (sx: number, cam: Camera, w: number) =>
-    (sx - (w + RULER_W) / 2) / cam.zoom + cam.x;
   const toWorldY = (sy: number, cam: Camera, h: number) =>
     (sy - h / 2) / yScaleOf(cam) + cam.y;
 
@@ -2077,13 +2104,18 @@ export default function MaceCanvas({
         bMaxX = Math.min(bMaxX, projReg.x1 + 14);
       }
 
-      const padX = Math.max(12, Math.min(24, 14 * Math.sqrt(cam.zoom) + 5));
+      const streetsCardHalfW =
+        isActiveBranch && tier === "streets" ? (cam.zoom >= 1.85 ? 111 : 89) : 0;
+      const streetsCardHalfH =
+        isActiveBranch && tier === "streets" ? (cam.zoom >= 1.85 ? 29 : 20) : 0;
+      const padX = Math.max(12, Math.min(24, 14 * Math.sqrt(cam.zoom) + 5)) + streetsCardHalfW;
+      const padY = 10 + streetsCardHalfH;
       const sx0 = toScreenX(bMinX, cam, w) - padX;
       const sx1 = toScreenX(bMaxX, cam, w) + padX;
       const rawY0 = toScreenY(bMinY, cam, h);
       const rawY1 = toScreenY(bMaxY, cam, h);
-      const sy0 = Math.min(rawY0, rawY1) - 10;
-      const sy1 = Math.max(rawY0, rawY1) + 10;
+      const sy0 = Math.min(rawY0, rawY1) - padY;
+      const sy1 = Math.max(rawY0, rawY1) + padY;
       if (sx1 < RULER_W || sx0 > w || sy1 < 44 || sy0 > h) return;
 
       const bw = sx1 - sx0;
@@ -3975,8 +4007,34 @@ export default function MaceCanvas({
       }
 
       // 5. THALAMUS 1.5.0 Far-View Canopy Opening animation (smooth breathing 0 <-> 1; fold-then-unfold on switch)
+      // Entering branch focus suspends physical canopy unfold while preserving `openedProject` as persistent
+      // user state; once focus clears and camera returns near overview zoom, the canopy breathes back open.
+      const susp = canopySuspendedRef.current;
+      if (focusBloom || orderBloom) {
+        if (openedProject) {
+          susp.active = true;
+          susp.atZoom = Math.max(
+            susp.atZoom,
+            camRef.current.zoom,
+            targetCamRef.current?.zoom ?? camRef.current.zoom,
+          );
+        }
+      } else if (susp.active) {
+        if (!openedProject || visibleProjects || isolatedBranchRootId) {
+          susp.active = false;
+          susp.atZoom = 0;
+        } else {
+          const overview = fitCameraToLayout(layout, size.w, size.h);
+          if (camRef.current.zoom <= canopyResumeZoom(overview.zoom, susp.atZoom)) {
+            susp.active = false;
+            susp.atZoom = 0;
+          }
+        }
+      }
       const targetCanopyProj =
-        focusBloom || orderBloom || visibleProjects || isolatedBranchRootId ? null : openedProject;
+        focusBloom || orderBloom || visibleProjects || isolatedBranchRootId || susp.active
+          ? null
+          : openedProject;
       const cAnim = canopyAnimRef.current;
       if (targetCanopyProj === cAnim.renderedProject) {
         if (targetCanopyProj !== null && cAnim.rawT < 1) {
@@ -4173,7 +4231,7 @@ export default function MaceCanvas({
         onSelectEdge(null);
         onSelectNode(id);
         const bloom = bloomFor([id], null);
-        if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
+        if (bloom) frameBloom(bloom, 0.36, 0.96);
         return true;
       },
       selectEdgeByIndex: (idx = 0) => {
@@ -4197,6 +4255,7 @@ export default function MaceCanvas({
             openedProject,
             renderedProject: anim.renderedProject,
             canopyT: 0,
+            canopySuspended: canopySuspendedRef.current.active,
             corridorWidthFrac: 0,
             projectsOnScreen: layout.countries.length,
             totalProjects: layout.countries.length,
@@ -4233,6 +4292,7 @@ export default function MaceCanvas({
           openedProject,
           renderedProject: anim.renderedProject,
           canopyT: +t.toFixed(3),
+          canopySuspended: canopySuspendedRef.current.active,
           corridorWidthFrac: +plan.corridorWidthFrac.toFixed(3),
           projectsOnScreen,
           totalProjects: layout.countries.length,
@@ -4338,6 +4398,7 @@ export default function MaceCanvas({
     isolatedBranchRootId,
     playheadProject,
     frameBounds,
+    frameBloom,
     renderFrame,
     onSelectNode,
     onSelectEdge,
@@ -4430,6 +4491,20 @@ export default function MaceCanvas({
     downHitNode: string | null;
   } | null>(null);
 
+  // Keep wheel zoom able to wake the RAF animation loop if zooming out crosses the canopy resume threshold
+  canopyWakeCheckRef.current = () => {
+    const susp = canopySuspendedRef.current;
+    if (!susp.active || !openedProject || focusBloom || orderBloom || visibleProjects || isolatedBranchRootId) {
+      return;
+    }
+    const overview = fitCameraToLayout(layout, size.w, size.h);
+    if (camRef.current.zoom <= canopyResumeZoom(overview.zoom, susp.atZoom)) {
+      susp.active = false;
+      susp.atZoom = 0;
+      setGlideSeq((n) => n + 1);
+    }
+  };
+
   // Attach non-passive wheel listener natively so preventDefault() never triggers Chromium passive warnings
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -4440,26 +4515,22 @@ export default function MaceCanvas({
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
-      const cam = camRef.current;
 
       // Responsive trackpad pinch-zoom on macOS sends ctrlKey=true with small deltaY (~1-5);
       // scale sensitivity cleanly while capping single-event step so zoom never jumps.
       const sens = e.ctrlKey ? 0.01 : 0.0022;
       const clampedDelta = Math.max(-180, Math.min(180, e.deltaY));
       const factor = Math.exp(-clampedDelta * sens);
-      if (e.shiftKey || sx < RULER_W) {
-        const wy = toWorldY(sy, cam, size.h);
-        const nextStretch = Math.max(MIN_YSTRETCH, Math.min(MAX_YSTRETCH, cam.yStretch * factor));
-        cam.yStretch = nextStretch;
-        cam.y = wy - (sy - size.h / 2) / yScaleOf(cam);
-      } else {
-        const wx = toWorldX(sx, cam, size.w);
-        const wy = toWorldY(sy, cam, size.h);
-        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cam.zoom * factor));
-        cam.zoom = nextZoom;
-        cam.x = wx - (sx - (size.w + RULER_W) / 2) / cam.zoom;
-        cam.y = wy - (sy - size.h / 2) / yScaleOf(cam);
-      }
+      camRef.current = stepWheelZoom(
+        camRef.current,
+        sx,
+        sy,
+        size.w,
+        size.h,
+        factor,
+        e.shiftKey || sx < RULER_W,
+      );
+      canopyWakeCheckRef.current();
       renderFrame();
     };
     canvas.addEventListener("wheel", handleWheel, { passive: false });
@@ -4689,7 +4760,7 @@ export default function MaceCanvas({
         // 1-Click Choreographed Focus Bloom: gentle context-preserving zoom while clicked node stays anchored!
         const bloom = bloomFor([hitNode], null);
         seedFromCanopy(bloom);
-        if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
+        if (bloom) frameBloom(bloom, 0.36, 0.96);
         return;
       }
       // Single click on a zigzag gap seam pill unfolds/refolds THAT individual gap!
@@ -4705,7 +4776,7 @@ export default function MaceCanvas({
         else onSelectNode(hitCanopy);
         const bloom = bloomFor([hitCanopy], null);
         seedFromCanopy(bloom);
-        if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
+        if (bloom) frameBloom(bloom, 0.36, 0.96);
         return;
       }
       // Single click on a Project Timeline Spine opens TimeSliceWindow scoped STRICTLY to that project!
@@ -4726,7 +4797,7 @@ export default function MaceCanvas({
             : [hitE.edge.source_id, hitE.edge.target_id];
         const bloom = bloomFor(ids, hitE);
         seedFromCanopy(bloom);
-        if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
+        if (bloom) frameBloom(bloom, 0.36, 0.96);
         return;
       }
       // Single click on a project Origin Diamond `◇` unfolds/folds that project's Far-View canopy!
@@ -4848,6 +4919,7 @@ export default function MaceCanvas({
                     !selectedId &&
                     !selectedEdge &&
                     !isolatedBranchRootId &&
+                    !canopySuspendedRef.current.active &&
                     camRef.current.zoom <= overview.zoom * 1.28;
                   if (alreadyUnfoldedOverview) {
                     onToggleOpenedProject?.(null);

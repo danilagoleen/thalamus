@@ -93,6 +93,130 @@ export function computeFramedCamera(
   };
 }
 
+export type FocusPoint2D = { x: number; y: number };
+
+const STREETS_TIER_ZOOM = 1.15;
+const STREETS_PREVIEW_ZOOM = 1.85;
+const STREETS_COMPACT_MAX_ZOOM = 1.78;
+const CITIES_UPPER_ZOOM = 1.12;
+
+/**
+ * Smooth, strictly monotonic zoom ceiling by focused branch size:
+ *  - Large/medium branches (>= 9 nodes): exact 1.5.1 ceiling (0.96, Cities tier).
+ *  - Small branches (1..8 nodes): smoothly scales up to readable Streets scale
+ *    (e.g. 2.05 for 1-node singleton, 1.86 for 2-node pair, 1.68 for 3-node branch).
+ */
+export function branchMaxZoom(nodeCount: number, baseLargeMaxZoom = 0.96): number {
+  if (nodeCount >= 9) return baseLargeMaxZoom;
+  const n = Math.max(1, nodeCount);
+  const boost = 1.09 * Math.pow((9 - n) / 8, 1.45);
+  return +(baseLargeMaxZoom + boost).toFixed(3);
+}
+
+function streetsCardsCollide(
+  points: readonly FocusPoint2D[],
+  zoom: number,
+  yScale: number,
+): boolean {
+  if (zoom < STREETS_TIER_ZOOM || points.length <= 1) return false;
+  const cw = zoom >= STREETS_PREVIEW_ZOOM ? 222 : 178;
+  const ch = zoom >= STREETS_PREVIEW_ZOOM ? 58 : 40;
+  for (let i = 0; i < points.length; i++) {
+    for (let j = i + 1; j < points.length; j++) {
+      if (
+        Math.abs((points[i].x - points[j].x) * zoom) < cw + 6 &&
+        Math.abs((points[i].y - points[j].y) * yScale) < ch + 6
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Adaptive focus framing for a clicked/focused branch bloom.
+ *
+ * - For medium & large branches (>= 9 nodes): identical to `computeFramedCamera`
+ *   (zero regression on accepted 1.5.1 large-branch framing).
+ * - For small branches & singletons (1..8 nodes): smoothly scales zoom and vertical
+ *   separation so active nodes read clearly inside the asymmetric safe-box while
+ *   explicitly reserving Streets glass-card footprints and stepping cleanly down
+ *   (preview 222x58 -> compact 178x40 -> crisp upper Cities 1.12) whenever cards
+ *   would collide.
+ */
+export function computeFocusCamera(
+  bounds: Bounds2D,
+  points: readonly FocusPoint2D[],
+  viewportW: number,
+  viewportH: number,
+  minZoom = 0.36,
+  baseLargeMaxZoom = 0.96,
+): Camera {
+  const n = Math.max(1, points.length);
+  if (n >= 9) {
+    return computeFramedCamera(bounds, viewportW, viewportH, minZoom, baseLargeMaxZoom, 3.8);
+  }
+
+  const safeLeft = RULER_W + FRAME_LEFT_PAD_PX;
+  const safeRight = Math.max(safeLeft + 240, viewportW - FRAME_RIGHT_PAD_PX);
+  const safeTop = Math.min(FRAME_TOP_SAFE_PX, Math.max(72, viewportH * 0.24));
+  const safeBot = Math.max(safeTop + 180, viewportH - FRAME_BOT_SAFE_PX);
+
+  const usableW = Math.max(240, safeRight - safeLeft);
+  const usableH = Math.max(180, safeBot - safeTop);
+
+  const rawW = Math.max(0, bounds.maxX - bounds.minX);
+  const rawH = Math.max(0, bounds.maxY - bounds.minY);
+  const smallT = (9 - n) / 8; // 1.0 at n=1, 0.125 at n=8
+  const minSpanX = 260 - 110 * smallT;
+  const minSpanY = 160 - 134 * smallT;
+  const maxYStretch = 3.8 + 3.0 * Math.pow(smallT, 1.2);
+
+  const solveAtCap = (capZoom: number): Camera => {
+    const cardPadX = capZoom >= STREETS_PREVIEW_ZOOM ? 236 : capZoom >= STREETS_TIER_ZOOM ? 190 : 0;
+    const cardPadY = capZoom >= STREETS_PREVIEW_ZOOM ? 68 : capZoom >= STREETS_TIER_ZOOM ? 48 : 0;
+    const effW = Math.max(240, usableW - cardPadX);
+    const effH = Math.max(180, usableH - cardPadY);
+    // Avoid over-stretching a 2-node vertical Order chain to opposite edges of the viewport.
+    const desiredH = n >= 8 ? effH : Math.min(effH, 160 + n * 52);
+
+    const spanX = Math.max(minSpanX, rawW);
+    const spanY = Math.max(minSpanY, rawH);
+
+    const zoomFromX = Math.max(minZoom, Math.min(capZoom, effW / spanX));
+    const zoomLimitForY = Math.pow(effH / (spanY * MIN_YSTRETCH), 1 / Y_ZOOM_EXP);
+    const zoom = Math.max(MIN_ZOOM, Math.min(zoomFromX, zoomLimitForY));
+
+    const yZoomTerm = Math.pow(zoom, Y_ZOOM_EXP);
+    const rawYStretch = desiredH / (spanY * yZoomTerm);
+    const yStretch = Math.max(MIN_YSTRETCH, Math.min(maxYStretch, rawYStretch));
+    const yScale = yZoomTerm * yStretch;
+
+    const targetScreenCenterX = (safeLeft + safeRight) / 2;
+    const targetScreenCenterY = (safeTop + safeBot) / 2;
+    const midX = (bounds.minX + bounds.maxX) / 2;
+    const midY = (bounds.minY + bounds.maxY) / 2;
+
+    return {
+      x: midX - (targetScreenCenterX - (viewportW + RULER_W) / 2) / zoom,
+      y: midY - (targetScreenCenterY - viewportH / 2) / yScale,
+      zoom,
+      yStretch,
+    };
+  };
+
+  const targetCap = branchMaxZoom(n, baseLargeMaxZoom);
+  let cam = solveAtCap(targetCap);
+  if (cam.zoom >= STREETS_PREVIEW_ZOOM && streetsCardsCollide(points, cam.zoom, yScaleOf(cam))) {
+    cam = solveAtCap(Math.min(targetCap, STREETS_COMPACT_MAX_ZOOM));
+  }
+  if (cam.zoom >= STREETS_TIER_ZOOM && streetsCardsCollide(points, cam.zoom, yScaleOf(cam))) {
+    cam = solveAtCap(Math.min(targetCap, CITIES_UPPER_ZOOM));
+  }
+  return cam;
+}
+
 /**
  * Advance `cur` smoothly toward `target` over `dt` seconds.
  *
@@ -145,4 +269,65 @@ export function stepCameraGlide(
     cam: { x: nextX, y: nextY, zoom: nextZoom, yStretch: nextYStretch },
     done: false,
   };
+}
+
+/**
+ * Manual wheel / 2-finger pinch zoom step anchored strictly at screen point `(sx, sy)`.
+ *
+ * - `stretchOnly === true` (`Shift+wheel` or wheel over left Time Ruler `sx < RULER_W`):
+ *   adjusts `yStretch` independently without modifying `zoom` or `x`.
+ * - `stretchOnly === false` (normal wheel or macOS trackpad 2-finger pinch):
+ *   scales both X (`zoom`) and Y (`yScale = zoom^Y_ZOOM_EXP * yStretch`) isotropically (1:1)
+ *   by adjusting `yStretch` by `(nextZoom / curZoom)^(1 - Y_ZOOM_EXP)` clamped within
+ *   `[MIN_YSTRETCH, MAX_YSTRETCH]`, keeping the world point under `(sx, sy)` pixel-locked.
+ */
+export function stepWheelZoom(
+  cam: Camera,
+  sx: number,
+  sy: number,
+  viewportW: number,
+  viewportH: number,
+  factor: number,
+  stretchOnly: boolean,
+): Camera {
+  if (stretchOnly) {
+    const wy = (sy - viewportH / 2) / yScaleOf(cam) + cam.y;
+    const nextStretch = Math.max(MIN_YSTRETCH, Math.min(MAX_YSTRETCH, cam.yStretch * factor));
+    const nextCam: Camera = { ...cam, yStretch: nextStretch };
+    nextCam.y = wy - (sy - viewportH / 2) / yScaleOf(nextCam);
+    return nextCam;
+  }
+
+  const curZoom = Math.max(MIN_ZOOM, cam.zoom);
+  const wx = (sx - (viewportW + RULER_W) / 2) / curZoom + cam.x;
+  const wy = (sy - viewportH / 2) / yScaleOf(cam) + cam.y;
+
+  const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, curZoom * factor));
+  const actualRatio = nextZoom / curZoom;
+  const nextYStretch = Math.max(
+    MIN_YSTRETCH,
+    Math.min(MAX_YSTRETCH, cam.yStretch * Math.pow(actualRatio, 1 - Y_ZOOM_EXP)),
+  );
+  const nextCam: Camera = {
+    x: cam.x,
+    y: cam.y,
+    zoom: nextZoom,
+    yStretch: nextYStretch,
+  };
+  nextCam.x = wx - (sx - (viewportW + RULER_W) / 2) / nextCam.zoom;
+  nextCam.y = wy - (sy - viewportH / 2) / yScaleOf(nextCam);
+  return nextCam;
+}
+
+/**
+ * Zoom threshold at or below which a focus-suspended opened project canopy smoothly
+ * resumes unfolding when the user manually zooms out (or returns toward overview).
+ *
+ * Stays strictly below the focused branch zoom (`suspendedAtZoom * 0.72` unless already
+ * near overview) so clearing focus via empty-click never triggers a sideways jump while
+ * zoomed in, and strictly above `overviewZoom` (`>= overviewZoom * 1.12`) so zooming out
+ * to overview reliably re-unfolds the persisted project canopy.
+ */
+export function canopyResumeZoom(overviewZoom: number, suspendedAtZoom: number): number {
+  return Math.max(overviewZoom * 1.12, Math.min(overviewZoom * 2.0, suspendedAtZoom * 0.72));
 }

@@ -3407,7 +3407,7 @@ dependencies = [
 
 [[package]]
 name = "thalamus-beta"
-version = "1.5.2"
+version = "1.5.3"
 dependencies = [
  "rusqlite",
  "serde",

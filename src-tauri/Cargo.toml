@@ -1,6 +1,6 @@
 [package]
 name = "thalamus-beta"
-version = "1.5.2"
+version = "1.5.3"
 description = "THALAMUS: a read-only window into a task board"
 edition = "2021"
 
