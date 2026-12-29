@@ -639,20 +639,48 @@ export function computeFocusOrderTargets(
     if (isLeaf) leaves.set(p, [...(leaves.get(p) ?? []), id]);
     else alone.push(id);
   }
-  const heightFor = (n: number) => (n <= 3 ? ROW_LIFT : n <= 8 ? 1.5 * LINE_STEP : 2.5 * LINE_STEP);
-  const rowHeight = ranks.map(() => ROW_LIFT);
-  for (const [p, { length: n }] of leaves) rowHeight[rowOf(p) + 1] = Math.max(rowHeight[rowOf(p) + 1], heightFor(n));
+  // Row-lift sizing: preserve exact packing for small/medium leaf groups, and scale up smoothly
+  // for wide sibling clusters (> 8 children, including non-leaf children in the same row) or
+  // all-singleton unordered rows so earlier -> later progression stays clearly legible.
+  const heightFor = (n: number) =>
+    n <= 3 ? ROW_LIFT : n <= 8 ? 1.5 * LINE_STEP : n <= 12 ? 2.5 * LINE_STEP : Math.min(115, 2.5 * LINE_STEP + (n - 12) * 5);
   const clusters = new Map<string, string[]>();
+  const rowNodes: string[][] = ranks.map(() => []);
   for (const id of middle) {
-    const k = `${rowOf(id)}|${parentIn(id) ?? id}`;
+    const r = rowOf(id);
+    rowNodes[r].push(id);
+    const k = `${r}|${parentIn(id) ?? id}`;
     clusters.set(k, [...(clusters.get(k) ?? []), id]);
   }
-  const lift = new Map<string, number>();
+  const clustersByRow: string[][][] = ranks.map(() => []);
   for (const cluster of clusters.values()) {
+    clustersByRow[rowOf(cluster[0])].push(cluster);
+  }
+  const clusterHeightOf = (cluster: string[], r: number) => {
     const p = parentIn(cluster[0]);
-    const r = rowOf(cluster[0]);
-    const height = p && rowOf(p) + 1 === r ? heightFor(leaves.get(p)?.length ?? 0) : ROW_LIFT;
-    for (const [id, y] of clusterLift(layout, cluster, height, rowHeight[r])) lift.set(id, y);
+    if (!p || rowOf(p) + 1 !== r) return ROW_LIFT;
+    const leafCount = leaves.get(p)?.length ?? 0;
+    const effN = cluster.length > 8 ? Math.max(leafCount, cluster.length) : leafCount;
+    return heightFor(effN);
+  };
+  const isAllSingletonUnorderedRow = (r: number) => {
+    const maxCluster = clustersByRow[r].reduce((m, c) => Math.max(m, c.length), 0);
+    return maxCluster <= 1 && rowNodes[r].length > 1 && rowNodes[r].every((id) => !inOrder.has(id));
+  };
+  const rowHeight = ranks.map((_, r) => {
+    if (isAllSingletonUnorderedRow(r)) return heightFor(rowNodes[r].length);
+    return clustersByRow[r].reduce((m, c) => Math.max(m, clusterHeightOf(c, r)), ROW_LIFT);
+  });
+  const lift = new Map<string, number>();
+  for (let r = 0; r < ranks.length; r++) {
+    if (isAllSingletonUnorderedRow(r)) {
+      for (const [id, y] of clusterLift(layout, rowNodes[r], rowHeight[r], rowHeight[r])) lift.set(id, y);
+    } else {
+      for (const cluster of clustersByRow[r]) {
+        const height = clusterHeightOf(cluster, r);
+        for (const [id, y] of clusterLift(layout, cluster, height, rowHeight[r])) lift.set(id, y);
+      }
+    }
   }
   const addUnit = (list: string[], row: number, branch: string, own = [branch]): Unit => {
     // Oldest first, each into the first column where it does not touch the one below

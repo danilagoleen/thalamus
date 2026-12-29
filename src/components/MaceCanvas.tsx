@@ -56,12 +56,19 @@ import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
 
-export type Camera = {
-  x: number; // world X at viewport center
-  y: number; // world Y at viewport center
-  zoom: number; // isotropic Google-Maps zoom
-  yStretch: number; // independent Y time-axis scale multiplier
-};
+import {
+  computeFramedCamera,
+  MAX_YSTRETCH,
+  MAX_ZOOM,
+  MIN_YSTRETCH,
+  MIN_ZOOM,
+  RULER_W,
+  stepCameraGlide,
+  Y_ZOOM_EXP,
+  yScaleOf,
+  type Camera,
+} from "../engine/cameraGlide";
+export { MAX_ZOOM, MIN_ZOOM, RULER_W, Y_ZOOM_EXP, yScaleOf, type Camera };
 
 type Props = {
   layout: MaceLayout;
@@ -147,21 +154,11 @@ type GapHit = {
   yMid: number;
 };
 
-export const RULER_W = 64;
 /** `from`, `to`: the stretch of time; without them the whole project is shown. */
 export type AreaRequest = { project: string; ids: string[]; from?: number; to?: number; seq: number };
 export type Sideways = { x: number; zoom: number; pan: (px: number) => void; onChange: (() => void) | null };
 /** How long the frame around the place stays after the camera has come */
 const AREA_MARK_MS = 5200;
-export const MIN_ZOOM = 0.04;
-export const MAX_ZOOM = 5.0;
-const MIN_YSTRETCH = 0.18;
-const MAX_YSTRETCH = 12.0;
-export const Y_ZOOM_EXP = 0.52;
-
-export function yScaleOf(cam: Camera): number {
-  return Math.pow(Math.max(MIN_ZOOM, cam.zoom), Y_ZOOM_EXP) * cam.yStretch;
-}
 
 /**
  * Leonardo / Fibonacci tapered botanical trunk curve:
@@ -737,13 +734,42 @@ export default function MaceCanvas({
   }, [layout, viewKey, selectedId, selectedEdge]);
 
   // Record lead-in start timestamp whenever a new Focus Bloom activates (2-stage choreography: camera
-  // glides first, then petals unfurl). The same focus on a re-read layout is not a new bloom.
+  // glides first, then petals unfurl). When entering focus directly from an unfolded far-view canopy,
+  // seed displayPosRef from the branch's live unfolded canopy coordinates and skip the 220ms pause
+  // so there is zero collapsed intermediate frame in either Temporal or Order mode.
   const bloomKeyRef = useRef("");
+  const prevHadBloomRef = useRef(false);
   useEffect(() => {
     const key = focusBloom ? JSON.stringify([viewKey, selectedId, selectedEdge]) : "";
-    if (key && key !== bloomKeyRef.current) bloomStartMsRef.current = performance.now();
+    if (key && key !== bloomKeyRef.current) {
+      const cAnim = canopyAnimRef.current;
+      const fromOpenCanopy = Boolean(cAnim.renderedProject && cAnim.rawT > 0.01);
+      if (fromOpenCanopy && focusBloom) {
+        const plan = getCanopyPlan(cAnim.renderedProject!);
+        if (plan) {
+          const tNow = canopyEase(cAnim.rawT);
+          const disp = displayPosRef.current;
+          for (const id of focusBloom.targets.keys()) {
+            if (disp.has(id)) continue;
+            const ln = layout.byId.get(id);
+            if (!ln) continue;
+            disp.set(id, { x: plan.nodeWorldXAt(ln, tNow), y: ln.y });
+          }
+        }
+        // Skip the 220ms lead-in pause: morph directly out of the already-unfolded canopy pose.
+        bloomStartMsRef.current = performance.now() - 250;
+      } else {
+        bloomStartMsRef.current = performance.now();
+      }
+    }
+    // Symmetric exit: when clearing focus while an opened far-view canopy is waiting underneath,
+    // glide smoothly back to the overview frame so the returning canopy opens in full view.
+    if (!focusBloom && prevHadBloomRef.current && openedProject) {
+      targetCamRef.current = fitCameraToLayout(layout, size.w, size.h);
+    }
+    prevHadBloomRef.current = Boolean(focusBloom);
     bloomKeyRef.current = key;
-  }, [focusBloom, viewKey, selectedId, selectedEdge]);
+  }, [focusBloom, viewKey, selectedId, selectedEdge, openedProject, layout, size.w, size.h, getCanopyPlan]);
 
   // Update retained hover glow targets whenever hover changes (retains last target during smooth fade-out)
   useEffect(() => {
@@ -759,27 +785,15 @@ export default function MaceCanvas({
     return collectBranchIds(layout, isolatedBranchRootId, true);
   }, [layout, isolatedBranchRootId]);
 
-  // Helper to frame a bounding box smoothly into the viewport using sublinear Y-zoom
-  // Keeps generous breathing room so surrounding project landmarks remain visible for spatial orientation
+  // Helper to frame a bounding box smoothly inside the asymmetric safe viewport box
+  // (clears Top HUD, Breadcrumb Rail, Canopy Header, left Time Ruler, and bottom Horizon Rail)
   const frameBounds = useCallback(
     (
       b: { minX: number; maxX: number; minY: number; maxY: number },
       minZoom = MIN_ZOOM,
       maxZoom = 1.05,
     ) => {
-      const spanX = Math.max(320, b.maxX - b.minX + 300);
-      const spanY = Math.max(220, b.maxY - b.minY + 240);
-      const usableW = Math.max(320, size.w - RULER_W - 140);
-      const usableH = Math.max(240, size.h - 200);
-      const zoom = Math.max(minZoom, Math.min(maxZoom, usableW / spanX));
-      const yZoomTerm = Math.pow(zoom, Y_ZOOM_EXP);
-      const yStretch = Math.max(MIN_YSTRETCH, Math.min(3.8, usableH / (spanY * yZoomTerm)));
-      targetCamRef.current = {
-        x: (b.minX + b.maxX) / 2,
-        y: (b.minY + b.maxY) / 2,
-        zoom,
-        yStretch,
-      };
+      targetCamRef.current = computeFramedCamera(b, size.w, size.h, minZoom, maxZoom, 3.8);
     },
     [size.w, size.h],
   );
@@ -1148,12 +1162,12 @@ export default function MaceCanvas({
       s.zoom = cam.zoom;
       if (moved) s.onChange?.();
     }
-    // Active THALAMUS 1.5.0 Far-View Canopy state (exact 0.00 px baseline when closed or in Order View)
+    // Active THALAMUS 1.5.0 Far-View Canopy state (folds smoothly on focus in both Temporal & Order modes)
     const animCanopy = canopyAnimRef.current;
     const rawCanopyT = animCanopy.renderedProject ? animCanopy.rawT : 0;
     const canopyEasedT = rawCanopyT > 0.0005 ? canopyEase(rawCanopyT) : 0;
     const canopyPlanObj =
-      !orderBloom && !visibleProjects && !isolatedBranchRootId && animCanopy.renderedProject && canopyEasedT > 0
+      !visibleProjects && !isolatedBranchRootId && animCanopy.renderedProject && canopyEasedT > 0
         ? getCanopyPlan(animCanopy.renderedProject)
         : null;
     const canopy = canopyPlanObj ? { plan: canopyPlanObj, t: canopyEasedT } : null;
@@ -1286,8 +1300,9 @@ export default function MaceCanvas({
       }
     }
 
-    // 2a-ii. Concept 3 Optical Aperture Corridor — frames the unfolded canopy & feathers cleanly below birth date!
-    if (canopy && canopy.t > 0.01) {
+    // 2a-ii. Concept 3 Optical Aperture Corridor — pure achromatic graphite lift against obsidian #07080b
+    const corridorAlpha = canopy ? canopy.t * (1 - focusDim) : 0;
+    if (canopy && corridorAlpha > 0.01) {
       const [cLWorld, cRWorld] = canopy.plan.corridorAt(canopy.t);
       const cL = toScreenX(cLWorld, cam, w);
       const cR = toScreenX(cRWorld, cam, w);
@@ -1299,11 +1314,11 @@ export default function MaceCanvas({
       if (cR + padX > RULER_W && cL - padX < w && botBand > topBand) {
         ctx.save();
         const hGrad = ctx.createLinearGradient(cL - padX, 0, cR + padX, 0);
-        hGrad.addColorStop(0, "rgba(21, 27, 40, 0)");
-        hGrad.addColorStop(0.11, `rgba(21, 27, 40, ${(0.44 * canopy.t).toFixed(3)})`);
-        hGrad.addColorStop(0.5, `rgba(26, 33, 50, ${(0.58 * canopy.t).toFixed(3)})`);
-        hGrad.addColorStop(0.89, `rgba(21, 27, 40, ${(0.44 * canopy.t).toFixed(3)})`);
-        hGrad.addColorStop(1, "rgba(21, 27, 40, 0)");
+        hGrad.addColorStop(0, "rgba(26, 26, 28, 0)");
+        hGrad.addColorStop(0.11, `rgba(26, 26, 28, ${(0.40 * corridorAlpha).toFixed(3)})`);
+        hGrad.addColorStop(0.5, `rgba(33, 33, 35, ${(0.52 * corridorAlpha).toFixed(3)})`);
+        hGrad.addColorStop(0.89, `rgba(26, 26, 28, ${(0.40 * corridorAlpha).toFixed(3)})`);
+        hGrad.addColorStop(1, "rgba(26, 26, 28, 0)");
         ctx.fillStyle = hGrad;
         ctx.fillRect(cL - padX, topBand, cR - cL + padX * 2, botBand - topBand);
 
@@ -1325,8 +1340,8 @@ export default function MaceCanvas({
           ctx.fillRect(cL - padX, topBand - 2, cR - cL + padX * 2, fH + 2);
         }
 
-        // Ultra-subtle aperture bracket ticks right above the bottom Horizon Rail
-        ctx.strokeStyle = `rgba(155, 168, 198, ${(0.28 * canopy.t).toFixed(3)})`;
+        // Ultra-subtle neutral achromatic aperture bracket ticks right above the bottom Horizon Rail
+        ctx.strokeStyle = `rgba(170, 170, 174, ${(0.26 * corridorAlpha).toFixed(3)})`;
         ctx.lineWidth = 1;
         ctx.beginPath();
         if (cL >= RULER_W && cL <= w) {
@@ -1342,11 +1357,20 @@ export default function MaceCanvas({
       }
     }
 
-    for (const tk of orderBloom ? [] : ticks) {
+    const localTicks = !orderBloom && focusBloom?.yDecompressed ? focusBloom.localTimeTicks ?? [] : null;
+    for (const tk of orderBloom ? [] : localTicks ? [] : ticks) {
       const sy = toScreenY(tk.y, cam, h);
       if (sy < -10 || sy > h + 10) continue;
       ctx.fillStyle = tk.major ? "rgba(210, 212, 218, 0.05)" : "rgba(210, 212, 218, 0.022)";
       ctx.fillRect(RULER_W, Math.round(sy), w - RULER_W, 1);
+    }
+    if (localTicks) {
+      for (const tk of localTicks) {
+        const sy = toScreenY(tk.y, cam, h);
+        if (sy < -10 || sy > h + 10) continue;
+        ctx.fillStyle = "rgba(210, 212, 218, 0.042)";
+        ctx.fillRect(RULER_W, Math.round(sy), w - RULER_W, 1);
+      }
     }
 
     // In a focused order view nothing on the canvas may read height as time: no NOW, gaps or slice band.
@@ -1733,9 +1757,9 @@ export default function MaceCanvas({
           neighborDimMul;
 
         ctx.save();
-        // 1px architectural timeline hairline (Concept 3 crisp optical spine when unfolded)
+        // 1px architectural timeline hairline (Concept 3 crisp neutral achromatic spine when unfolded)
         ctx.strokeStyle = isCanopyProj
-          ? `rgba(148, 160, 188, ${Math.min(0.88, axisAlpha + 0.14)})`
+          ? `rgba(176, 176, 180, ${Math.min(0.88, axisAlpha + 0.14)})`
           : `rgba(218, 222, 234, ${axisAlpha})`;
         ctx.lineWidth = isCanopyProj ? 1.0 + 0.35 * canopy.t : isSpineHovered || isPlayheadProj ? 1.25 : 0.9;
         ctx.beginPath();
@@ -1745,7 +1769,9 @@ export default function MaceCanvas({
 
         // Calibrated end-caps (reads unmistakably as a precision ruler/timeline, never a tree pole!)
         const capW = isCanopyProj ? 4.5 : isSpineHovered || isPlayheadProj ? 5 : 3.5;
-        ctx.strokeStyle = `rgba(224, 228, 240, ${Math.min(0.85, axisAlpha * 1.45)})`;
+        ctx.strokeStyle = isCanopyProj
+          ? `rgba(216, 216, 220, ${Math.min(0.85, axisAlpha * 1.45)})`
+          : `rgba(224, 228, 240, ${Math.min(0.85, axisAlpha * 1.45)})`;
         ctx.lineWidth = 0.95;
         ctx.beginPath();
         ctx.moveTo(spineX - capW, Math.round(sOriginY) + 0.5);
@@ -1756,7 +1782,7 @@ export default function MaceCanvas({
 
         // Disciplined Concept 2 Spine Density Ticks (±2..9px calibrated Tufte rug-plot for lone finished volume)
         if (isCanopyProj && canopy && canopy.t > 0.04) {
-          ctx.strokeStyle = `rgba(136, 144, 164, ${(0.48 * canopy.t * (1 - focusDim * 0.6)).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(150, 150, 154, ${(0.48 * canopy.t * (1 - focusDim * 0.6)).toFixed(3)})`;
           ctx.lineWidth = 1;
           for (const tk of canopy.plan.spineTicks) {
             const sy = toScreenY(tk.y, cam, h);
@@ -1768,7 +1794,7 @@ export default function MaceCanvas({
             ctx.stroke();
           }
           // Subtle architectural calibration notches along the optical spine (Concept 3)
-          ctx.strokeStyle = `rgba(155, 164, 184, ${(0.28 * canopy.t * (1 - focusDim * 0.6)).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(166, 166, 170, ${(0.28 * canopy.t * (1 - focusDim * 0.6)).toFixed(3)})`;
           ctx.lineWidth = 0.8;
           for (let ty = Math.min(h - 42, yBot); ty >= Math.max(48, yTop); ty -= 28) {
             const yCrisp = Math.round(ty) + 0.5;
@@ -1779,7 +1805,7 @@ export default function MaceCanvas({
           }
           // Delicate birth ticks for unfinished lone tasks beside the optical spine
           if (canopy.t > 0.08) {
-            ctx.strokeStyle = `rgba(130, 138, 158, ${(0.34 * canopy.t * (1 - focusDim * 0.7)).toFixed(3)})`;
+            ctx.strokeStyle = `rgba(144, 144, 148, ${(0.34 * canopy.t * (1 - focusDim * 0.7)).toFixed(3)})`;
             ctx.lineWidth = 0.6;
             for (const item of canopy.plan.loneLive) {
               if (!visible.has(item.node.id)) continue;
@@ -1802,7 +1828,7 @@ export default function MaceCanvas({
           dir === "up"
             ? [...c.eventTicks].sort((a, b) => toScreenY(a.y, cam, h) - toScreenY(b.y, cam, h))
             : c.eventTicks;
-        if (!isCanopyProj || (canopy && canopy.t < 0.75)) {
+        if (!localTicks && (!isCanopyProj || (canopy && canopy.t < 0.75))) {
           const restTickFade = isCanopyProj && canopy ? 1 - canopy.t : 1;
           for (const tk of sortedTicks) {
             const sy = toScreenY(tk.y, cam, h);
@@ -1877,14 +1903,14 @@ export default function MaceCanvas({
               : br.isMajor
                 ? (0.48 + 0.44 * br.doi) * Math.min(1, canopy.t * 1.3)
                 : 0.42 * canopy.t;
-            const al = alBase * (inLin ? 1 : 1 - focusDim * 0.75);
+            const al = alBase * (inLin ? 1 - focusDim * 0.5 : 1 - focusDim * 0.85);
             const rgb = !br.isLive
-              ? "73, 79, 94"
+              ? "84, 84, 88"
               : br.handCount > 0
                 ? "207, 184, 168"
                 : br.isMajor
-                  ? "173, 182, 204"
-                  : "124, 133, 153";
+                  ? "184, 184, 188"
+                  : "136, 136, 140";
             drawTaperedBezier(
               ctx,
               bez.x0,
@@ -2234,7 +2260,7 @@ export default function MaceCanvas({
         hoverAlpha > 0.02 && hGlow.edgeKeys.has(`p:${parent.id}|${ln.id}`);
 
       const isCrossProject = parent.groupKey !== ln.groupKey;
-      const inCanopy = Boolean(canopy && canopyEdge && canopy.t > 0.01);
+      const inCanopy = Boolean(canopy && canopyEdge && canopy.t > 0.01 && !orderBloom && !inLin);
       const neighborMul = canopy && !inCanopy ? 1 - 0.36 * canopy.t : 1;
 
       if (inCanopy && canopy && canopyEdge) {
@@ -2244,17 +2270,17 @@ export default function MaceCanvas({
         const wStart = (0.7 + (wStartBase - 0.7) * canopy.t) * (isSelectedBranch ? 1.35 : isHoveredBranch ? 1.25 : 1);
         const wEnd = (0.65 + (wEndBase - 0.65) * canopy.t) * (isSelectedBranch ? 1.35 : isHoveredBranch ? 1.25 : 1);
 
-        let rgb = "70, 76, 90";
+        let rgb = "82, 82, 86";
         let al = 0.45 + (0.34 - 0.45) * canopy.t;
         if (canopyEdge.isLiveBranch) {
           if (canopyEdge.hasHand) {
             rgb = "207, 184, 168";
             al = 0.55 + (0.82 - 0.55) * canopy.t;
           } else if (canopyEdge.isLiveEdge) {
-            rgb = "159, 169, 192";
+            rgb = "174, 174, 178";
             al = 0.5 + (0.5 + 0.38 * canopyEdge.doi - 0.5) * canopy.t;
           } else {
-            rgb = "86, 93, 110";
+            rgb = "96, 96, 100";
             al = 0.42 + (0.38 - 0.42) * canopy.t;
           }
         }
@@ -3589,13 +3615,29 @@ export default function MaceCanvas({
       ctx.fillText(hasOrder ? "arrow: comes next · plain line: nesting · children of one parent: older is lower" : "plain line: nesting, not order · children of one parent: older is lower", 0, 10);
       ctx.restore();
     }
-    for (const tk of orderBloom ? [] : ticks) {
+    for (const tk of orderBloom || localTicks ? [] : ticks) {
       const sy = toScreenY(tk.y, cam, h);
       if (sy < 52 || sy > rulerTickBottom) continue;
       ctx.fillStyle = tk.major ? "rgba(232, 234, 242, 0.78)" : "rgba(186, 190, 198, 0.42)";
       ctx.fillRect(RULER_W - (tk.major ? 9 : 5), Math.round(sy), tk.major ? 8 : 4, 1);
       ctx.fillStyle = tk.major ? "rgba(238, 240, 246, 0.90)" : "rgba(188, 192, 202, 0.68)";
       ctx.fillText(tk.label, RULER_W - 11, sy);
+    }
+    if (localTicks) {
+      // Honest focused-branch date ticks aligned pixel-for-pixel with the decompressed temporal bloom
+      let lastTickY = -1e9;
+      const orderedLocal = [...localTicks]
+        .map((tk) => ({ ms: tk.ms, sy: toScreenY(tk.y, cam, h) }))
+        .filter((tk) => tk.sy >= 52 && tk.sy <= rulerTickBottom)
+        .sort((a, b) => a.sy - b.sy);
+      for (const tk of orderedLocal) {
+        if (tk.sy - lastTickY < 22) continue;
+        lastTickY = tk.sy;
+        ctx.fillStyle = "rgba(232, 234, 242, 0.74)";
+        ctx.fillRect(RULER_W - 8, Math.round(tk.sy), 7, 1);
+        ctx.fillStyle = "rgba(234, 236, 242, 0.88)";
+        ctx.fillText(formatShortDate(tk.ms), RULER_W - 11, tk.sy);
+      }
     }
 
     // Live hover date chip on the left timeline rail
@@ -3612,7 +3654,7 @@ export default function MaceCanvas({
     }
 
     // NOW marker on the left ruler (pure monochrome alabaster-white)
-    if (!orderBloom && sNowY >= 52 && sNowY <= h - 46) {
+    if (!orderBloom && !localTicks && sNowY >= 52 && sNowY <= h - 46) {
       ctx.fillStyle = "rgba(22, 23, 28, 0.96)";
       ctx.fillRect(3, sNowY - 8, RULER_W - 6, 16);
       ctx.strokeStyle = "rgba(240, 242, 250, 0.72)";
@@ -3641,7 +3683,8 @@ export default function MaceCanvas({
     if (lineage && !orderBloom) {
       const fn = layout.byId.get(lineage.focusId);
       if (fn) {
-        const fy = toScreenY(fn.y, cam, h);
+        const focusWorldY = focusBloom?.targets.get(fn.id)?.y ?? fn.y;
+        const fy = toScreenY(focusWorldY, cam, h);
         if (fy >= 52 && fy <= h - 46) {
           ctx.fillStyle = "rgba(22, 23, 28, 0.96)";
           ctx.fillRect(2, fy - 9, RULER_W - 5, 18);
@@ -3682,7 +3725,9 @@ export default function MaceCanvas({
     ctx.fillStyle = "rgba(182, 186, 196, 0.72)";
     ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = "center";
-    if (!orderBloom) ctx.fillText(`${Math.round(effectivePxPerDay)} px/d`, RULER_W / 2, h - 33);
+    if (!orderBloom) {
+      ctx.fillText(localTicks ? "local time" : `${Math.round(effectivePxPerDay)} px/d`, RULER_W / 2, h - 33);
+    }
 
     ctx.fillStyle = "rgba(20, 21, 26, 0.96)";
     ctx.fillRect(4, h - 24, RULER_W - 9, 18);
@@ -3761,22 +3806,12 @@ export default function MaceCanvas({
       lastFrameMsRef.current = now;
       let needsMore = false;
 
-      // 1. Calm cinematic camera glide (~3x slower than before: rate=3.2 -> ~950ms silky travel)
+      // 1. Calm screen-monotonic log-scale camera glide (zero mid-flight dive / off-screen overshoot!)
       const target = targetCamRef.current;
       if (target) {
-        const cur = camRef.current;
-        const k = 1 - Math.exp(-dt * 3.2);
-        cur.x += (target.x - cur.x) * k;
-        cur.y += (target.y - cur.y) * k;
-        cur.zoom += (target.zoom - cur.zoom) * k;
-        cur.yStretch += (target.yStretch - cur.yStretch) * k;
-        if (
-          Math.abs(target.x - cur.x) < 0.45 &&
-          Math.abs(target.y - cur.y) < 0.45 &&
-          Math.abs(target.zoom - cur.zoom) < 0.003 &&
-          Math.abs(target.yStretch - cur.yStretch) < 0.003
-        ) {
-          camRef.current = { ...target };
+        const stepped = stepCameraGlide(camRef.current, target, dt, 3.2);
+        camRef.current = stepped.cam;
+        if (stepped.done) {
           targetCamRef.current = null;
         } else {
           needsMore = true;
@@ -3817,6 +3852,15 @@ export default function MaceCanvas({
               disp.set(id, { x: tgt.x, y: tgt.y });
             }
           }
+          const activeCanopyAnim = canopyAnimRef.current;
+          const activeCanopyT =
+            activeCanopyAnim.renderedProject && activeCanopyAnim.rawT > 0.001
+              ? canopyEase(activeCanopyAnim.rawT)
+              : 0;
+          const activeCanopyPlan =
+            activeCanopyT > 0 && activeCanopyAnim.renderedProject
+              ? getCanopyPlan(activeCanopyAnim.renderedProject)
+              : null;
           for (const [id, cur] of [...disp.entries()]) {
             if (focusBloom.targets.has(id)) continue;
             const ln = layout.byId.get(id);
@@ -3824,7 +3868,8 @@ export default function MaceCanvas({
               disp.delete(id);
               continue;
             }
-            const dx = ln.x - cur.x;
+            const restX = activeCanopyPlan ? activeCanopyPlan.nodeWorldXAt(ln, activeCanopyT) : ln.x;
+            const dx = restX - cur.x;
             const dy = ln.y - cur.y;
             if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
               cur.x += dx * bloomK;
@@ -3837,13 +3882,23 @@ export default function MaceCanvas({
         }
       } else if (disp.size > 0) {
         const foldK = 1 - Math.exp(-dt * 2.9);
+        const activeCanopyAnim = canopyAnimRef.current;
+        const activeCanopyT =
+          activeCanopyAnim.renderedProject && activeCanopyAnim.rawT > 0.001
+            ? canopyEase(activeCanopyAnim.rawT)
+            : 0;
+        const activeCanopyPlan =
+          activeCanopyT > 0 && activeCanopyAnim.renderedProject
+            ? getCanopyPlan(activeCanopyAnim.renderedProject)
+            : null;
         for (const [id, cur] of [...disp.entries()]) {
           const ln = layout.byId.get(id);
           if (!ln) {
             disp.delete(id);
             continue;
           }
-          const dx = ln.x - cur.x;
+          const restX = activeCanopyPlan ? activeCanopyPlan.nodeWorldXAt(ln, activeCanopyT) : ln.x;
+          const dx = restX - cur.x;
           const dy = ln.y - cur.y;
           if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
             cur.x += dx * foldK;
@@ -4322,7 +4377,11 @@ export default function MaceCanvas({
       const sy = e.clientY - rect.top;
       const cam = camRef.current;
 
-      const factor = Math.exp(-e.deltaY * 0.0022);
+      // Responsive trackpad pinch-zoom on macOS sends ctrlKey=true with small deltaY (~1-5);
+      // scale sensitivity cleanly while capping single-event step so zoom never jumps.
+      const sens = e.ctrlKey ? 0.01 : 0.0022;
+      const clampedDelta = Math.max(-180, Math.min(180, e.deltaY));
+      const factor = Math.exp(-clampedDelta * sens);
       if (e.shiftKey || sx < RULER_W) {
         const wy = toWorldY(sy, cam, size.h);
         const nextStretch = Math.max(MIN_YSTRETCH, Math.min(MAX_YSTRETCH, cam.yStretch * factor));
@@ -4534,6 +4593,22 @@ export default function MaceCanvas({
 
     if (d && !d.moved && d.kind === "pan") {
       if (press.repeats()) return;
+      const seedFromCanopy = (bloom: FocusBloomResult | null) => {
+        if (!bloom) return;
+        const cAnim = canopyAnimRef.current;
+        if (!cAnim.renderedProject || cAnim.rawT <= 0.01) return;
+        const plan = getCanopyPlan(cAnim.renderedProject);
+        if (!plan) return;
+        const tNow = canopyEase(cAnim.rawT);
+        const disp = displayPosRef.current;
+        for (const id of bloom.targets.keys()) {
+          if (disp.has(id)) continue;
+          const node = layout.byId.get(id);
+          if (!node) continue;
+          disp.set(id, { x: plan.nodeWorldXAt(node, tNow), y: node.y });
+        }
+        bloomStartMsRef.current = performance.now() - 250;
+      };
       const hitNode = hitTestNode(sx, sy);
       press.hit(hitNode);
       if (hitNode) {
@@ -4543,6 +4618,7 @@ export default function MaceCanvas({
         if (ln?.isHub && !unfoldedIds.has(hitNode)) onToggleMatryoshka(hitNode);
         // 1-Click Choreographed Focus Bloom: gentle context-preserving zoom while clicked node stays anchored!
         const bloom = bloomFor([hitNode], null);
+        seedFromCanopy(bloom);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
@@ -4558,6 +4634,7 @@ export default function MaceCanvas({
         if (onSelectBranch) onSelectBranch(hitCanopy);
         else onSelectNode(hitCanopy);
         const bloom = bloomFor([hitCanopy], null);
+        seedFromCanopy(bloom);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }
@@ -4578,6 +4655,7 @@ export default function MaceCanvas({
             ? [hitE.parentId, hitE.childId]
             : [hitE.edge.source_id, hitE.edge.target_id];
         const bloom = bloomFor(ids, hitE);
+        seedFromCanopy(bloom);
         if (bloom) frameBounds(bloom.bloomBounds, 0.36, 0.96);
         return;
       }

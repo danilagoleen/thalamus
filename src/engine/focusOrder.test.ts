@@ -568,6 +568,31 @@ describe("order view: inside one cluster the earlier task stands a little lower"
     const middle = (a: string, b: string) => (o.targets.get(a)!.y + o.targets.get(b)!.y) / 2;
     expect(middle("q0", "q1")).toBeCloseTo(middle("p0", "p11"), 6);
   });
+
+  it("an all-singleton unordered row (e.g. parallel debriefs under distinct parents) lifts chronologically earlier -> later", () => {
+    const nodes = [node("root", { created_at: "2026-12-14T00:00:00Z" })];
+    // 18 direct children (8 leaves + 10 non-leaves with 1 grandchild each, zero order edges)
+    for (let i = 0; i < 18; i++) {
+      const h = String(10 + Math.floor(i / 2)).padStart(2, "0");
+      const m = i % 2 === 0 ? "05" : "35";
+      nodes.push(node(`c${i}`, { parent_id: "root", created_at: `2026-12-25T${h}:${m}:00Z` }));
+      if (i < 10) {
+        const gDate = i === 9 ? "2026-12-26T10:04:00Z" : `2026-12-25T${h}:${i % 2 === 0 ? "12" : "42"}:00Z`;
+        nodes.push(node(`g${i}`, { parent_id: `c${i}`, created_at: gDate }));
+      }
+    }
+    const o = computeFocusOrderTargets(lay(nodes, []), ["root"])!;
+    // Wide mixed row-1 cluster uses full 18-child height (> 45px)
+    const cSpan = o.targets.get("c0")!.y - o.targets.get("c17")!.y;
+    expect(cSpan).toBeGreaterThan(75);
+    // All-singleton row-2 debriefs rise monotonically earlier -> later (not a flat 0px shelf!)
+    for (let i = 1; i < 10; i++) {
+      expect(o.targets.get(`g${i - 1}`)!.y).toBeGreaterThan(o.targets.get(`g${i}`)!.y);
+    }
+    expect(o.targets.get("g0")!.y - o.targets.get("g9")!.y).toBeGreaterThan(50);
+    expectRowsApart(o);
+    expectNoTouch(o);
+  });
 });
 
 describe("order view: a link goes around a foreign cluster", () => {

@@ -149,16 +149,17 @@ export function settleBloom(
   focusId: string,
 ): FocusBloomResult {
   const dx = (layout.byId.get(focusId)?.x ?? 0) - (last.layout.byId.get(focusId)?.x ?? 0);
+  const dy = (layout.byId.get(focusId)?.y ?? 0) - (last.layout.byId.get(focusId)?.y ?? 0);
   const focusX = bloom.targets.get(focusId)?.x ?? 0;
   const targets: FocusBloomResult["targets"] = new Map();
   const fresh: string[] = [];
-  for (const [id, t] of bloom.targets) {
+  for (const [id] of bloom.targets) {
     const old = last.bloom.targets.get(id);
     const stays =
       old &&
       last.bloom.coreSet.has(id) === bloom.coreSet.has(id) &&
       last.layout.byId.get(id)?.parentId === layout.byId.get(id)?.parentId;
-    if (stays) targets.set(id, { x: old.x + dx, y: t.y, pulled: old.pulled });
+    if (stays) targets.set(id, { x: old.x + dx, y: old.y + dy, pulled: old.pulled });
     else fresh.push(id);
   }
   const free = (x: number, y: number) => {

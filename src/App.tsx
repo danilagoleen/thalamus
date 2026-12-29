@@ -862,6 +862,11 @@ export default function App() {
           onClearProjects={() => {
             setVisibleGroups(null);
             setOpenedProject(null);
+            setSelectedId(null);
+            setSelectedEdge(null);
+            setIsolatedBranchRootId(null);
+            setFocusFold(false);
+            setResetSeq((n) => n + 1);
           }}
           playheadMs={playheadMs}
           playheadProject={playheadProject}

@@ -397,6 +397,10 @@ export type FocusBloomResult = {
   pulledSet: Set<string>;
   frameIds: string[];
   bloomBounds: { minX: number; maxX: number; minY: number; maxY: number };
+  /** True when dense same-day bursts in Temporal Focus Bloom were locally decompressed along Y. */
+  yDecompressed?: boolean;
+  /** Honest chronological date ticks aligned to the decompressed Y positions inside the focused branch. */
+  localTimeTicks?: { ms: number; y: number }[];
 };
 
 const STOP_WORDS = new Set([
@@ -2075,7 +2079,123 @@ export function computeFocusBloomTargets(
   const coreSet = collectBranchIds(layout, primaryRootId, false);
   const targets = new Map<string, { x: number; y: number; pulled: boolean }>();
 
-  // Generous yet recognizable horizontal bloom layout for the focused tree (preserving exact Y = time)
+  // Gather 1-hop task_edges relatives outside the core tree (and other endpoint if selectedEdge)
+  // early so any strictly monotonic local Y decompression covers core + flanks consistently.
+  const relativeIds = new Set<string>();
+  for (const id of coreSet) {
+    for (const e of layout.edgesByNode.get(id) ?? []) {
+      const other = e.source_id === id ? e.target_id : e.source_id;
+      if (!coreSet.has(other) && layout.byId.has(other)) {
+        relativeIds.add(other);
+      }
+    }
+  }
+  if (selectedEdge) {
+    const a = selectedEdge.kind === "parent" ? selectedEdge.parentId : selectedEdge.edge.source_id;
+    const b = selectedEdge.kind === "parent" ? selectedEdge.childId : selectedEdge.edge.target_id;
+    if (!coreSet.has(a) && layout.byId.has(a)) relativeIds.add(a);
+    if (!coreSet.has(b) && layout.byId.has(b)) relativeIds.add(b);
+  }
+
+  // Strictly monotonic local vertical decompression for Temporal Focus Bloom:
+  // Engages ONLY when the focused tree has a genuinely crushed temporal burst:
+  //  (a) >= 5 core tasks packed within a 16px vertical ribbon, OR
+  //  (b) a parent -> child pair with distinct timestamps squeezed closer than 4px vertically.
+  // Well-spaced trees keep exact raw map Y (0.000px change). Strictly preserves createdMs order
+  // and layout.timeScale.direction.
+  const yOverride = new Map<string, number>();
+  let yDecompressed = false;
+  let localTimeTicks: { ms: number; y: number }[] | undefined;
+
+  const coreChron = [...coreSet]
+    .map((id) => layout.byId.get(id))
+    .filter((ln): ln is LayoutNode => Boolean(ln))
+    .sort((a, b) => a.createdMs - b.createdMs || a.id.localeCompare(b.id));
+
+  let maxBurstIn16Px = 0;
+  let leftIdx = 0;
+  const coreByY = [...coreChron].sort((a, b) => a.y - b.y);
+  for (let rightIdx = 0; rightIdx < coreByY.length; rightIdx++) {
+    while (coreByY[rightIdx].y - coreByY[leftIdx].y > 16) leftIdx++;
+    const count = rightIdx - leftIdx + 1;
+    if (count > maxBurstIn16Px) maxBurstIn16Px = count;
+  }
+  let hasCrushedParentChild = false;
+  for (const ln of coreChron) {
+    if (!ln.parentId || !coreSet.has(ln.parentId)) continue;
+    const p = layout.byId.get(ln.parentId);
+    if (p && ln.createdMs !== p.createdMs && Math.abs(ln.y - p.y) < 4) {
+      hasCrushedParentChild = true;
+      break;
+    }
+  }
+
+  if ((maxBurstIn16Px >= 5 || hasCrushedParentChild) && coreChron.length >= 2) {
+    const allIds = new Set<string>([...coreSet, ...relativeIds]);
+    const allChron = [...allIds]
+      .map((id) => layout.byId.get(id))
+      .filter((ln): ln is LayoutNode => Boolean(ln))
+      .sort((a, b) => a.createdMs - b.createdMs || a.id.localeCompare(b.id));
+
+    type TimeGroup = { ms: number; rawY: number; ids: string[] };
+    const groups: TimeGroup[] = [];
+    for (const ln of allChron) {
+      const last = groups[groups.length - 1];
+      if (last && last.ms === ln.createdMs) {
+        last.ids.push(ln.id);
+      } else {
+        groups.push({ ms: ln.createdMs, rawY: ln.y, ids: [ln.id] });
+      }
+    }
+
+    if (groups.length >= 2) {
+      const dirSign = layout.timeScale.direction === "up" ? -1 : 1;
+      const minStep = Math.max(5.5, Math.min(11, 240 / groups.length));
+      const mappedU: number[] = new Array(groups.length);
+      mappedU[0] = 0;
+      for (let i = 1; i < groups.length; i++) {
+        const rawGap = Math.abs(groups[i].rawY - groups[i - 1].rawY);
+        const macroGap = rawGap <= 60 ? rawGap : 60 + 48 * Math.log1p((rawGap - 60) / 48);
+        mappedU[i] = mappedU[i - 1] + dirSign * (minStep + macroGap);
+      }
+
+      const primaryGroupIdx = groups.findIndex((g) => g.ids.includes(primaryNode.id));
+      const anchorU = primaryGroupIdx >= 0 ? mappedU[primaryGroupIdx] : mappedU[0];
+      const shiftY = primaryNode.y - anchorU;
+
+      for (let i = 0; i < groups.length; i++) {
+        const y = mappedU[i] + shiftY;
+        for (const id of groups[i].ids) yOverride.set(id, y);
+      }
+      yDecompressed = true;
+
+      // Build honest ruler ticks (first task of each distinct UTC calendar day + final timestamp)
+      const dayKey = (ms: number) => {
+        const d = new Date(ms);
+        return `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}`;
+      };
+      const seenDays = new Set<string>();
+      localTimeTicks = [];
+      for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        const dk = dayKey(g.ms);
+        if (!seenDays.has(dk)) {
+          seenDays.add(dk);
+          localTimeTicks.push({ ms: g.ms, y: mappedU[i] + shiftY });
+        }
+      }
+      const lastG = groups[groups.length - 1];
+      const lastY = mappedU[groups.length - 1] + shiftY;
+      const lastTick = localTimeTicks[localTimeTicks.length - 1];
+      if (lastTick && Math.abs(lastY - lastTick.y) >= 28) {
+        localTimeTicks.push({ ms: lastG.ms, y: lastY });
+      }
+    }
+  }
+
+  const yOf = (ln: LayoutNode): number => yOverride.get(ln.id) ?? ln.y;
+
+  // Generous yet recognizable horizontal bloom layout for the focused tree
   const BLOOM_LEAF_STEP = 60;
   const bloomWidth = new Map<string, number>();
   const calcBloomW = (id: string): number => {
@@ -2099,7 +2219,7 @@ export function computeFocusBloomTargets(
   const placeBloom = (id: string, cx: number, availW: number, depth: number) => {
     const ln = layout.byId.get(id);
     if (!ln) return;
-    targets.set(id, { x: cx, y: ln.y, pulled: false });
+    targets.set(id, { x: cx, y: yOf(ln), pulled: false });
     if (ln.childrenIds.length === 0) return;
     const kids = [...ln.childrenIds].sort((a, b) => {
       const la = layout.byId.get(a);
@@ -2166,24 +2286,7 @@ export function computeFocusBloomTargets(
     coreMaxX = anchorX + 40;
   }
 
-  // Gather 1-hop task_edges relatives outside the core tree (and other endpoint if selectedEdge)
-  const relativeIds = new Set<string>();
-  for (const id of coreSet) {
-    for (const e of layout.edgesByNode.get(id) ?? []) {
-      const other = e.source_id === id ? e.target_id : e.source_id;
-      if (!coreSet.has(other) && layout.byId.has(other)) {
-        relativeIds.add(other);
-      }
-    }
-  }
-  if (selectedEdge) {
-    const a = selectedEdge.kind === "parent" ? selectedEdge.parentId : selectedEdge.edge.source_id;
-    const b = selectedEdge.kind === "parent" ? selectedEdge.childId : selectedEdge.edge.target_id;
-    if (!coreSet.has(a) && layout.byId.has(a)) relativeIds.add(a);
-    if (!coreSet.has(b) && layout.byId.has(b)) relativeIds.add(b);
-  }
-
-  // Pull distant relatives cleanly onto left/right flanks while keeping exact Y = time
+  // Pull distant relatives cleanly onto left/right flanks while keeping monotonic chronological Y
   const leftFlank: LayoutNode[] = [];
   const rightFlank: LayoutNode[] = [];
   const pulledSet = new Set<string>();
@@ -2202,23 +2305,24 @@ export function computeFocusBloomTargets(
         rel.x <= anchorX
           ? Math.min(rel.x, coreMinX - 68)
           : Math.max(rel.x, coreMaxX + 68);
-      targets.set(rid, { x: targetX, y: rel.y, pulled: Math.abs(targetX - rel.x) > 8 });
+      targets.set(rid, { x: targetX, y: yOf(rel), pulled: Math.abs(targetX - rel.x) > 8 });
       if (Math.abs(targetX - rel.x) > 8) pulledSet.add(rid);
     }
   }
 
   const placeFlank = (items: LayoutNode[], side: -1 | 1) => {
-    items.sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
+    items.sort((a, b) => yOf(a) - yOf(b) || a.id.localeCompare(b.id));
     const laneLastY: number[] = [];
     for (const item of items) {
+      const iy = yOf(item);
       let lane = 0;
-      while (lane < laneLastY.length && Math.abs(item.y - laneLastY[lane]) < 34) {
+      while (lane < laneLastY.length && Math.abs(iy - laneLastY[lane]) < 34) {
         lane++;
       }
-      laneLastY[lane] = item.y;
+      laneLastY[lane] = iy;
       const baseX = side === -1 ? coreMinX - FLANK_MARGIN : coreMaxX + FLANK_MARGIN;
       const tx = baseX + side * lane * 56;
-      targets.set(item.id, { x: tx, y: item.y, pulled: true });
+      targets.set(item.id, { x: tx, y: iy, pulled: true });
       pulledSet.add(item.id);
     }
   };
@@ -2249,5 +2353,6 @@ export function computeFocusBloomTargets(
       minY: Number.isFinite(minY) ? minY : primaryNode.y - 60,
       maxY: Number.isFinite(maxY) ? maxY : primaryNode.y + 60,
     },
+    ...(yDecompressed ? { yDecompressed: true, localTimeTicks } : {}),
   };
 }

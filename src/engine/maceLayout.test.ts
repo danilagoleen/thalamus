@@ -502,4 +502,44 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
     expect(oneExpanded.byId.get("t3")!.y).toBeLessThan(oneExpanded.byId.get("t2")!.y);
     expect(oneExpanded.byId.get("t2")!.y).toBeLessThan(oneExpanded.byId.get("t1")!.y);
   });
+
+  it("computeFocusBloomTargets decompresses dense same-day bursts strictly monotonically in both directions", () => {
+    const nodes: TaskNode[] = [
+      makeNode({ id: "root", created_at: "2026-12-14T00:12:58Z" }),
+      makeNode({ id: "d16_a", parent_id: "root", created_at: "2026-12-16T11:44:45Z" }),
+      makeNode({ id: "d16_b", parent_id: "root", created_at: "2026-12-16T11:46:02Z" }),
+    ];
+    for (let i = 0; i < 12; i++) {
+      const pid = `d25_p${i}`;
+      const minP = String(i * 10).padStart(2, "0");
+      const minC = String(i * 10 + 4).padStart(2, "0");
+      const hour = 11 + Math.floor((i * 10) / 60);
+      const hourC = 11 + Math.floor((i * 10 + 4) / 60);
+      const mP = String((i * 10) % 60).padStart(2, "0");
+      const mC = String((i * 10 + 4) % 60).padStart(2, "0");
+      void minP;
+      void minC;
+      nodes.push(makeNode({ id: pid, parent_id: "root", created_at: `2026-12-25T${String(hour).padStart(2, "0")}:${mP}:00Z` }));
+      nodes.push(makeNode({ id: `d25_c${i}`, parent_id: pid, created_at: `2026-12-25T${String(hourC).padStart(2, "0")}:${mC}:00Z` }));
+    }
+    nodes.push(makeNode({ id: "d26_late", parent_id: "d16_a", created_at: "2026-12-26T10:04:39Z" }));
+
+    for (const direction of ["up", "down"] as const) {
+      const layout = buildMaceLayout(nodes, [], { direction, foldGaps: true });
+      const bloom = computeFocusBloomTargets(layout, ["root"])!;
+      expect(bloom.yDecompressed).toBe(true);
+      expect(bloom.localTimeTicks?.length).toBeGreaterThanOrEqual(4);
+      // Clicked root remains pinned to its exact map Y
+      expect(bloom.targets.get("root")!.y).toBeCloseTo(layout.byId.get("root")!.y, 6);
+      // Every strictly later timestamp stands strictly further in the time direction by >= 5.5px
+      const ordered = [...bloom.coreSet]
+        .map((id) => ({ id, ms: layout.byId.get(id)!.createdMs, y: bloom.targets.get(id)!.y }))
+        .sort((a, b) => a.ms - b.ms);
+      for (let i = 1; i < ordered.length; i++) {
+        if (ordered[i].ms <= ordered[i - 1].ms) continue;
+        const delta = direction === "up" ? ordered[i - 1].y - ordered[i].y : ordered[i].y - ordered[i - 1].y;
+        expect(delta).toBeGreaterThanOrEqual(5.5);
+      }
+    }
+  });
 });
