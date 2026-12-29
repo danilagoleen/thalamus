@@ -31,6 +31,7 @@ import {
   type FocusOrderResult,
   type OrderEdge,
 } from "../engine/focusOrder";
+import { sameFocusComposition, stabilizeFocusBloom } from "../engine/focusStability";
 import {
   buildRulerTicks,
   formatDateTime,
@@ -76,6 +77,8 @@ import {
   RULER_W,
   stepCameraGlide,
   stepWheelZoom,
+  worldToScreenX,
+  worldToScreenY,
   Y_ZOOM_EXP,
   yScaleOf,
   type Camera,
@@ -124,6 +127,7 @@ type Props = {
   onSetPlayheadMs?: (ms: number | null, project?: string | null) => void;
   focusRequest?: { id: string; seq: number } | null;
   resetSeq?: number;
+  exitFocusSeq?: number;
   zoomRequest?: { zoom: number; seq: number } | null;
   fitLineageSeq?: number;
   fitBranchReq?: { rootId: string; seq: number } | null;
@@ -412,6 +416,7 @@ export default function MaceCanvas({
   onSetPlayheadMs,
   focusRequest,
   resetSeq,
+  exitFocusSeq,
   zoomRequest,
   fitLineageSeq,
   fitBranchReq,
@@ -434,6 +439,7 @@ export default function MaceCanvas({
   const targetCamRef = useRef<Camera | null>(null);
   const initializedRef = useRef(false);
   const prevResetSeqRef = useRef(resetSeq ?? 0);
+  const prevExitFocusSeqRef = useRef(exitFocusSeq ?? 0);
   const rafRef = useRef<number>(0);
 
   // Measure container
@@ -466,6 +472,19 @@ export default function MaceCanvas({
     }
   }, [layout, size.w, size.h, resetSeq]);
 
+  // Explicit focus exit (Breadcrumb ×, Edge ×, Esc): unsuspend any persisted opened project
+  // canopy and glide smoothly back to overview so expanded -> expanded and collapsed -> collapsed
+  // restore faithfully in both Temporal and Order views.
+  useEffect(() => {
+    const seq = exitFocusSeq ?? 0;
+    if (seq === prevExitFocusSeqRef.current) return;
+    prevExitFocusSeqRef.current = seq;
+    canopySuspendedRef.current = { active: false, atZoom: 0 };
+    if (size.w >= 50 && size.h >= 50) {
+      targetCamRef.current = fitCameraToLayout(layout, size.w, size.h);
+    }
+  }, [exitFocusSeq, layout, size.w, size.h]);
+
   // Refit when Y-direction flips or X-grouping mode changes
   const prevDirRef = useRef(layout.timeScale.direction);
   const prevGroupRef = useRef(layout.groupBy);
@@ -479,22 +498,6 @@ export default function MaceCanvas({
       targetCamRef.current = fitCameraToLayout(layout, size.w, size.h);
     }
   }, [layout, size.w, size.h]);
-
-  // Smooth fly-to a specific node, once per request: a new layout does not repeat the flight
-  const flownSeqRef = useRef(0);
-  useEffect(() => {
-    if (!focusRequest || focusRequest.seq === flownSeqRef.current) return;
-    const ln = layout.byId.get(focusRequest.id);
-    if (!ln) return;
-    flownSeqRef.current = focusRequest.seq;
-    const cur = camRef.current;
-    targetCamRef.current = {
-      x: ln.x,
-      y: ln.y,
-      zoom: Math.max(cur.zoom, 1.35),
-      yStretch: cur.yStretch,
-    };
-  }, [focusRequest, layout]);
 
   // Smooth zoom from HUD Zoom Slider
   useEffect(() => {
@@ -523,7 +526,16 @@ export default function MaceCanvas({
   // 1-Click Spring Focus Bloom: widens focused tree & pulls distant task_edges relatives to its flanks
   // (order view: height inside the focused group becomes order, see engine/focusOrder.ts).
   // On a live re-read the branch that is already open keeps its places (settleBloom, settleOrder).
-  const bloomRef = useRef<{ key: string; layout: MaceLayout; bloom: FocusBloomResult } | null>(null);
+  // On same-branch child/sibling selection with unchanged composition, preserve exact coordinates
+  // so clicking inside an already-focused branch produces 0.000 px tree and camera jitter.
+  const bloomRef = useRef<{
+    key: string;
+    viewKey: string;
+    orderView: boolean;
+    layout: MaceLayout;
+    bloom: FocusBloomResult;
+  } | null>(null);
+  const lastBloomUnchangedRef = useRef(false);
   const focusBloom = useMemo(() => {
     const ids = selectedEdge
       ? selectedEdge.kind === "parent"
@@ -534,23 +546,78 @@ export default function MaceCanvas({
         : [];
     const key = JSON.stringify([viewKey, orderView, ids]);
     const last = bloomRef.current;
-    const isOpen = last?.key === key && last.layout.byId.has(ids[0]) && layout.byId.has(ids[0]);
+    const isLiveReread =
+      last?.key === key &&
+      last.layout !== layout &&
+      last.layout.byId.has(ids[0]) &&
+      layout.byId.has(ids[0]);
+    const isSameViewLayout = Boolean(
+      last && last.layout === layout && last.viewKey === viewKey && last.orderView === orderView,
+    );
     let bloom: FocusBloomResult | null = null;
+    let unchanged = false;
     if (ids.length && orderView) {
       const fresh = computeFocusOrderTargets(layout, ids, selectedEdge);
-      bloom =
-        fresh && isOpen
-          ? settleOrder({ layout: last.layout, order: last.bloom as FocusOrderResult }, layout, fresh, ids[0])
-          : fresh;
+      if (fresh && isLiveReread) {
+        bloom = settleOrder({ layout: last!.layout, order: last!.bloom as FocusOrderResult }, layout, fresh, ids[0]);
+      } else if (fresh && isSameViewLayout) {
+        const res = stabilizeFocusBloom(last!.bloom, fresh, true);
+        bloom = res.bloom;
+        unchanged = res.unchanged;
+      } else {
+        bloom = fresh;
+      }
     } else if (ids.length) {
       const fresh = computeFocusBloomTargets(layout, ids, selectedEdge);
-      bloom = fresh && isOpen ? settleBloom(last, layout, fresh, ids[0]) : fresh;
+      if (fresh && isLiveReread) {
+        bloom = settleBloom(last!, layout, fresh, ids[0]);
+      } else if (fresh && isSameViewLayout) {
+        const res = stabilizeFocusBloom(last!.bloom, fresh, false);
+        bloom = res.bloom;
+        unchanged = res.unchanged;
+      } else {
+        bloom = fresh;
+      }
     }
-    bloomRef.current = bloom ? { key, layout, bloom } : null;
+    lastBloomUnchangedRef.current = unchanged;
+    bloomRef.current = bloom ? { key, viewKey, orderView, layout, bloom } : null;
     return bloom;
   }, [layout, viewKey, orderView, selectedId, selectedEdge]);
   const orderBloom = orderView ? (focusBloom as FocusOrderResult | null) : null;
   const orderSteps = useMemo(() => (orderBloom ? stepsOf(layout, orderBloom) : null), [layout, orderBloom]);
+
+  // Smooth fly-to a specific node, once per request: a new layout does not repeat the flight.
+  // When stepping within the SAME already-framed branch (e.g. Breadcrumb click or ↑/↓/[/]) and
+  // the target node is already comfortably inside the viewport, keep the camera rock-steady.
+  const flownSeqRef = useRef(0);
+  useEffect(() => {
+    if (!focusRequest || focusRequest.seq === flownSeqRef.current) return;
+    const ln = layout.byId.get(focusRequest.id);
+    if (!ln) return;
+    flownSeqRef.current = focusRequest.seq;
+    const cur = camRef.current;
+    const bloomPos = focusBloom?.targets.get(focusRequest.id);
+    if (lastBloomUnchangedRef.current && bloomPos) {
+      const sx = worldToScreenX(bloomPos.x, cur, size.w);
+      const sy = worldToScreenY(bloomPos.y, cur, size.h);
+      if (sx >= RULER_W + 32 && sx <= size.w - 32 && sy >= 104 && sy <= size.h - 48) {
+        return;
+      }
+      targetCamRef.current = {
+        x: bloomPos.x,
+        y: bloomPos.y,
+        zoom: Math.max(cur.zoom, 1.35),
+        yStretch: cur.yStretch,
+      };
+      return;
+    }
+    targetCamRef.current = {
+      x: bloomPos?.x ?? ln.x,
+      y: bloomPos?.y ?? ln.y,
+      zoom: Math.max(cur.zoom, 1.35),
+      yStretch: cur.yStretch,
+    };
+  }, [focusRequest, layout, focusBloom, size.w, size.h]);
 
   // Turning the order view on or off with a task in focus frames the group again
   const prevOrderViewRef = useRef(orderView);
@@ -756,18 +823,23 @@ export default function MaceCanvas({
     hysteresisRef.current = createLabelHysteresisState();
   }, [layout, viewKey, selectedId, selectedEdge]);
 
-  // Record lead-in start timestamp whenever a new Focus Bloom activates (2-stage choreography: camera
-  // glides first, then petals unfurl). When entering focus directly from an unfolded far-view canopy,
-  // seed displayPosRef from the branch's live unfolded canopy coordinates and skip the 220ms pause
-  // so there is zero collapsed intermediate frame in either Temporal or Order mode.
-  const bloomKeyRef = useRef("");
-  const prevHadBloomRef = useRef(false);
+  // Record lead-in start timestamp ONLY when a genuinely new Focus Bloom activates (different
+  // branch, Order/Temporal switch, or expanded membership). Clicking a child/sibling inside the
+  // same unchanged focused branch keeps `bloomStartMsRef` and `displayPosRef` untouched (0 jitter).
+  const prevBloomStateRef = useRef<{ viewOrderKey: string; bloom: FocusBloomResult } | null>(null);
   useEffect(() => {
-    const key = focusBloom ? JSON.stringify([viewKey, selectedId, selectedEdge]) : "";
-    if (key && key !== bloomKeyRef.current) {
+    const viewOrderKey = `${viewKey}|${orderView ? "1" : "0"}`;
+    const prev = prevBloomStateRef.current;
+    const isUnchangedFocus = Boolean(
+      focusBloom &&
+        prev &&
+        prev.viewOrderKey === viewOrderKey &&
+        sameFocusComposition(prev.bloom, focusBloom, orderView),
+    );
+    if (focusBloom && !isUnchangedFocus) {
       const cAnim = canopyAnimRef.current;
       const fromOpenCanopy = Boolean(cAnim.renderedProject && cAnim.rawT > 0.01);
-      if (fromOpenCanopy && focusBloom) {
+      if (fromOpenCanopy) {
         const plan = getCanopyPlan(cAnim.renderedProject!);
         if (plan) {
           const tNow = canopyEase(cAnim.rawT);
@@ -785,9 +857,8 @@ export default function MaceCanvas({
         bloomStartMsRef.current = performance.now();
       }
     }
-    prevHadBloomRef.current = Boolean(focusBloom);
-    bloomKeyRef.current = key;
-  }, [focusBloom, viewKey, selectedId, selectedEdge, layout, getCanopyPlan]);
+    prevBloomStateRef.current = focusBloom ? { viewOrderKey, bloom: focusBloom } : null;
+  }, [focusBloom, viewKey, orderView, layout, getCanopyPlan]);
 
   // Update retained hover glow targets whenever hover changes (retains last target during smooth fade-out)
   useEffect(() => {
@@ -4068,7 +4139,7 @@ export default function MaceCanvas({
       alive = false;
       cancelAnimationFrame(rafRef.current);
     };
-  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, openedProject, focusRequest, resetSeq, zoomRequest, fitLineageSeq, fitBranchReq, areaRequest, covered, glideSeq]);
+  }, [renderFrame, layout, lineage, focusBloom, hoverTargets, openedProject, focusRequest, resetSeq, exitFocusSeq, zoomRequest, fitLineageSeq, fitBranchReq, areaRequest, covered, glideSeq]);
 
   useEffect(() => {
     if (!sideways) return;
@@ -4228,11 +4299,26 @@ export default function MaceCanvas({
       bloomNode: (id: string) => {
         const ln = layout.byId.get(id);
         if (!ln) return false;
+        const bloom = bloomFor([id], null);
+        const sameBranch = sameFocusComposition(focusBloom, bloom, orderView);
         onSelectEdge(null);
         onSelectNode(id);
-        const bloom = bloomFor([id], null);
-        if (bloom) frameBloom(bloom, 0.36, 0.96);
+        if (!sameBranch && bloom) frameBloom(bloom, 0.36, 0.96);
         return true;
+      },
+      getNodeDisplayPos: (id: string) => {
+        const ln = layout.byId.get(id);
+        if (!ln) return null;
+        const disp = displayPosRef.current.get(id);
+        const wx = disp ? disp.x : ln.x;
+        const wy = disp ? disp.y : ln.y;
+        const cam = camRef.current;
+        return {
+          wx: +wx.toFixed(4),
+          wy: +wy.toFixed(4),
+          sx: +worldToScreenX(wx, cam, size.w).toFixed(4),
+          sy: +worldToScreenY(wy, cam, size.h).toFixed(4),
+        };
       },
       selectEdgeByIndex: (idx = 0) => {
         const e = layout.edges[idx];
@@ -4754,13 +4840,16 @@ export default function MaceCanvas({
       press.hit(hitNode);
       if (hitNode) {
         const ln = layout.byId.get(hitNode);
+        const bloom = bloomFor([hitNode], null);
+        const sameBranch = sameFocusComposition(focusBloom, bloom, orderView);
         onSelectEdge(null);
         onSelectNode(hitNode);
         if (ln?.isHub && !unfoldedIds.has(hitNode)) onToggleMatryoshka(hitNode);
-        // 1-Click Choreographed Focus Bloom: gentle context-preserving zoom while clicked node stays anchored!
-        const bloom = bloomFor([hitNode], null);
-        seedFromCanopy(bloom);
-        if (bloom) frameBloom(bloom, 0.36, 0.96);
+        if (!sameBranch) {
+          // 1-Click Choreographed Focus Bloom: gentle context-preserving zoom while clicked node stays anchored!
+          seedFromCanopy(bloom);
+          if (bloom) frameBloom(bloom, 0.36, 0.96);
+        }
         return;
       }
       // Single click on a zigzag gap seam pill unfolds/refolds THAT individual gap!
@@ -4926,6 +5015,7 @@ export default function MaceCanvas({
                     return;
                   }
                   if (openedProject === c.project) {
+                    canopySuspendedRef.current = { active: false, atZoom: 0 };
                     onSelectNode(null);
                     onSelectEdge(null);
                     targetCamRef.current = overview;

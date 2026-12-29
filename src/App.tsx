@@ -110,6 +110,7 @@ export default function App() {
   const sidewaysRef = useRef<Sideways>({ x: 0, zoom: 1, pan: () => {}, onChange: null });
   const [zoomVal, setZoomVal] = useState(0.35);
   const [resetSeq, setResetSeq] = useState(0);
+  const [exitFocusSeq, setExitFocusSeq] = useState(0);
   const [zoomReq, setZoomReq] = useState<{ zoom: number; seq: number } | null>(null);
   const [fitLineageSeq, setFitLineageSeq] = useState(0);
   const [fitBranchReq, setFitBranchReq] = useState<{ rootId: string; seq: number } | null>(null);
@@ -465,6 +466,22 @@ export default function App() {
     });
   }, [hasSelection]);
 
+  // Real explicit exit out of branch/edge focus (Breadcrumb ×, Edge ×, Esc):
+  // clears selection and glides cleanly back to overview while preserving `openedProject`
+  // so expanded -> expanded and collapsed -> collapsed restore faithfully in Temporal & Order.
+  const exitFocus = useCallback(
+    (clearIsolated = false) => {
+      if (clearIsolated && isolatedBranchRootId) {
+        setIsolatedBranchRootId(null);
+      }
+      setFocusFold(false);
+      setSelectedId(null);
+      setSelectedEdge(null);
+      setExitFocusSeq((s) => s + 1);
+    },
+    [isolatedBranchRootId],
+  );
+
   // Search matches (live instant narrowing)
   const searchList = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -656,9 +673,7 @@ export default function App() {
           return;
         }
         if (selectedId || selectedEdge) {
-          setFocusFold(false);
-          setSelectedId(null);
-          setSelectedEdge(null);
+          exitFocus(false);
           return;
         }
         if (openedProject) {
@@ -762,6 +777,7 @@ export default function App() {
     stepBackTrail,
     hasSelection,
     toggleFocusFold,
+    exitFocus,
     toggleIsolateBranch,
     jumpToNode,
     openTaskWindow,
@@ -874,6 +890,7 @@ export default function App() {
           onSetPlayheadMs={handleSetPlayhead}
           focusRequest={focusReq}
           resetSeq={resetSeq}
+          exitFocusSeq={exitFocusSeq}
           zoomRequest={zoomReq}
           fitLineageSeq={fitLineageSeq}
           fitBranchReq={fitBranchReq}
@@ -1256,14 +1273,7 @@ export default function App() {
           onToggleIsolateBranch={toggleIsolateBranch}
           onToggleFocusFold={toggleFocusFold}
           onOpenWindow={openTaskWindow}
-          onClear={() => {
-            if (isolatedBranchRootId) {
-              setIsolatedBranchRootId(null);
-              setResetSeq((s) => s + 1);
-            }
-            setFocusFold(false);
-            setSelectedId(null);
-          }}
+          onClear={() => exitFocus(true)}
         />
       )}
 
@@ -1312,10 +1322,7 @@ export default function App() {
           </button>
           <button
             className="hud-x"
-            onClick={() => {
-              setSelectedEdge(null);
-              setFocusFold(false);
-            }}
+            onClick={() => exitFocus(false)}
             aria-label="Clear selected edge"
           >
             ×
