@@ -846,11 +846,20 @@ export default function App() {
           orderView={orderView}
           unfoldedIds={unfoldedIds}
           foldedIds={foldedIds}
-          onSelectNode={setSelectedId}
-          onSelectEdge={setSelectedEdge}
+          onSelectNode={(id) => {
+            if (id !== null) setOpenedProject(null);
+            setSelectedId(id);
+          }}
+          onSelectEdge={(edge) => {
+            if (edge !== null) setOpenedProject(null);
+            setSelectedEdge(edge);
+          }}
           onToggleMatryoshka={toggleMatryoshka}
           onOpenWindow={openTaskWindow}
-          onSelectBranch={focusBranch}
+          onSelectBranch={(rootId) => {
+            setOpenedProject(null);
+            focusBranch(rootId);
+          }}
           onCameraChange={(_t, z) => {
             setZoomVal(z);
           }}

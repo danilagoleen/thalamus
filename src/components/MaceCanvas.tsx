@@ -52,6 +52,15 @@ import { colorOf, haloOf, isGoingOn, metaOf, priorityMeta } from "../status";
 import { drawArrow, drawContour, drawMark, kindOf, kindWords, markLayers, markRadius, nodeLight, PIN_TIP, pointBefore, roomAround, searchIsOpen, wearsPin } from "../engine/nodeMark";
 import { peopleOf } from "../engine/people";
 import { pressMemory } from "../engine/pressMemory";
+import {
+  buildHitIndex,
+  HIT_LAYER,
+  queryNodeHit,
+  RECT_PRIORITY,
+  resolvePressTarget,
+  type HitIndex,
+  type NodeHit,
+} from "../engine/hitTest";
 import StatusMark from "./StatusMark";
 import type { Edge } from "../types";
 import { IconChevronLeft, IconChevronRight } from "./Icons";
@@ -116,10 +125,6 @@ type Props = {
   fitLineageSeq?: number;
   fitBranchReq?: { rootId: string; seq: number } | null;
 };
-
-type NodeHit =
-  | { id: string; kind: "circle"; sx: number; sy: number; r: number }
-  | { id: string; kind: "rect"; x0: number; y0: number; x1: number; y1: number };
 
 type CanopyHit = {
   rootId: string;
@@ -412,6 +417,11 @@ export default function MaceCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState({ w: 1200, h: 760 });
   const [hoverId, setHoverId] = useState<string | null>(null);
+  const hoverIdRef = useRef<string | null>(null);
+  const updateHoverId = useCallback((id: string | null) => {
+    hoverIdRef.current = id;
+    setHoverId((prev) => (prev === id ? prev : id));
+  }, []);
   const [hoverEdge, setHoverEdge] = useState<SelectedEdge | null>(null);
   const [hoverBranchId, setHoverBranchId] = useState<string | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
@@ -762,14 +772,9 @@ export default function MaceCanvas({
         bloomStartMsRef.current = performance.now();
       }
     }
-    // Symmetric exit: when clearing focus while an opened far-view canopy is waiting underneath,
-    // glide smoothly back to the overview frame so the returning canopy opens in full view.
-    if (!focusBloom && prevHadBloomRef.current && openedProject) {
-      targetCamRef.current = fitCameraToLayout(layout, size.w, size.h);
-    }
     prevHadBloomRef.current = Boolean(focusBloom);
     bloomKeyRef.current = key;
-  }, [focusBloom, viewKey, selectedId, selectedEdge, openedProject, layout, size.w, size.h, getCanopyPlan]);
+  }, [focusBloom, viewKey, selectedId, selectedEdge, layout, getCanopyPlan]);
 
   // Update retained hover glow targets whenever hover changes (retains last target during smooth fade-out)
   useEffect(() => {
@@ -1032,10 +1037,16 @@ export default function MaceCanvas({
   }, [areaRequest, layout, visibleProjects, size.w, size.h]);
 
   // Sync the single-line Territory Horizon Rail at 60/120fps via refs (zero React re-renders during pan/zoom!)
+  const hasAllResetBtn =
+    visibleProjects !== null ||
+    openedProject !== null ||
+    selectedId !== null ||
+    selectedEdge !== null ||
+    isolatedBranchRootId !== null;
   const syncHorizonRail = useCallback(
     (cam: Camera, w: number, canopy: { plan: CanopyPlan; t: number } | null = null) => {
       const railW = Math.max(200, w - RULER_W - 64);
-      const leftReserve = visibleProjects !== null || openedProject !== null ? 52 : 0;
+      const leftReserve = hasAllResetBtn ? 52 : 0;
       const countries = layout.countries;
 
       type RailEntry = {
@@ -1141,11 +1152,11 @@ export default function MaceCanvas({
         if (shown) x -= 6;
       }
     },
-    [layout, visibleProjects, openedProject],
+    [layout, visibleProjects, openedProject, hasAllResetBtn],
   );
 
   // Hit tables rebuilt every frame
-  const hitListRef = useRef<NodeHit[]>([]);
+  const hitIndexRef = useRef<HitIndex>(buildHitIndex([]));
   const edgeHitsRef = useRef<EdgeHit[]>([]);
   const canopyHitsRef = useRef<CanopyHit[]>([]);
   const spineHitsRef = useRef<SpineHit[]>([]);
@@ -2908,7 +2919,15 @@ export default function MaceCanvas({
           // Reserve card footprint in textBoxes too so Pass 8 hub labels NEVER overlap Streets cards!
           textBoxes.push([cx0 - 4, cy0 - 4, cx1 + 4, cy1 + 4]);
           deferredStreetsCards.push({ ln, sx, sy, isFocus, isSelected, isHit, isPulled });
-          hits.push({ id: ln.id, kind: "rect", x0: cx0, y0: cy0, x1: cx1, y1: cy1 });
+          hits.push({
+            id: ln.id,
+            kind: "rect",
+            x0: cx0,
+            y0: cy0,
+            x1: cx1,
+            y1: cy1,
+            priority: RECT_PRIORITY.CARD,
+          });
           continue;
         }
       }
@@ -3062,13 +3081,34 @@ export default function MaceCanvas({
             placedBoxes.push([bx - 2, by - 2, bx + bw + 2, by + bh + 2]);
             textBoxes.push([bx - 3, by - 3, bx + bw + 3, by + bh + 3]);
             placedBeaconBadges.push({ role: callsign, sx, sy });
+            hits.push({
+              id: ln.id,
+              kind: "rect",
+              x0: bx - 2,
+              y0: by - 2,
+              x1: bx + bw + 2,
+              y1: by + bh + 2,
+              priority: RECT_PRIORITY.BEACON,
+            });
           }
         }
         ctx.restore();
       }
 
+      const statusGroup = metaOf(ln.node.status).group;
+      const hitLayer =
+        isFocus || isSelected || isHit
+          ? HIT_LAYER.FOCUS
+          : goesOn || ln.isActiveAgent
+            ? HIT_LAYER.ACTIVE
+            : dim
+              ? HIT_LAYER.DIM
+              : statusGroup === "done" || statusGroup === "closed"
+                ? HIT_LAYER.DONE
+                : HIT_LAYER.OPEN;
+      const visualR = Math.max(coreR, ringR);
       const hitR = Math.max(9, Math.min(26, ringR || coreR + 6));
-      hits.push({ id: ln.id, kind: "circle", sx, sy, r: hitR });
+      hits.push({ id: ln.id, kind: "circle", sx, sy, visualR, hitR, layer: hitLayer });
       if (!dim) {
         const nr = Math.max(coreR + 2, ringR * 0.7);
         placedBoxes.push([sx - nr, sy - nr, sx + nr, sy + nr]);
@@ -3352,12 +3392,20 @@ export default function MaceCanvas({
         ctx.fillText(capLabel, px + pw / 2, py + ph / 2);
         placedBoxes.push([px - 2, py - 2, px + pw + 2, py + ph + 2]);
         textBoxes.push([px - 3, py - 3, px + pw + 3, py + ph + 3]);
-        hits.push({ id: ln.id, kind: "rect", x0: px, y0: py, x1: px + pw, y1: py + ph });
+        hits.push({
+          id: ln.id,
+          kind: "rect",
+          x0: px,
+          y0: py,
+          x1: px + pw,
+          y1: py + ph,
+          priority: RECT_PRIORITY.CAPSULE,
+        });
       }
       ctx.restore();
     }
 
-    hitListRef.current = hits;
+    hitIndexRef.current = buildHitIndex(hits);
 
     // 8. VETKA 3D UI Label Championship (Hard Chain Gate + Inverse-Density Cap 6..24 + 10% Hysteresis + Foveated Spot)
     const { winners: champWinners, cap: champCap } = runLabelChampionship(champCandidates, {
@@ -4236,6 +4284,35 @@ export default function MaceCanvas({
         }
         return null;
       },
+      getSelectedId: () => selectedId,
+      getHoverId: () => hoverIdRef.current,
+      hitTestAt: (sx: number, sy: number) =>
+        sx < RULER_W ? null : queryNodeHit(hitIndexRef.current, sx, sy, { hoveredId: null }),
+      getNodeHitBox: (id: string) => {
+        const idx = hitIndexRef.current;
+        const c = idx.byIdCircle.get(id) ?? null;
+        const rects = idx.byIdRects.get(id) ?? [];
+        return {
+          circle: c
+            ? {
+                sx: +c.sx.toFixed(2),
+                sy: +c.sy.toFixed(2),
+                visualR: +c.visualR.toFixed(2),
+                coreCaptureR: +c.coreCaptureR.toFixed(2),
+                effectiveR: +c.effectiveR.toFixed(2),
+                layer: c.layer,
+                nearestPeerDist: Number.isFinite(c.nearestPeerDist) ? +c.nearestPeerDist.toFixed(2) : null,
+              }
+            : null,
+          rects: rects.map((r) => ({
+            x0: +r.x0.toFixed(2),
+            y0: +r.y0.toFixed(2),
+            x1: +r.x1.toFixed(2),
+            y1: +r.y1.toFixed(2),
+            priority: r.priority,
+          })),
+        };
+      },
       findCrossProjectEdgeNode: () => {
         for (const e of layout.edges) {
           const a = layout.byId.get(e.source_id);
@@ -4269,30 +4346,17 @@ export default function MaceCanvas({
     onSetPlayheadMs,
     onToggleOpenedProject,
     openedProject,
+    selectedId,
     getCanopyPlan,
     size,
   ]);
 
-  // Node hit-testing (supports both Streets rect cards & circle nodes)
-  const hitTestNode = useCallback((sx: number, sy: number): string | null => {
+  // Unified screen hit-testing (exact animated frame coordinates, density-bounded radii, painter priority)
+  const hitTestNode = useCallback((sx: number, sy: number, useHoverHysteresis = false): string | null => {
     if (sx < RULER_W) return null;
-    // Check card rects first (in reverse or priority order: first drawn = highest priority)
-    for (const h of hitListRef.current) {
-      if (h.kind === "rect" && sx >= h.x0 && sx <= h.x1 && sy >= h.y0 && sy <= h.y1) {
-        return h.id;
-      }
-    }
-    let bestId: string | null = null;
-    let bestDist = Infinity;
-    for (const h of hitListRef.current) {
-      if (h.kind !== "circle") continue;
-      const d = Math.hypot(sx - h.sx, sy - h.sy);
-      if (d <= h.r && d < bestDist) {
-        bestDist = d;
-        bestId = h.id;
-      }
-    }
-    return bestId;
+    return queryNodeHit(hitIndexRef.current, sx, sy, {
+      hoveredId: useHoverHysteresis ? hoverIdRef.current : null,
+    });
   }, []);
 
   // Edge hit-testing along rendered Bezier polylines
@@ -4363,6 +4427,7 @@ export default function MaceCanvas({
     startY: number;
     startCam: Camera;
     moved: boolean;
+    downHitNode: string | null;
   } | null>(null);
 
   // Attach non-passive wheel listener natively so preventDefault() never triggers Chromium passive warnings
@@ -4412,12 +4477,15 @@ export default function MaceCanvas({
     heldCamRef.current = targetCamRef.current;
     targetCamRef.current = null;
     e.currentTarget.setPointerCapture(e.pointerId);
+    const downHitNode =
+      sx < RULER_W ? null : resolvePressTarget(hitIndexRef.current, sx, sy, hoverIdRef.current);
     dragRef.current = {
       kind: sx < RULER_W ? "ruler" : "pan",
       startX: sx,
       startY: sy,
       startCam: { ...camRef.current },
       moved: false,
+      downHitNode,
     };
     setCursorStyle(sx < RULER_W ? "ns-resize" : "grabbing");
   };
@@ -4459,7 +4527,7 @@ export default function MaceCanvas({
     }
 
     if (sx < RULER_W) {
-      if (hoverId !== null) setHoverId(null);
+      if (hoverIdRef.current !== null) updateHoverId(null);
       if (hoverEdge !== null) setHoverEdge(null);
       if (hoverBranchId !== null) setHoverBranchId(null);
       if (spineHoverRef.current !== null) spineHoverRef.current = null;
@@ -4478,7 +4546,7 @@ export default function MaceCanvas({
       renderFrame();
     }
 
-    const hitNode = hitTestNode(sx, sy);
+    const hitNode = hitTestNode(sx, sy, true);
     if (hitNode) {
       if (spineHoverRef.current !== null || hoverGapKeyRef.current !== null) {
         spineHoverRef.current = null;
@@ -4486,14 +4554,14 @@ export default function MaceCanvas({
         renderFrame();
       }
       setCursorStyle("pointer");
-      if (hitNode !== hoverId) setHoverId(hitNode);
+      if (hitNode !== hoverIdRef.current) updateHoverId(hitNode);
       if (hoverEdge !== null) setHoverEdge(null);
       if (hoverBranchId !== null) setHoverBranchId(null);
       setHoverPos({ x: e.clientX, y: e.clientY });
       return;
     }
 
-    if (hoverId !== null) setHoverId(null);
+    if (hoverIdRef.current !== null) updateHoverId(null);
 
     // Check interactive zigzag gap seam pill near the timeline edge
     const hitG = hitTestGap(sx, sy);
@@ -4609,7 +4677,9 @@ export default function MaceCanvas({
         }
         bloomStartMsRef.current = performance.now() - 250;
       };
-      const hitNode = hitTestNode(sx, sy);
+      const clickX = d.startX;
+      const clickY = d.startY;
+      const hitNode = d.downHitNode ?? hitTestNode(clickX, clickY, false);
       press.hit(hitNode);
       if (hitNode) {
         const ln = layout.byId.get(hitNode);
@@ -4623,12 +4693,12 @@ export default function MaceCanvas({
         return;
       }
       // Single click on a zigzag gap seam pill unfolds/refolds THAT individual gap!
-      const hitG = hitTestGap(sx, sy);
+      const hitG = hitTestGap(clickX, clickY);
       if (hitG) {
         onToggleGap?.(hitG.key);
         return;
       }
-      const hitCanopy = hitTestCanopy(sx, sy);
+      const hitCanopy = hitTestCanopy(clickX, clickY);
       if (hitCanopy) {
         onSelectEdge(null);
         if (onSelectBranch) onSelectBranch(hitCanopy);
@@ -4639,14 +4709,14 @@ export default function MaceCanvas({
         return;
       }
       // Single click on a Project Timeline Spine opens TimeSliceWindow scoped STRICTLY to that project!
-      const hitSp = hitTestSpine(sx, sy);
+      const hitSp = hitTestSpine(clickX, clickY);
       if (hitSp) {
-        const wy = toWorldY(sy, camRef.current, size.h);
+        const wy = toWorldY(clickY, camRef.current, size.h);
         const ms = layout.timeScale.yToTime(wy);
         onSetPlayheadMs?.(ms, hitSp.project);
         return;
       }
-      const hitE = hitTestEdge(sx, sy);
+      const hitE = hitTestEdge(clickX, clickY);
       if (hitE) {
         onSelectNode(null);
         onSelectEdge(hitE);
@@ -4661,16 +4731,17 @@ export default function MaceCanvas({
       }
       // Single click on a project Origin Diamond `◇` unfolds/folds that project's Far-View canopy!
       for (const oh of originHitsRef.current) {
-        if (Math.hypot(sx - oh.sx, sy - oh.sy) <= 12) {
+        if (Math.hypot(clickX - oh.sx, clickY - oh.sy) <= 12) {
           onToggleOpenedProject?.(oh.project);
           return;
         }
       }
+      // Single click on empty canvas ALWAYS preserves camera position, zoom, and open canopy context:
+      // clears active selection in place without zooming out so neighboring branches stay directly clickable.
+      // Explicit return to project canopy overview = click project name on Horizon Rail; full overview = All / THALAMUS.
       if (selectedId || selectedEdge) {
         onSelectNode(null);
         onSelectEdge(null);
-      } else if (openedProject) {
-        onToggleOpenedProject?.(null);
       }
     }
   };
@@ -4706,7 +4777,7 @@ export default function MaceCanvas({
             hoverGapKeyRef.current = null;
             renderFrame();
           }
-          setHoverId(null);
+          updateHoverId(null);
           setHoverEdge(null);
           setHoverBranchId(null);
           setHoverPos(null);
@@ -4717,7 +4788,7 @@ export default function MaceCanvas({
       {/* Unified Single-Line Territory Horizon Rail (v0.10):
           Syncs 1:1 with project X columns on canvas + game-HUD ‹ / › off-screen directional arrows. */}
       <div className="horizon-rail" role="navigation" aria-label="Project territories">
-        {(visibleProjects !== null || openedProject !== null) && (
+        {hasAllResetBtn && (
           <button
             className="hz-all-btn tip-wrap tip-top tip-left"
             onClick={() => onClearProjects?.()}
@@ -4725,7 +4796,7 @@ export default function MaceCanvas({
           >
             All
             <span className="hud-tip">
-              <span>Fold canopy &amp; show all territories</span>
+              <span>Return to full overview</span>
             </span>
           </button>
         )}
@@ -4770,14 +4841,34 @@ export default function MaceCanvas({
                   onToggleProject?.(c.project);
                   return;
                 }
-                const edge = railEdgeMapRef.current.get(c.project) ?? "in";
-                if (edge === "left" || edge === "right") {
-                  // Off-screen game-HUD arrow: 1× click opens canopy & frames full living map!
-                  if (onToggleOpenedProject) onToggleOpenedProject(c.project);
-                  else {
+                const openOrReturnToProjectCanopy = () => {
+                  const overview = fitCameraToLayout(layout, size.w, size.h);
+                  const alreadyUnfoldedOverview =
+                    openedProject === c.project &&
+                    !selectedId &&
+                    !selectedEdge &&
+                    !isolatedBranchRootId &&
+                    camRef.current.zoom <= overview.zoom * 1.28;
+                  if (alreadyUnfoldedOverview) {
+                    onToggleOpenedProject?.(null);
+                    return;
+                  }
+                  if (openedProject === c.project) {
+                    onSelectNode(null);
+                    onSelectEdge(null);
+                    targetCamRef.current = overview;
+                    setGlideSeq((n) => n + 1);
+                  } else if (onToggleOpenedProject) {
+                    onToggleOpenedProject(c.project);
+                  } else {
                     if (isMuted) onToggleProject?.(c.project);
                     frameCountry(c.project, true);
                   }
+                };
+                const edge = railEdgeMapRef.current.get(c.project) ?? "in";
+                if (edge === "left" || edge === "right") {
+                  // Off-screen game-HUD arrow: 1× click opens canopy & frames full living map!
+                  openOrReturnToProjectCanopy();
                   return;
                 }
                 if (railClickTimerRef.current !== null) {
@@ -4786,8 +4877,7 @@ export default function MaceCanvas({
                 }
                 railClickTimerRef.current = window.setTimeout(() => {
                   railClickTimerRef.current = null;
-                  if (onToggleOpenedProject) onToggleOpenedProject(c.project);
-                  else onToggleProject?.(c.project);
+                  openOrReturnToProjectCanopy();
                 }, 185);
               }}
               onDoubleClick={(ev) => {
