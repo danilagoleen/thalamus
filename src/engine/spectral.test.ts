@@ -48,7 +48,7 @@ describe("Fiedler 1D Spectral Bisection (Miroslav Fiedler, 1973)", () => {
     addSym(aff, "a1", "a2", 4.0);
     addSym(aff, "a2", "a3", 3.8);
     addSym(aff, "a1", "a3", 3.6);
-    // Dense cluster B (e.g. 261002)
+    // Dense cluster B (e.g. EP-01)
     addSym(aff, "b1", "b2", 4.1);
     addSym(aff, "b2", "b3", 3.9);
     addSym(aff, "b1", "b3", 3.5);
@@ -135,12 +135,12 @@ describe("Semantic Pole Label Extraction", () => {
         { tag: "INDEX", title: "[INDEX] orientation check", weight: 8 },
       ],
       [
-        { tag: "261002", title: "[261002] rough cut reel02", weight: 14 },
-        { tag: "261002", title: "[261002] color grade pass", weight: 6 },
+        { tag: "EP-01", title: "[EP-01] rough cut reel02", weight: 14 },
+        { tag: "EP-01", title: "[EP-01] color grade pass", weight: 6 },
       ],
     );
     expect(res.leftPoleLabel).toBe("INDEX");
-    expect(res.rightPoleLabel).toBe("261002");
+    expect(res.rightPoleLabel).toBe("EP-01");
   });
 
   it("falls back to contrastive TF-IDF keywords when both hemispheres share the project mega-tag", () => {

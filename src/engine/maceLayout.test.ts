@@ -443,8 +443,8 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
       makeNode({ id: "e2", parent_id: "e1", title: "[INDEX] Architecture", created_at: "2026-11-02T00:00:00Z" }),
       makeNode({ id: "e3", parent_id: "e2", title: "[INDEX] Implementation", created_at: "2026-11-03T00:00:00Z" }),
       makeNode({ id: "e4", parent_id: "e3", title: "[INDEX] QA Verification", created_at: "2026-11-04T00:00:00Z" }),
-      makeNode({ id: "other_r", title: "[261002] Other topic root", created_at: "2026-11-01T06:00:00Z" }),
-      makeNode({ id: "other_c", parent_id: "other_r", title: "[261002] Child", created_at: "2026-11-02T06:00:00Z" }),
+      makeNode({ id: "other_r", title: "[EP-01] Other topic root", created_at: "2026-11-01T06:00:00Z" }),
+      makeNode({ id: "other_c", parent_id: "other_r", title: "[EP-01] Child", created_at: "2026-11-02T06:00:00Z" }),
     ];
     const layout = buildMaceLayout(nodes, [], { direction: "up", foldGaps: false });
     const reg = layout.countries[0];

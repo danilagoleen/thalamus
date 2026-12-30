@@ -20,17 +20,17 @@ function check(names: RailName[], from: number, to: number) {
 }
 
 describe("names in the bottom strip", () => {
-  // The operator's screen of 1.2.4: HARNESS stood 400 px to the left of its trunk, GMIX under a foreign tree.
+  // Regression from 1.2.4: HARNESS stood 400 px to the left of its trunk, RETRO under a foreign tree.
   const screen = [
     name("(none)", 28, 729, 80), name("cut-player", 253, 389, 104), name("cut-player-mcp", 343, 720, 130),
-    name("CUT", 581, 1596, 64), name("HARNESS", 1113, 1918), name("VETKA", 1233, 47, 66),
-    name("THALAMUS-BETA", 1271, 40, 124), name("jam-clip", 1316, 45, 86), name("ARCHIVIST", 1388, 41, 92),
-    name("parallax", 1488, 129), name("gmix1602-dendy", 1551, 78, 130), name("press", 1580, 42, 66),
+    name("CUT", 581, 1596, 64), name("HARNESS", 1113, 1918), name("CORE", 1233, 47, 66),
+    name("THALAMUS-BETA", 1271, 40, 124), name("clip-pack", 1316, 45, 86), name("ARCHIVIST", 1388, 41, 92),
+    name("parallax", 1488, 129), name("sample-retro", 1551, 78, 130), name("press", 1580, 42, 66),
   ];
 
   it("each name covers its own trunk, a large project is never pushed away by small ones", () => {
     const at = check(screen, 4, 1650);
-    for (const big of ["(none)", "cut-player", "cut-player-mcp", "CUT", "HARNESS", "parallax", "gmix1602-dendy"]) {
+    for (const big of ["(none)", "cut-player", "cut-player-mcp", "CUT", "HARNESS", "parallax", "sample-retro"]) {
       expect(at.has(big)).toBe(true);
     }
     expect(at.get("HARNESS")).toBe(1113 - 45);

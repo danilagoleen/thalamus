@@ -15,9 +15,9 @@
    - **Live coverage on our real 935-node board slice:** **697 / 935 tasks (74.5%)** already have precomputed Gemma vectors on disk — **0 ms** embedding cost, **0 network calls**, **0 writes**!
    - **Verified semantic quality on real `cut-player-mcp` roots (direct cosine measurement):**
      - `[INDEX] Camera motion by PHASES` → `cos=0.682` `[INDEX] Camera moves and motion phrases`, `cos=0.628` `[INDEX] In-frame events`, `cos=0.529` `[INDEX] Cut review command`, `cos=0.520` `[INDEX] Rhythm command`.
-     - `[261002] media_time: начало клипа` → `cos=0.538` `[261002] Слой интервью`, `cos=0.514` `[261002] Файлы без лиц`, `cos=0.513` `[261002] id_model2_v1`, `cos=0.502` `[261002] Фокус-капча`.
+     - `[EP-01] media_time: clip start` → `cos=0.538` `[EP-01] interview layer`, `cos=0.514` `[EP-01] frames without faces`, `cos=0.513` `[EP-01] id_model2_v1`, `cos=0.502` `[EP-01] focus check`.
      - `[INDEX] Recompute stale phrases + faces` → `cos=0.506` `[INDEX] Layer staleness fix`, `cos=0.491` `[CUT index] Scene map probe`, `cos=0.473` `[INDEX] Multicam sync step`.
-   - **Calibrated thresholds from VETKA `task_recall.py`:** noise ceiling on titles is `0.25–0.38`; true thematic siblings sit at `0.42–0.75`. Therefore `SEMANTIC_SIBLING_MIN_COS = 0.44` (same project) cleanly pulls `[261002]` and `[INDEX]` trees into adjacent semantic neighborhoods without false merges.
+   - **Calibrated thresholds from VETKA `task_recall.py`:** noise ceiling on titles is `0.25–0.38`; true thematic siblings sit at `0.42–0.75`. Therefore `SEMANTIC_SIBLING_MIN_COS = 0.44` (same project) cleanly pulls `[EP-01]` and `[INDEX]` trees into adjacent semantic neighborhoods without false merges.
 
 2. **Live Qdrant Server (`http://localhost:6333`):**
    - Running with 12 collections (all 768-dim Cosine). `VetkaResourceLearnings` holds **169,502** debrief/learning vectors keyed by `task_id`, `VetkaTree` holds 7,425 file vectors, `vetka_elisya` holds 5,240 code vectors.

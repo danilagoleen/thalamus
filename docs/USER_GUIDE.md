@@ -23,16 +23,15 @@ one. The writers of the board never wait for it.
 ## The map
 
 - Up and down is time, left and right is kinship: children stand by their parent.
-- **Click** a task: its tree opens up, the rest steps back. **Double click**: the
-  whole record, with people, dates, commit, pin, letters and debrief.
-- **Click the time ruler**: everything that happened around that moment.
-- **Click a zigzag**: a gap without tasks unfolds or folds.
-- The project names at the bottom filter (click) and focus (double click). A name stands
-  under its own tree, and the notch on it points to the trunk. Far out, where the names do
-  not all fit, the smallest projects go without one; come closer and they get theirs.
-- While agents write to the board, the map stands still: a new task appears at its
-  parent, the others keep their places.
-- `?` lists the keys.
+- **Click a project name** on the bottom Horizon Rail: its real `parent → child` canopy unfolds inside a calm optical timeline spine while neighboring projects give way smoothly without bending or leaving the screen. Click the project again (or `All` / `0`) to close the canopy.
+- **Click** a task: its tree blooms into focus while the rest steps back. If a project canopy is already open, it stays open and gently dimmed behind the focused tree; leaving focus (`Esc`, clicking empty canvas, clicking the project on the Horizon Rail, or zooming back out) returns you to that open canopy. A collapsed project stays collapsed.
+- **Double click** a task: opens a floating, draggable record window with people, dates, commit, pin, letters, and debrief.
+- **Click an active-agent beacon pill** (or press `A`): glides straight to that active task.
+- **Click the time ruler**: shows everything that happened around that moment.
+- **Click a zigzag**: unfolds or folds that gap without tasks.
+- The project names on the bottom Horizon Rail stand under their own trunks, with a notch pointing to each trunk. Far out, where names do not all fit, the smallest projects give way; come closer and they reappear.
+- While agents write to the board, the map stands still: a new task appears at its parent, the others keep their places.
+- `?` lists all keys.
 
 ### What a task looks like
 

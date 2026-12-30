@@ -10,7 +10,7 @@
 
 ## 1. Real `task_board.db` Audit (Measured Read-Only, 2026-12-11)
 
-Measured directly against `/Users/danilagulin/Documents/VETKA_Project/vetka_live_03/data/task_board.db`:
+Measured directly against a local live `task_board.db`:
 
 | Table | Rows | Key Columns |
 |---|---:|---|
@@ -25,7 +25,7 @@ Measured directly against `/Users/danilagulin/Documents/VETKA_Project/vetka_live
 1. **Timestamp anomalies:** 1 float Unix epoch string (`'1785889740.3505468'`) and 1 empty `created_at` (`tb_1791654032_27281_1`, epoch recoverable from ID). Parser handles ISO-8601, float/int epoch, and `tb_<epoch>_*` fallback.
 2. **Real lifespan intervals:** `completed_at` on 3,996 rows, `closed_at` on 4,178 rows.
 3. **Hierarchy & Graph:** 1,674 tasks with valid `parent_task_id` (789 parents, depths 0..11, max 28 children); **134 cross-project parent–child pairs**; **8 children older than parent**; 529 `task_edges` (`related_to` 381, `depends_on` 46, `next_after` 38, `regression_of` 31, `supersedes` 26, `duplicate_of` 7; **141 cross-project**, 0 dangling).
-4. **Bursts & recent slice:** Peak burst = 78 tasks/hour (`CUT`, `2026-03-24 03:00`). Last 45 days (`since 2026-10-28`): **850 real tasks** (`HARNESS` 375, `cut-player-mcp` 329, `CUT` 70, `cut-player` 48, `CLIENT-HUB` 10, `VETKA` 8, `THALAMUS-BETA` 2, etc.).
+4. **Bursts & recent slice:** Peak burst = 78 tasks/hour (`CUT`, `2026-03-24 03:00`). Last 45 days (`since 2026-10-28`): **850 real tasks** (`HARNESS` 375, `cut-player-mcp` 329, `CUT` 70, `cut-player` 48, `SAMPLE-HUB` 10, `VETKA` 8, `THALAMUS-BETA` 2, etc.).
 5. **D18/D19 alignment (Devin 2026-12-09):** Do not rely on deprecated `owned_paths` (`roles.zone/zone_word/zone_at` replaces it).
 
 ---
@@ -45,14 +45,14 @@ Measured directly against `/Users/danilagulin/Documents/VETKA_Project/vetka_live
    - Parent → Child edges are silky tapered cubic Bezier curves (thickness ∝ subtree mass).
    - Cross-task `task_edges` (`depends_on`, `regression_of`, `supersedes`, `related_to`, `next_after`, `duplicate_of`) stay quiet/hidden at rest (preventing network hairball) and arc luminously on hover/select.
 5. **Google Maps Semantic Zoom + Matryoshka Unfolding:**
-   - **Level 1 — Страны (Countries / Macro):** Project territories, large serene labels, rising major trunks & gossamer MACE-style filament fans showing density over time.
-   - **Level 2 — Города (Cities / Epics & Hubs):** Ringed hub circles (ring radius ∝ descendant mass), epic titles, folded Matryoshka filament fans for child subtrees.
-   - **Level 3 — Улицы (Streets / Individual Tasks):** Unfolded sibling leaves, individual task dots/titles, agent handles, timestamps, subtle status glyphs.
+   - **Level 1 — Countries (Macro):** Project territories, large serene labels, rising major trunks & gossamer MACE-style filament fans showing density over time.
+   - **Level 2 — Cities (Epics & Hubs):** Ringed hub circles (ring radius ∝ descendant mass), epic titles, folded Matryoshka filament fans for child subtrees.
+   - **Level 3 — Streets (Individual Tasks):** Unfolded sibling leaves, individual task dots/titles, agent handles, timestamps, subtle status glyphs.
    - **Matryoshka Click:** Single-click on any hub smoothly unfolds/folds its subtree right in place AND illuminates its lineage & `task_edges`.
 6. **Floating, Draggable Task Windows (Double-Click):**
    - **Double-click** any task opens an independent floating draggable window (drag by header, close with `×` or `Esc`, multiple windows supported to compare tasks!).
    - Full task record: status, priority, project, agent, timestamps + duration, clickable Parent/Children/Edges (jump on map + focus trail `←`), description, completion contract, handoff note, commit info, active pin, notifications, debrief.
-   - Minimal floating glass HUD pills on top: Brand/read-only, Open Board, `⌘K` Search, Zoom tier indicator (`Страны · Города · Улицы`), `↑/↓` Time flip, `Fold gaps`, `Pins/Pulse` floating panel toggle, `Table` view toggle.
+   - Minimal floating glass HUD pills on top: Brand/read-only, Open Board, `⌘K` Search, Zoom tier indicator (`Countries · Cities · Streets`), `↑/↓` Time flip, `Fold gaps`, `Pins/Pulse` floating panel toggle, `Table` view toggle.
 
 ---
 

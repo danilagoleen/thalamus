@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-13        # Intel runner
+          - os: macos-14        # Apple Silicon (aarch64)
             bundle: dmg
           - os: windows-latest
             bundle: nsis
@@ -25,7 +25,20 @@ jobs:
         with:
           workspaces: src-tauri
       - run: bun install --frozen-lockfile
-      - run: bun run tauri build --bundles ${{ matrix.bundle }}
+      - run: bun run test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build Tauri bundle (Unix, path-remapped)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$GITHUB_WORKSPACE=/src" \
+            bun run tauri build --bundles ${{ matrix.bundle }}
+      - name: Build Tauri bundle (Windows, path-remapped)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/home --remap-path-prefix=$env:GITHUB_WORKSPACE=/src"
+          bun run tauri build --bundles ${{ matrix.bundle }}
       - uses: actions/upload-artifact@v4
         with:
           name: thalamus-beta-${{ matrix.os }}

@@ -29,8 +29,7 @@ snapshot of the live board taken that day (6755 tasks, 63 projects, 681 links) a
 
 ## 2. What 1.3.1 does today
 
-![Now, the whole board](concepts/scale/now_far.jpg)
-![Now, the middle scale of HARNESS](concepts/scale/now_middle.jpg)
+*(Private live-board baseline screenshots omitted from the public repository; only the synthetic status-mark study `concepts/scale/ninety_nine.jpg` is retained.)*
 
 | Promise of v0.2 | Today, from the code | State |
 |---|---|---|
@@ -115,13 +114,9 @@ brightness or a percent it would be invisible.
 
 ## 5. The far view: two variants
 
-**A. Time stays** (weeks; the same with 4 weeks is in [far_4weeks.jpg](concepts/scale/far_4weeks.jpg))
+**A. Time stays** (weeks or 4-week buckets; private live-board sketch renders omitted from the public repository)
 
-![Far, weeks](concepts/scale/far_weeks.jpg)
-
-**B. Projects without time**
-
-![Far, no time](concepts/scale/far_no_time.jpg)
+**B. Projects without time** (private live-board sketch render omitted from the public repository)
 
 | | A, time stays | B, no time |
 |---|---|---|
@@ -146,8 +141,7 @@ The order of the projects stays. The sketch shows a flaw to settle: in a column 
 One line per tree, along its column, replaces a line per child. Trees of 5 and more that pass one
 height in HARNESS: at most 17, median 10, against 66 and 36 lines today.
 
-![All summed links, curved](concepts/scale/middle_all_links.jpg)
-![Order links only, straight](concepts/scale/middle_order_links.jpg)
+*(Private live-board middle-view link sketches omitted from the public repository.)*
 
 Eight weeks, cells of a week, 12 columns. "Through" counts lines that run over a foreign group.
 
@@ -170,7 +164,7 @@ Eight weeks, cells of a week, 12 columns. "Through" counts lines that run over a
 - Hint of a summed line: "3 links: 2 depends on, 1 next after", and a click lists the pairs of tasks.
 - Opposite directions stay two lines. They must not cancel out.
 
-A project with few trees stays readable, it is just poorer: [CUT](concepts/scale/middle_cut.jpg).
+A project with few trees stays readable, it is just sparser.
 
 ## 7. When a group opens, and what it costs
 
@@ -234,4 +228,4 @@ task reached faster than today; does the jump into today's map confuse.
   close-up only and belongs to a later polish task.
 - 729 tasks have no project and `CUT` and `cut` are two projects. The view shows them as they are;
   old tasks are not rewritten for the picture.
-- The sketches hold names of projects and tasks: check them before this repository is ever published.
+- Live-board sketch images that held private project/task names were removed prior to public release.

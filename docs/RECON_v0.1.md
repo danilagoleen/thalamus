@@ -3,7 +3,7 @@
 - **Task:** `tb_1796803740_89029_1`, project `THALAMUS-BETA`
 - **Author:** Zeta (Harness Engineer / Infrastructure), 09.12.2026
 - **Result class:** `out_of_tree` — the result lives in this repository:
-  `/Users/danilagulin/Documents/VETKA_Project/thalamus-beta`
+  `<repo-root>/thalamus-beta`
 - **Sign:** THALAMUS β · Zeta edition. This is Zeta's alternative branch:
   it shares ideas and documents with the main THALAMUS line, not code.
   Work flows between branches by the operator's word; neither branch

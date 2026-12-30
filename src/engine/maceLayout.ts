@@ -516,7 +516,7 @@ export function computeTitleFallbackPairs(
 
 /**
  * Seriate branching epics inside a Country along X so semantically & structurally related trees
- * (e.g. [INDEX] or [261002] clusters) stand adjacent, while honoring cross-project edge pull.
+ * (e.g. [INDEX] or [EP-01] clusters) stand adjacent, while honoring cross-project edge pull.
  */
 function orderEpicsBySemanticAffinity(
   epics: string[],
@@ -1041,7 +1041,7 @@ export function buildMaceLayout(
       epicTag.set(eid, primary);
     }
 
-    // Add gentle same-tag affinity ONLY for informative non-project-echo tags (e.g. [INDEX], [261002], [TDD])
+    // Add gentle same-tag affinity ONLY for informative non-project-echo tags (e.g. [INDEX], [EP-01], [TDD])
     // so genuine topic tags reinforce Gemma cosine while mega-tags like [HARNESS] inside HARNESS
     // split honestly along their real Gemma semantic sub-topics!
     for (let i = 0; i < epics.length; i++) {
@@ -1074,7 +1074,7 @@ export function buildMaceLayout(
     let leftEpicCount = 0;
     let rightEpicCount = 0;
 
-    // Collect titles/tags per hemisphere to derive concise contrastive pole labels (e.g. <- INDEX · 261002 ->)
+    // Collect titles/tags per hemisphere to derive concise contrastive pole labels (e.g. <- INDEX · EP-01 ->)
     const leftPoleItems: { tag: string; title: string; weight: number }[] = [];
     const rightPoleItems: { tag: string; title: string; weight: number }[] = [];
 
