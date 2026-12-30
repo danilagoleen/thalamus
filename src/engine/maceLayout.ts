@@ -241,9 +241,13 @@ function normRole(n: TaskNode): string {
   return "(unassigned)";
 }
 
+// One map territory only. Task details, search and routing retain each module's ID.
+const producerProjects = new Set(["OMEGA-PRODUCER", "DOC", "press", "press_builder"]);
+
 function groupKeyOf(n: TaskNode, groupBy: GroupMode): string {
   if (groupBy === "role" || groupBy === "pins") return normRole(n);
-  return normProject(n.project_id);
+  const key = normProject(n.project_id);
+  return producerProjects.has(key) ? "Omega Producer" : key;
 }
 
 /**

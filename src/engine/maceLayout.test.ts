@@ -543,3 +543,20 @@ describe("buildMaceLayout (Hybrid Sugiyama-X + Y=Time + Lineage)", () => {
     }
   });
 });
+
+it("groups Omega Producer projects for display without changing routing or role keys", () => {
+  const keys = ["DOC", "OMEGA-PRODUCER", "press", "press_builder", "press_other"];
+  const nodes = keys.map((project_id, i) =>
+    makeNode({ id: String(i), project_id, assigned_to: i === 2 ? "Scout" : "Omega" }),
+  );
+  const opts = { direction: "up", foldGaps: false } as const;
+  const layout = buildMaceLayout(nodes, [], opts);
+  expect(layout.countries.map(c => c.project).sort()).toEqual(["Omega Producer", "press_other"]);
+  expect(layout.countryByProject.get("Omega Producer")?.count).toBe(4);
+  for (const ln of layout.nodes) {
+    expect(ln.node.project_id).toBe(keys[Number(ln.id)]);
+    expect(ln.project).toBe(ln.node.project_id);
+  }
+  const roles = buildMaceLayout(nodes, [], { ...opts, groupBy: "role" });
+  expect(roles.countries.map(c => c.project).sort()).toEqual(["Omega", "Scout"]);
+});
