@@ -1,5 +1,6 @@
+import type { CanopyPlan } from "./canopyUnfold";
 import type { FocusOrderResult } from "./focusOrder";
-import type { FocusBloomResult } from "./maceLayout";
+import type { FocusBloomResult, MaceLayout, SelectedEdge } from "./maceLayout";
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size !== b.size) return false;
@@ -96,4 +97,76 @@ export function stabilizeFocusBloom(
     return { bloom: merged, unchanged: true };
   }
   return { bloom: prev, unchanged: true };
+}
+
+/**
+ * Compute the horizontal world-space offset needed to anchor a Focus Bloom (Temporal or Order)
+ * onto the clicked task's live position inside an already-expanded Far-View Canopy.
+ *
+ * Both `computeFocusBloomTargets` and `computeFocusOrderTargets` pin the first valid clicked node
+ * (`primaryNode`) at its raw `primaryNode.x`, so translating by `nodeWorldXAt(primaryNode, 1) - primaryNode.x`
+ * keeps the exact clicked task anchored in place (0.00 px sideways snap) as its branch blooms around it.
+ * Subsequent same-branch child/sibling clicks are kept rock-steady by `stabilizeFocusBloom`.
+ * Returns `0` when no canopy is open or the focus IDs are absent from `layout`.
+ */
+export function computeCanopyBloomShiftX(
+  layout: MaceLayout,
+  focusIds: string[],
+  selectedEdge: SelectedEdge | null,
+  canopyPlan: CanopyPlan | null | undefined,
+): number {
+  if (!canopyPlan) return 0;
+  let primaryId: string | null = null;
+  for (const id of focusIds) {
+    if (layout.byId.has(id)) {
+      primaryId = id;
+      break;
+    }
+  }
+  if (!primaryId && selectedEdge) {
+    const a = selectedEdge.kind === "parent" ? selectedEdge.parentId : selectedEdge.edge.source_id;
+    const b = selectedEdge.kind === "parent" ? selectedEdge.childId : selectedEdge.edge.target_id;
+    if (layout.byId.has(a)) primaryId = a;
+    else if (layout.byId.has(b)) primaryId = b;
+  }
+  if (!primaryId) return 0;
+  const primaryNode = layout.byId.get(primaryId)!;
+  return canopyPlan.nodeWorldXAt(primaryNode, 1) - primaryNode.x;
+}
+
+/**
+ * Pure horizontal translation of a computed Focus Bloom (`targets`, `bloomBounds`, and Order View
+ * `routes`) by `dx` world units so an open background canopy stays spatially intact and the focused
+ * branch blooms directly out of its unfolded canopy position without jumping sideways.
+ *
+ * Returns `bloom` identically when `|dx| < 1e-4` (collapsed canopy = exact 0.000 px identity).
+ */
+export function anchorFocusBloomToCanopy<T extends FocusBloomResult>(
+  bloom: T | null,
+  dx: number,
+  orderView: boolean,
+): T | null {
+  if (!bloom || Math.abs(dx) < 1e-4) return bloom;
+  const targets = new Map<string, { x: number; y: number; pulled: boolean }>();
+  for (const [id, pt] of bloom.targets) {
+    targets.set(id, { ...pt, x: pt.x + dx });
+  }
+  const bloomBounds = {
+    minX: bloom.bloomBounds.minX + dx,
+    maxX: bloom.bloomBounds.maxX + dx,
+    minY: bloom.bloomBounds.minY,
+    maxY: bloom.bloomBounds.maxY,
+  };
+  if (orderView) {
+    const ord = bloom as unknown as FocusOrderResult;
+    const routes = new Map<string, { x: number; y: number }[]>();
+    for (const [k, bends] of ord.routes) {
+      routes.set(
+        k,
+        bends.map((p) => ({ x: p.x + dx, y: p.y })),
+      );
+    }
+    return { ...ord, targets, bloomBounds, routes } as unknown as T;
+  }
+  return { ...bloom, targets, bloomBounds };
 }

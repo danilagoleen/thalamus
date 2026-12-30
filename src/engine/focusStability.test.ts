@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Edge, TaskNode } from "../types";
+import { buildCanopyPlan } from "./canopyUnfold";
 import { computeFocusOrderTargets, type FocusOrderResult } from "./focusOrder";
-import { sameFocusComposition, stabilizeFocusBloom } from "./focusStability";
+import {
+  anchorFocusBloomToCanopy,
+  computeCanopyBloomShiftX,
+  sameFocusComposition,
+  stabilizeFocusBloom,
+} from "./focusStability";
 import { buildMaceLayout, computeFocusBloomTargets } from "./maceLayout";
 
 function makeNode(
@@ -156,5 +162,61 @@ describe("focusStability — zero-jitter same-branch child selection", () => {
     const res = stabilizeFocusBloom(prev, freshK3, false);
     expect(res.unchanged).toBe(true);
     expect(res.bloom).toBe(prev);
+  });
+
+  it("Canopy anchoring: collapsed canopy is exact identity, open canopy shifts targets/bounds/routes and stays invariant across children", () => {
+    const plan = buildCanopyPlan(layout, "HARNESS", { viewportW: 1440, viewportH: 900 })!;
+    expect(plan).not.toBeNull();
+
+    // Collapsed canopy -> zero shift & reference identity
+    expect(computeCanopyBloomShiftX(layout, ["a_root"], null, null)).toBe(0);
+    const rawTemporal = computeFocusBloomTargets(layout, ["a_root"])!;
+    expect(anchorFocusBloomToCanopy(rawTemporal, 0, false)).toBe(rawTemporal);
+
+    // Open canopy -> shift pins the exact clicked node to its unfolded canopy X
+    const dxRoot = computeCanopyBloomShiftX(layout, ["a_root"], null, plan);
+    const dxChild = computeCanopyBloomShiftX(layout, ["a_c1"], null, plan);
+    const rootNode = layout.byId.get("a_root")!;
+    const childNode = layout.byId.get("a_c1")!;
+    expect(dxRoot).toBeCloseTo(plan.nodeWorldXAt(rootNode, 1) - rootNode.x, 6);
+    expect(dxChild).toBeCloseTo(plan.nodeWorldXAt(childNode, 1) - childNode.x, 6);
+
+    // Clicked child lands at exact open-canopy X (0.000 px sideways jump!)
+    const shiftedChildEntry = anchorFocusBloomToCanopy(computeFocusBloomTargets(layout, ["a_c1"])!, dxChild, false)!;
+    expect(shiftedChildEntry.targets.get("a_c1")!.x).toBeCloseTo(plan.nodeWorldXAt(childNode, 1), 6);
+
+    // Shift preserves relative distances and shifts bloomBounds identically
+    const shiftedTemporal = anchorFocusBloomToCanopy(rawTemporal, 125.5, false)!;
+    for (const [id, rawPt] of rawTemporal.targets) {
+      const shPt = shiftedTemporal.targets.get(id)!;
+      expect(shPt.x).toBeCloseTo(rawPt.x + 125.5, 6);
+      expect(shPt.y).toBe(rawPt.y);
+      expect(shPt.pulled).toBe(rawPt.pulled);
+    }
+    expect(shiftedTemporal.bloomBounds.minX).toBeCloseTo(rawTemporal.bloomBounds.minX + 125.5, 6);
+    expect(shiftedTemporal.bloomBounds.maxX).toBeCloseTo(rawTemporal.bloomBounds.maxX + 125.5, 6);
+    expect(shiftedTemporal.bloomBounds.minY).toBe(rawTemporal.bloomBounds.minY);
+    expect(shiftedTemporal.bloomBounds.maxY).toBe(rawTemporal.bloomBounds.maxY);
+
+    // Same-branch child selection inside an open canopy still stabilizes with 0.000 px jitter
+    const shiftedRoot = anchorFocusBloomToCanopy(rawTemporal, dxRoot, false)!;
+    const shiftedChild = anchorFocusBloomToCanopy(computeFocusBloomTargets(layout, ["a_c1"])!, dxChild, false)!;
+    const stab = stabilizeFocusBloom(shiftedRoot, shiftedChild, false);
+    expect(stab.unchanged).toBe(true);
+    expect(stab.bloom).toBe(shiftedRoot);
+
+    // Order View shift also translates route bends consistently
+    const rawOrder = computeFocusOrderTargets(layout, ["a_root"])!;
+    const shiftedOrder = anchorFocusBloomToCanopy(rawOrder, -84.25, true)!;
+    expect(shiftedOrder.bloomBounds.minX).toBeCloseTo(rawOrder.bloomBounds.minX - 84.25, 6);
+    expect(shiftedOrder.bloomBounds.maxX).toBeCloseTo(rawOrder.bloomBounds.maxX - 84.25, 6);
+    for (const [k, rawBends] of rawOrder.routes) {
+      const shBends = shiftedOrder.routes.get(k)!;
+      expect(shBends).toHaveLength(rawBends.length);
+      rawBends.forEach((p, idx) => {
+        expect(shBends[idx].x).toBeCloseTo(p.x - 84.25, 6);
+        expect(shBends[idx].y).toBe(p.y);
+      });
+    }
   });
 });
