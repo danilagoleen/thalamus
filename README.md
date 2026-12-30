@@ -117,7 +117,7 @@ waiting for days, or where active work is happening right now.
 ## Install (macOS, Apple Silicon)
 
 1. Download `THALAMUS_<version>_aarch64.dmg` from
-   [Releases](https://github.com/danilagoleen/thalamus-beta/releases), open it,
+   [Releases](https://github.com/danilagoleen/thalamus/releases), open it,
    and drag **THALAMUS** into **Applications**.
 2. On first launch on another Mac, allow the unsigned app in
    **System Settings → Privacy & Security**.
